@@ -639,3 +639,88 @@ func TestRateLimitIsRemembered(t *testing.T) {
 		t.Fatalf("until=%v reason=%q err=%v", until, reason, err)
 	}
 }
+
+func TestPlaysAccumulateAndFlagGaps(t *testing.T) {
+	e := newEnv(t)
+	base := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	e.fake.Plays = []fakespotify.Play{
+		{TrackID: fakespotify.TrackMaria, PlayedAt: base, ContextURI: "spotify:album:x"},
+		{TrackID: fakespotify.TrackKerala, PlayedAt: base.Add(time.Minute)},
+	}
+	res := e.run(t, "plays")
+	if c := res[0].Counts; c["plays_added"] != 2 || c["plays"] != 2 {
+		t.Fatalf("counts = %v", c)
+	}
+	res = e.run(t, "plays")
+	if c := res[0].Counts; c["plays_added"] != 0 || c["plays"] != 2 {
+		t.Fatalf("rerun counts = %v", c)
+	}
+	if n := e.count(t, `SELECT count(*) FROM plays WHERE context_uri = 'spotify:album:x' AND played_at = '2026-11-30T12:00:00.000Z'`); n != 1 {
+		t.Fatal("play not stored in normalized form")
+	}
+	// More than 50 new plays: Spotify only returns the latest 50.
+	ids := e.fake.AddSynthTracks(60)
+	for i, id := range ids {
+		e.fake.Plays = append(e.fake.Plays, fakespotify.Play{TrackID: id, PlayedAt: base.Add(time.Hour + time.Duration(i)*time.Minute)})
+	}
+	res = e.run(t, "plays")
+	if c := res[0].Counts; c["plays_added"] != 50 || c["plays_maybe_missed"] != 1 || len(res[0].Warnings) != 1 {
+		t.Fatalf("gap counts = %+v", res[0])
+	}
+	if c := res[0].Counts; c["artist_lookups"] == 0 {
+		t.Fatal("new artists from plays were not looked up")
+	}
+}
+
+func TestTopCapturesOnlyChanges(t *testing.T) {
+	e := newEnv(t)
+	e.fake.Top["artists/short_term"] = []string{fakespotify.ArtistBonobo, fakespotify.ArtistKhruangbin}
+	e.fake.Top["tracks/short_term"] = []string{fakespotify.TrackKerala}
+	e.fake.Top["artists/long_term"] = []string{fakespotify.ArtistKhruangbin}
+	res := e.run(t, "top")
+	if c := res[0].Counts; c["top_captures"] != 3 {
+		t.Fatalf("counts = %v", c)
+	}
+	before := len(e.fake.RequestLog())
+	res = e.run(t, "top")
+	if res[0].Counts["top_skipped"] != 1 || len(e.fake.RequestLog()) != before {
+		t.Fatalf("second run within 20h called Spotify: %v", res[0].Counts)
+	}
+	e.s.Full = true
+	res = e.run(t, "top")
+	if c := res[0].Counts; c["top_captures"] != 0 {
+		t.Fatalf("unchanged ranking stored again: %v", c)
+	}
+	e.fake.Top["artists/short_term"] = []string{fakespotify.ArtistKhruangbin, fakespotify.ArtistBonobo}
+	res = e.run(t, "top")
+	if c := res[0].Counts; c["top_captures"] != 1 {
+		t.Fatalf("changed ranking not stored: %v", c)
+	}
+	if n := e.count(t, `SELECT count(*) FROM top_current WHERE kind = 'artist' AND range = 'short_term' AND rank = 1 AND item_id = '`+fakespotify.ArtistKhruangbin+`'`); n != 1 {
+		t.Fatal("top_current does not show the latest capture")
+	}
+	if n := e.count(t, `SELECT count(DISTINCT captured_at) FROM top_items WHERE kind = 'artist' AND range = 'short_term'`); n != 2 {
+		t.Fatalf("captures kept = %d", n)
+	}
+}
+
+func TestStatusReadsStepResults(t *testing.T) {
+	e := newEnv(t)
+	e.fake.SavedTracks = []fakespotify.Saved{{ID: fakespotify.TrackKerala, AddedAt: savedAt(1)}}
+	e.run(t, "library")
+	e.fake.Queue("GET", "/v1/me/player/recently-played", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429.json")), Header: map[string]string{"Retry-After": "600"}})
+	e.s.Run(context.Background(), []string{"plays"})
+	st, err := syncer.ReadStatus(context.Background(), e.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Steps[0].LastRun == nil || st.Steps[0].OKAt == "" || st.Steps[0].LastRun.Counts["tracks"] != 1 {
+		t.Fatalf("library status = %+v", st.Steps[0])
+	}
+	if st.Steps[2].LastRun == nil || st.Steps[2].LastRun.Error == "" || st.Steps[2].OKAt != "" {
+		t.Fatalf("plays status = %+v", st.Steps[2])
+	}
+	if st.Steps[3].LastRun != nil || st.RateLimitedUntil == "" || st.User != "" {
+		t.Fatalf("status = %+v", st)
+	}
+}

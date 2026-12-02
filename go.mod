@@ -1,9 +1,10 @@
 module github.com/michaelyang12/spindle
 
-go 1.26
+go 1.26.0
 
 require (
 	github.com/spf13/cobra v1.10.2
+	golang.org/x/text v0.44.0
 	modernc.org/sqlite v1.50.0
 )
 

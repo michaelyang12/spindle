@@ -57,7 +57,8 @@ func (a *app) printRows(cols []string, rows [][]string, total int, hint string) 
 }
 
 // printTable prints aligned columns. Long names are clipped, but never a
-// column whose header ends in ID or URI, since those get copied verbatim.
+// column whose header ends in ID or URI (those get copied verbatim) or the
+// COUNTS column.
 func (a *app) printTable(cols []string, rows [][]string) {
 	tw := tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
 	if len(cols) > 0 {
@@ -66,7 +67,7 @@ func (a *app) printTable(cols []string, rows [][]string) {
 	for _, r := range rows {
 		cells := make([]string, len(r))
 		for i, c := range r {
-			if i < len(cols) && (strings.HasSuffix(cols[i], "ID") || strings.HasSuffix(cols[i], "URI")) {
+			if i < len(cols) && (strings.HasSuffix(cols[i], "ID") || strings.HasSuffix(cols[i], "URI") || cols[i] == "COUNTS") {
 				cells[i] = oneLine(c)
 			} else {
 				cells[i] = clip(c, 48)
@@ -190,8 +191,8 @@ func explain(err error, cmdPath string) errorJSON {
 		out.Fix = cmdPath + " <one of the candidate IDs>"
 		out.Code = exitNotFound
 	case errors.As(err, &nf):
-		out.Fix = "spindle sync"
-		out.Note = "only your library and your own playlists are stored; sync if it was added since the last sync"
+		out.Fix = "spindle find " + shellQuote(nf.Query)
+		out.Note = "only your library, your own playlists, plays and top items are stored; run spindle sync if it is new"
 		out.Code = exitNotFound
 	case errors.As(err, &rl):
 		out.Fix = "spindle sync"
@@ -238,4 +239,15 @@ func (a *app) printError(err error, cmdPath string) int {
 		fmt.Fprintf(a.stderr, "fix: %s\n", e.Fix)
 	}
 	return e.Code
+}
+
+// shellQuote quotes s for a POSIX shell when it contains anything beyond
+// plain word characters.
+func shellQuote(s string) string {
+	if s != "" && strings.IndexFunc(s, func(r rune) bool {
+		return !(r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
+	}) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

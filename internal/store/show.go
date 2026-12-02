@@ -50,6 +50,9 @@ type TrackDetail struct {
 	ISRC        string        `json:"isrc,omitempty"`
 	SavedAt     string        `json:"saved_at,omitempty"`
 	Playlists   []PlaylistRef `json:"playlists"`
+	Plays       int           `json:"plays"`
+	LastPlayed  string        `json:"last_played,omitempty"`
+	Affinity    float64       `json:"affinity"`
 }
 
 func refs(rows *sql.Rows, err error) ([]Ref, error) {
@@ -87,6 +90,12 @@ func GetTrack(ctx context.Context, q Querier, id string) (*TrackDetail, error) {
 		WHERE ta.track_id = ? ORDER BY ta.position`, id)); err != nil {
 		return nil, err
 	}
+	var last sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT plays, last_played, score FROM track_affinity WHERE track_id = ?`, id).
+		Scan(&t.Plays, &last, &t.Affinity); err != nil {
+		return nil, err
+	}
+	t.LastPlayed = last.String
 	rows, err := q.QueryContext(ctx, `SELECT playlist_id, playlist_name, position FROM playlist_current WHERE track_id = ? ORDER BY playlist_name, position`, id)
 	if err != nil {
 		return nil, err

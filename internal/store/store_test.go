@@ -200,7 +200,8 @@ func TestResolveTrack(t *testing.T) {
 		"Khruangbin - Maria":           fakespotify.TrackMaria,
 		"Floating Points - Movement 1": fakespotify.TrackPromises,
 		"MARIA TAMBIÉN":                fakespotify.TrackMaria,
-		"khruangbin - maría":           "",
+		"khruangbin - maría":           fakespotify.TrackMaria,
+		"khruangbin - zzz":             "",
 	}
 	for ref, want := range cases {
 		got, err := store.ResolveTrack(ctx, db, ref)

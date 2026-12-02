@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/michaelyang12/spindle/internal/config"
+	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 )
@@ -37,6 +38,8 @@ type app struct {
 	httpClient      *http.Client
 	openBrowser     func(string) error
 	goos            string
+	executable      func() (string, error)
+	newLaunchd      func() (*schedule.Launchd, error)
 
 	db *store.DB
 }
@@ -52,7 +55,16 @@ func defaultApp() (*app, error) {
 		stderr:      os.Stderr,
 		openBrowser: openBrowser,
 		goos:        runtime.GOOS,
+		executable:  os.Executable,
+		newLaunchd:  schedule.NewLaunchd,
 	}, nil
+}
+
+func (a *app) launchd() (*schedule.Launchd, error) {
+	if a.newLaunchd == nil {
+		return nil, errors.New("launchd is not available")
+	}
+	return a.newLaunchd()
 }
 
 // Execute runs the CLI and returns the process exit code.
@@ -140,6 +152,10 @@ Start with: spindle config set client_id <id>, spindle auth login, spindle sync.
 		a.authCmd(),
 		a.configCmd(),
 		a.syncCmd(),
+		a.scheduleCmd(),
+		a.profileCmd(),
+		a.topCmd(),
+		a.findCmd(),
 		a.schemaCmd(),
 		a.sqlCmd(),
 		a.showCmd(),

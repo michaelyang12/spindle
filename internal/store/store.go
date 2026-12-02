@@ -15,7 +15,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"golang.org/x/text/runes"
+	"golang.org/x/text/transform"
+	"golang.org/x/text/unicode/norm"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -24,17 +28,28 @@ import (
 var migrationFS embed.FS
 
 func init() {
-	// fold lower-cases with Unicode rules (SQLite's lower and LIKE only fold
-	// ASCII), so name lookups match "BJÖRK" to "Björk".
+	// fold lower-cases with Unicode rules and strips diacritics (SQLite's
+	// lower and LIKE only fold ASCII), so "bjork" and "BJÖRK" match "Björk".
 	sqlite.MustRegisterDeterministicScalarFunction("fold", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		switch v := args[0].(type) {
 		case string:
-			return strings.ToLower(v), nil
+			return Fold(v), nil
 		case []byte:
-			return strings.ToLower(string(v)), nil
+			return Fold(string(v)), nil
 		}
 		return args[0], nil
 	})
+}
+
+var stripMarks = runes.Remove(runes.In(unicode.Mn))
+
+// Fold returns s lower-cased and without diacritics, for matching names.
+func Fold(s string) string {
+	out, _, err := transform.String(transform.Chain(norm.NFD, stripMarks, norm.NFC), s)
+	if err != nil {
+		out = s
+	}
+	return strings.ToLower(out)
 }
 
 // ErrNoDatabase means nothing has been synced yet.

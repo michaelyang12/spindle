@@ -16,13 +16,15 @@ import (
 )
 
 // Steps lists the sync steps in the order they run.
-var Steps = []string{"library", "playlists"}
+var Steps = []string{"library", "playlists", "plays", "top"}
 
 // stepKeys lists every count a step reports, so its JSON always has them.
 var stepKeys = map[string][]string{
 	"library": {"tracks", "tracks_added", "tracks_removed", "albums", "albums_added", "albums_removed",
 		"followed", "followed_removed", "artist_lookups", "artists_pending"},
 	"playlists": {"playlists", "playlists_updated", "playlists_removed", "playlist_errors", "artist_lookups", "artists_pending"},
+	"plays":     {"plays", "plays_added", "artist_lookups", "artists_pending"},
+	"top":       {"top_captures", "artist_lookups", "artists_pending"},
 }
 
 const DefaultArtistLookups = 100
@@ -195,6 +197,16 @@ func (s *Syncer) runStep(ctx context.Context, name string, st *step) error {
 			return err
 		}
 		return s.lookupArtists(ctx, st)
+	case "plays":
+		if err := s.syncPlays(ctx, st); err != nil {
+			return err
+		}
+		return s.lookupArtists(ctx, st)
+	case "top":
+		if err := s.syncTop(ctx, st); err != nil {
+			return err
+		}
+		return s.lookupArtists(ctx, st)
 	}
 	return fmt.Errorf("unknown step %q", name)
 }
@@ -308,4 +320,62 @@ func (s *Syncer) lookupArtists(ctx context.Context, st *step) error {
 		}
 	}
 	return nil
+}
+
+type StepStatus struct {
+	Step    string      `json:"step"`
+	LastRun *StepResult `json:"last_run"`
+	OKAt    string      `json:"ok_at,omitempty"`
+}
+
+type Status struct {
+	User             string       `json:"user,omitempty"`
+	Steps            []StepStatus `json:"steps"`
+	RateLimitedUntil string       `json:"rate_limited_until,omitempty"`
+	RateLimitReason  string       `json:"rate_limit_reason,omitempty"`
+	ArtistsPending   int          `json:"artists_pending"`
+	LastPlay         string       `json:"last_play,omitempty"`
+	TopCapturedAt    string       `json:"top_captured_at,omitempty"`
+}
+
+// ReadStatus summarizes what the last runs of each step recorded.
+func ReadStatus(ctx context.Context, db *store.DB) (*Status, error) {
+	st := &Status{}
+	var err error
+	get := func(key string) string {
+		if err != nil {
+			return ""
+		}
+		var v string
+		v, err = db.GetState(ctx, key)
+		return v
+	}
+	st.User = get("me.display_name")
+	if st.User == "" {
+		st.User = get("me.id")
+	}
+	for _, name := range Steps {
+		ss := StepStatus{Step: name, OKAt: get("step." + name + ".ok_at")}
+		if raw := get("step." + name + ".last_run"); raw != "" {
+			var r StepResult
+			if json.Unmarshal([]byte(raw), &r) == nil {
+				ss.LastRun = &r
+			}
+		}
+		st.Steps = append(st.Steps, ss)
+	}
+	st.LastPlay = get("plays.last_played_at")
+	st.TopCapturedAt = get("top.captured_at")
+	if err != nil {
+		return nil, err
+	}
+	until, reason, err := RateLimitedUntil(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if !until.IsZero() {
+		st.RateLimitedUntil, st.RateLimitReason = until.UTC().Format(time.RFC3339), reason
+	}
+	st.ArtistsPending, err = db.CountArtistsToFetch(ctx)
+	return st, err
 }

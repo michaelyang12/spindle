@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"sort"
 )
 
@@ -21,6 +22,30 @@ var tableDocs = map[string]string{
 	"playlist_items":     "Playlist contents per snapshot. track_id is NULL for episodes, local files and unavailable items; name is stored for all of them; uri is NULL only when Spotify returned no item.",
 	"playlist_current":   "View: the items of each playlist at its current snapshot.",
 	"sync_state":         "Sync cursors and bookkeeping (me.id, per-step results, ratelimit.until).",
+	"plays":              "Listening history from recently-played. Spotify only exposes the last 50 plays (over 30 seconds, outside private sessions), so history starts at the first sync and gaps appear if more than 50 plays happen between syncs. played_at is UTC with milliseconds.",
+	"top_items":          "Spotify's top artists and tracks (top 50 per range: short_term ~4 weeks, medium_term ~6 months, long_term ~1 year), kept as history. A new capture is stored only when the ranking changed; rank 1 is the top. captured_at is UTC with milliseconds.",
+	"top_current":        "View: the latest capture of top_items per kind and range.",
+	"affinity_weights":   "View: one row holding the weights track_affinity uses (see Notes below).",
+	"track_affinity":     "View: one row per track with the signals behind its affinity (saved, playlists, album_saved, artist_followed, top ranks, plays, decayed_plays) and the weighted score. Higher means more yours.",
+}
+
+// AffinityFormula describes how track_affinity.score is computed, with the
+// current weights filled in from the affinity_weights view.
+func AffinityFormula(ctx context.Context, q Querier) (string, error) {
+	var w struct {
+		saved, perPlaylist, playlistCap, savedAlbum, followed, short, medium, long, perPlay, decay, playCap float64
+	}
+	err := q.QueryRowContext(ctx, `SELECT saved, per_playlist, playlist_cap, saved_album, followed_artist,
+		top_short, top_medium, top_long, per_play, play_decay_days, play_cap FROM affinity_weights`).
+		Scan(&w.saved, &w.perPlaylist, &w.playlistCap, &w.savedAlbum, &w.followed, &w.short, &w.medium, &w.long, &w.perPlay, &w.decay, &w.playCap)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("track_affinity.score = %g*saved + %g*min(playlists, %g) + %g*album_saved + %g*artist_followed"+
+		" + %g*top(short_rank) + %g*top(medium_rank) + %g*top(long_rank) + %g*min(decayed_plays, %g),"+
+		" where top(rank) = (51 - rank)/50 for a track in the latest top 50 of that range (else 0),"+
+		" and decayed_plays sums exp(-age_days/%g) over the track's plays. Weights live in the affinity_weights view.",
+		w.saved, w.perPlaylist, w.playlistCap, w.savedAlbum, w.followed, w.short, w.medium, w.long, w.perPlay, w.playCap, w.decay), nil
 }
 
 type ColumnInfo struct {

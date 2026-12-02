@@ -62,6 +62,8 @@ func (a *app) showTrackCmd() *cobra.Command {
 				"isrc", t.ISRC,
 				"saved", t.SavedAt,
 				"playlists", strings.Join(pls, "; "),
+				"plays", plays(t),
+				"affinity", strconv.FormatFloat(t.Affinity, 'f', 2, 64)+" (spindle schema track_affinity)",
 			)
 			return nil
 		},
@@ -176,4 +178,11 @@ func (a *app) showPlaylistCmd() *cobra.Command {
 	}
 	addLimitFlag(cmd, &limit)
 	return cmd
+}
+
+func plays(t *store.TrackDetail) string {
+	if t.Plays == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d, last %s", t.Plays, localTime(t.LastPlayed))
 }

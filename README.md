@@ -33,6 +33,17 @@ Spotify Premium.
    spindle sync
    ```
 
+5. Keep it current (macOS): an hourly launchd job runs
+   `spindle sync --quiet --backup`. Spotify only exposes your last 50 plays,
+   so play history depends on syncing regularly.
+
+   ```sh
+   spindle schedule install
+   spindle sync status
+   ```
+
+   On Linux, run the same command from cron or a systemd timer.
+
 ## Files
 
 | What | Where |
@@ -40,5 +51,8 @@ Spotify Premium.
 | Config | `~/.config/spindle/config.json` |
 | Spotify token | `~/.config/spindle/token.json` (mode 0600) |
 | Database | `~/.local/share/spindle/spindle.db` |
+| Daily backups (last 7) | `~/.local/share/spindle/backups/` |
+| Scheduled sync log | `~/.local/share/spindle/sync.log` |
+| launchd job | `~/Library/LaunchAgents/com.github.michaelyang12.spindle.sync.plist` |
 
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` move these when set.

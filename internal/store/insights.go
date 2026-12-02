@@ -1,0 +1,247 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"slices"
+	"strings"
+)
+
+type TopEntry struct {
+	Rank     int    `json:"rank"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Detail   string `json:"detail"`
+	PrevRank *int   `json:"prev_rank"`
+	New      bool   `json:"new"`
+}
+
+type TopList struct {
+	Kind       string `json:"kind"`
+	Range      string `json:"range"`
+	CapturedAt string `json:"captured_at,omitempty"`
+	// PrevCapturedAt is the capture that PrevRank and New compare against.
+	PrevCapturedAt string `json:"prev_captured_at,omitempty"`
+	List[TopEntry]
+}
+
+// TopItems returns the latest capture of top artists or tracks for a range,
+// with each item's rank in the capture before it.
+func TopItems(ctx context.Context, q Querier, kind, rng string, limit int, hint string) (*TopList, error) {
+	out := &TopList{Kind: kind, Range: rng}
+	var latest, prev sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT max(captured_at),
+			(SELECT max(captured_at) FROM top_items WHERE kind = ?1 AND range = ?2
+			 AND captured_at < (SELECT max(captured_at) FROM top_items WHERE kind = ?1 AND range = ?2))
+		FROM top_items WHERE kind = ?1 AND range = ?2`, kind, rng).Scan(&latest, &prev)
+	if err != nil {
+		return nil, err
+	}
+	out.CapturedAt, out.PrevCapturedAt = latest.String, prev.String
+	name, detail := `a.name`, `coalesce((SELECT group_concat(value, ', ') FROM json_each(a.genres)), '')`
+	join := `JOIN artists a ON a.id = t.item_id`
+	if kind == "track" {
+		name, detail = `tr.name`, `coalesce(`+TrackArtistsSQL("tr.id")+`, '')`
+		join = `JOIN tracks tr ON tr.id = t.item_id`
+	}
+	var total int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM top_items WHERE kind = ? AND range = ? AND captured_at = ?`,
+		kind, rng, latest.String).Scan(&total); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = -1
+	}
+	rows, err := q.QueryContext(ctx, `SELECT t.rank, t.item_id, `+name+`, `+detail+`,
+			(SELECT p.rank FROM top_items p WHERE p.kind = t.kind AND p.range = t.range AND p.captured_at = ?3 AND p.item_id = t.item_id)
+		FROM top_items t `+join+`
+		WHERE t.kind = ?1 AND t.range = ?2 AND t.captured_at = ?4 ORDER BY t.rank LIMIT ?5`,
+		kind, rng, prev.String, latest.String, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TopEntry
+	for rows.Next() {
+		var e TopEntry
+		var pr sql.NullInt64
+		if err := rows.Scan(&e.Rank, &e.ID, &e.Name, &e.Detail, &pr); err != nil {
+			return nil, err
+		}
+		if pr.Valid {
+			r := int(pr.Int64)
+			e.PrevRank = &r
+		}
+		e.New = prev.Valid && !pr.Valid
+		items = append(items, e)
+	}
+	out.List = NewList(items, total, hint)
+	return out, rows.Err()
+}
+
+type TagScore struct {
+	Tag     string  `json:"tag"`
+	Score   float64 `json:"score"`
+	Artists int     `json:"artists"`
+	Example string  `json:"example_artists"`
+}
+
+// TopTags weights the genres of the latest top artists for a range by rank
+// ((51 - rank) / 50 per artist) and sums them per genre.
+func TopTags(ctx context.Context, q Querier, rng string, limit int, hint string) (List[TagScore], error) {
+	const base = `WITH ta AS (SELECT item_id AS artist_id, rank, (51 - rank) / 50.0 AS w FROM top_current WHERE kind = 'artist' AND range = ?1),
+		g AS (SELECT ta.artist_id, ta.rank, ta.w, j.value AS tag FROM ta JOIN artists a ON a.id = ta.artist_id, json_each(a.genres) j)`
+	var total int
+	if err := q.QueryRowContext(ctx, base+` SELECT count(DISTINCT tag) FROM g`, rng).Scan(&total); err != nil {
+		return List[TagScore]{}, err
+	}
+	if limit <= 0 {
+		limit = -1
+	}
+	rows, err := q.QueryContext(ctx, base+` SELECT tag, round(sum(w), 2) AS score, count(*),
+			(SELECT group_concat(name, ', ') FROM (SELECT a.name FROM g g2 JOIN artists a ON a.id = g2.artist_id WHERE g2.tag = g.tag ORDER BY g2.rank LIMIT 3))
+		FROM g GROUP BY tag ORDER BY score DESC, tag LIMIT ?2`, rng, limit)
+	if err != nil {
+		return List[TagScore]{}, err
+	}
+	defer rows.Close()
+	var items []TagScore
+	for rows.Next() {
+		var t TagScore
+		if err := rows.Scan(&t.Tag, &t.Score, &t.Artists, &t.Example); err != nil {
+			return List[TagScore]{}, err
+		}
+		items = append(items, t)
+	}
+	return NewList(items, total, hint), rows.Err()
+}
+
+type FindResult struct {
+	Type   string  `json:"type"`
+	ID     string  `json:"id"`
+	Name   string  `json:"name"`
+	Detail string  `json:"detail"`
+	Score  float64 `json:"score"`
+}
+
+// FindTypes are the kinds of things Find searches, in display order.
+var FindTypes = []string{"track", "artist", "album", "playlist"}
+
+// matchAll builds a condition requiring every word to match at least one of
+// the given SQL expressions (case- and accent-insensitive per fold).
+func matchAll(words []string, exprs ...string) (string, []any) {
+	if len(words) == 0 {
+		return "1", nil
+	}
+	var parts []string
+	var args []any
+	for _, w := range words {
+		ors := make([]string, len(exprs))
+		for i, e := range exprs {
+			ors[i] = strings.ReplaceAll(e, "?", `fold(?) ESCAPE '\'`)
+			args = append(args, likePattern(w))
+		}
+		parts = append(parts, "("+strings.Join(ors, " OR ")+")")
+	}
+	return strings.Join(parts, " AND "), args
+}
+
+func creditMatch(table, key, idExpr string) string {
+	return `EXISTS (SELECT 1 FROM ` + table + ` x JOIN artists ar ON ar.id = x.artist_id WHERE x.` + key + ` = ` + idExpr + ` AND fold(ar.name) LIKE ?)`
+}
+
+// Find searches the local library. Every word must match the item's name or
+// a related name (a track's artists and album, an album's artists, a
+// playlist's description). Within a type, tracks rank by affinity, artists
+// by saved tracks, albums saved first, playlists managed first. When more
+// matches exist than limit, the shown rows are shared fairly across types.
+func Find(ctx context.Context, q Querier, words, types []string, limit int, hint string) (List[FindResult], error) {
+	per := map[string][]FindResult{}
+	total := 0
+	for _, typ := range types {
+		var where, from, list string
+		var args []any
+		switch typ {
+		case "track":
+			where, args = matchAll(words, `fold(t.name) LIKE ?`, `fold(al.name) LIKE ?`, creditMatch("track_artists", "track_id", "t.id"))
+			from = ` FROM tracks t LEFT JOIN albums al ON al.id = t.album_id WHERE ` + where
+			list = `SELECT 'track', t.id, t.name, coalesce(` + TrackArtistsSQL("t.id") + `, '') || ' / ' || coalesce(al.name, ''),
+				coalesce((SELECT score FROM track_affinity af WHERE af.track_id = t.id), 0) AS score` + from + ` ORDER BY score DESC, t.name LIMIT ?`
+		case "artist":
+			where, args = matchAll(words, `fold(a.name) LIKE ?`)
+			from = ` FROM artists a WHERE ` + where
+			list = `SELECT 'artist', a.id, a.name, n || ' saved tracks' || CASE WHEN f THEN ', followed' ELSE '' END, n + f AS score
+				FROM (SELECT a.id, a.name,
+					(SELECT count(*) FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id WHERE ta.artist_id = a.id) AS n,
+					EXISTS (SELECT 1 FROM followed_artists f WHERE f.artist_id = a.id) AS f` + from + `) a ORDER BY score DESC, a.name LIMIT ?`
+		case "album":
+			where, args = matchAll(words, `fold(al.name) LIKE ?`, creditMatch("album_artists", "album_id", "al.id"))
+			from = ` FROM albums al LEFT JOIN saved_albums sa ON sa.album_id = al.id WHERE ` + where
+			list = `SELECT 'album', al.id, al.name,
+				coalesce((SELECT group_concat(ar.name, ', ' ORDER BY x.position) FROM album_artists x JOIN artists ar ON ar.id = x.artist_id WHERE x.album_id = al.id), '')
+				|| coalesce(' (' || substr(al.release_date, 1, 4) || ')', '') || CASE WHEN sa.album_id IS NULL THEN '' ELSE ', saved' END,
+				sa.album_id IS NOT NULL AS score` + from + ` ORDER BY score DESC, al.name LIMIT ?`
+		case "playlist":
+			where, args = matchAll(words, `fold(p.name) LIKE ?`, `fold(coalesce(p.description, '')) LIKE ?`)
+			from = ` FROM playlists p WHERE p.removed_at IS NULL AND ` + where
+			list = `SELECT 'playlist', p.id, p.name,
+				(SELECT count(*) FROM playlist_current c WHERE c.playlist_id = p.id) || ' items' || CASE WHEN p.managed = 1 THEN ', managed' ELSE '' END,
+				p.managed AS score` + from + ` ORDER BY score DESC, p.name LIMIT ?`
+		default:
+			continue
+		}
+		var n int
+		if err := q.QueryRowContext(ctx, `SELECT count(*)`+from, args...).Scan(&n); err != nil {
+			return List[FindResult]{}, err
+		}
+		total += n
+		if n == 0 {
+			continue
+		}
+		lim := limit
+		if lim <= 0 {
+			lim = -1
+		}
+		rows, err := q.QueryContext(ctx, list, append(args, lim)...)
+		if err != nil {
+			return List[FindResult]{}, err
+		}
+		for rows.Next() {
+			var r FindResult
+			if err := rows.Scan(&r.Type, &r.ID, &r.Name, &r.Detail, &r.Score); err != nil {
+				rows.Close()
+				return List[FindResult]{}, err
+			}
+			per[typ] = append(per[typ], r)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return List[FindResult]{}, err
+		}
+	}
+	return NewList(shareRows(per, types, limit), total, hint), nil
+}
+
+// shareRows picks up to limit rows round-robin across types (each list is
+// already ranked), then returns them grouped in type order.
+func shareRows(per map[string][]FindResult, types []string, limit int) []FindResult {
+	take := map[string]int{}
+	for n := 0; limit <= 0 || n < limit; {
+		progressed := false
+		for _, t := range types {
+			if take[t] < len(per[t]) && (limit <= 0 || n < limit) {
+				take[t]++
+				n++
+				progressed = true
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	var out []FindResult
+	for _, t := range slices.Compact(slices.Clone(types)) {
+		out = append(out, per[t][:take[t]]...)
+	}
+	return out
+}

@@ -9,9 +9,6 @@ import (
 	"github.com/michaelyang12/spindle/internal/store"
 )
 
-// schemaNotes explain derived values that a column list cannot.
-var schemaNotes = []string{}
-
 func (a *app) schemaCmd() *cobra.Command {
 	var showSQL bool
 	cmd := &cobra.Command{
@@ -44,6 +41,11 @@ func (a *app) schemaCmd() *cobra.Command {
 					tables[i].SQL = ""
 				}
 			}
+			formula, err := store.AffinityFormula(cmd.Context(), db)
+			if err != nil {
+				return err
+			}
+			schemaNotes := []string{formula}
 			if a.jsonOut {
 				return a.writeJSON(map[string]any{"tables": tables, "notes": schemaNotes, "db": db.Path})
 			}
