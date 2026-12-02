@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -103,7 +106,7 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	}
 	out = e.ok("plan", "check", path)
 	for _, want := range []string{"Late Night Soul  (new, private)", "+   2  Leon Bridges - Coming Home", `renamed from "Sunday Slow"`,
-		"3 -> 3 tracks: 1 added, 1 removed, reordered with 1 moves", "-   2  Bonobo - Kerala", "6 Spotify requests. Apply with: spindle plan apply"} {
+		"3 -> 3 tracks: 1 added, 1 removed, reordered with 1 move; 4 requests", "-   2  Bonobo - Kerala", "6 Spotify requests. Once the user agrees, apply with: spindle plan apply"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("check table lacks %q:\n%s", want, out)
 		}
@@ -143,13 +146,12 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 
 	// Undo writes a plan that restores the playlist; applying it does.
 	undoPath := filepath.Join(t.TempDir(), "undo.json")
-	var un struct {
-		plan.UndoInfo
-		Path string `json:"path"`
-	}
-	e.jsonOK(&un, "undo", "Sunday Morning", "-o", undoPath)
-	if un.ToSnapshot != "snapA" || un.FromPlan != app.PlanID || un.Removes != 1 || un.Adds != 1 || !un.Reorder || !un.Rename {
-		t.Fatalf("undo = %+v", un)
+	var undone undoJSON
+	e.jsonOK(&undone, "undo", "Sunday Morning", "-o", undoPath)
+	un := undone.Playlists[0]
+	if len(undone.Playlists) != 1 || un.ToSnapshot != "snapA" || un.FromPlan != app.PlanID || un.Removes != 1 || un.Adds != 1 || !un.Reorder || !un.Rename ||
+		undone.Plan.Ops[0].Op != "set" || undone.Path != undoPath {
+		t.Fatalf("undo = %+v", undone)
 	}
 	e.ok("plan", "check", undoPath)
 	e.ok("plan", "apply", undoPath)
@@ -158,13 +160,25 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 		added[uri(fakespotify.TrackMaria)] != "2026-10-01T00:00:00Z" {
 		t.Fatalf("sunday after undo = %s %v %v", name, uris, added)
 	}
-	e.jsonOK(&un, "undo", newID, "-o", undoPath)
-	if un.ToSnapshot != "" || un.Removes != 2 {
-		t.Fatalf("undo created = %+v", un)
+	e.jsonOK(&undone, "undo", newID, "-o", undoPath)
+	if un := undone.Playlists[0]; un.ToSnapshot != "" || un.Removes != 2 || len(undone.Plan.Ops[0].Tracks) != 0 {
+		t.Fatalf("undo created = %+v", undone)
 	}
-	if r := e.fail("undo", sundayID); r.code != exitUsage {
-		t.Fatalf("undo without -o: %s", r.stderr)
+	data, _ := os.ReadFile(undoPath)
+	if !strings.Contains(string(data), `"tracks": []`) {
+		t.Fatalf("emptying set lost its empty list:\n%s", data)
 	}
+	for _, args := range [][]string{{"undo", sundayID}, {"undo", sundayID, "-o", "-"}, {"undo", sundayID, "--plan", "1", "-o", "u.json"}, {"undo", "-o", "u.json"}} {
+		if r := e.fail(args...); r.code != exitUsage {
+			t.Fatalf("%v: %d %s", args, r.code, r.stderr)
+		}
+	}
+}
+
+type undoJSON struct {
+	Path      string          `json:"path"`
+	Plan      plan.Plan       `json:"plan"`
+	Playlists []plan.UndoInfo `json:"playlists"`
 }
 
 func TestPlanApplyGuardsAndResume(t *testing.T) {
@@ -328,16 +342,231 @@ func TestPlanChunksAndUnavailableEntries(t *testing.T) {
 	if hist.Total != 2 || hist.Items[1].SnapshotID != "snapA" {
 		t.Fatalf("history = %+v", hist)
 	}
-	var un plan.UndoInfo
-	e.jsonOK(&un, "undo", sundayID, "--to", "snapA", "-o", filepath.Join(t.TempDir(), "u.json"))
-	if un.ToSnapshot != "snapA" || un.FromPlan != 0 || un.Removes != 0 || un.Adds != 0 {
-		t.Fatalf("undo --to = %+v", un)
+	// Unavailable entries are not addressable, so both snapshots read the
+	// same and there is nothing to undo; no file is written.
+	u := filepath.Join(t.TempDir(), "u.json")
+	if r := e.fail("undo", sundayID, "--to", "snapA", "-o", u); r.code != exitError || !strings.Contains(r.stderr, "nothing to undo") {
+		t.Fatalf("undo --to = %d %s", r.code, r.stderr)
 	}
-	e.jsonOK(&un, "undo", sundayID, "--to", hist.Items[0].SnapshotID[:8], "-o", filepath.Join(t.TempDir(), "u.json"))
-	if un.ToSnapshot != hist.Items[0].SnapshotID {
-		t.Fatalf("undo --to prefix = %+v", un)
+	if r := e.fail("undo", sundayID, "--to", hist.Items[0].SnapshotID[:8], "-o", u); !strings.Contains(r.stderr, "matches snapshot "+hist.Items[0].SnapshotID) {
+		t.Fatalf("undo --to prefix = %s", r.stderr)
+	}
+	if _, err := os.Stat(u); err == nil {
+		t.Fatal("undo wrote a plan with nothing to undo")
+	}
+	if r := e.fail("undo", sundayID, "--to", "zzzzzzzz", "-o", u); r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle playlist history "+sundayID) {
+		t.Fatalf("unknown snapshot: %d %s", r.code, r.stderr)
 	}
 	if r := e.fail("undo", sundayID, "--to", "zz", "-o", "x.json"); r.code != exitUsage {
 		t.Fatalf("short prefix: %s", r.stderr)
+	}
+}
+
+func managedSunday(t *testing.T) *cliEnv {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	e.ok("playlist", "manage", sundayID)
+	return e
+}
+
+func (e *cliEnv) planErrors(path string) []string {
+	e.t.Helper()
+	var ej errorJSON
+	r := e.fail("plan", "check", path, "--json")
+	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil {
+		e.t.Fatalf("%v: %s", err, r.stderr)
+	}
+	var out []string
+	for _, p := range ej.Problems {
+		out = append(out, p.Where+": "+p.Error)
+	}
+	return out
+}
+
+func TestPlanSetCreateTracksAndProblems(t *testing.T) {
+	e := managedSunday(t)
+	e.fake.Lock()
+	p := e.fake.Playlist(sundayID)
+	p.Items = append(p.Items, fakespotify.Item{URI: uri(fakespotify.TrackMaria), AddedAt: "2026-10-04T00:00:00Z", AddedBy: fakespotify.MeID})
+	p.Snapshot = e.fake.NewSnapshot()
+	e.fake.Playlists = append(e.fake.Playlists,
+		&fakespotify.Playlist{ID: "0Chi11A000000000000000", Name: "Chill", OwnerID: fakespotify.MeID, Snapshot: "c1"},
+		&fakespotify.Playlist{ID: "0Chi11B000000000000000", Name: "chill", OwnerID: fakespotify.MeID, Snapshot: "c2"})
+	e.fake.Unlock()
+	e.ok("sync", "--only", "playlists")
+
+	probs := e.planErrors(e.writePlan("bad.json", map[string]any{"ops": []map[string]any{
+		{"op": "remove", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackMaria)}},
+		{"op": "add", "playlist": "Chill", "tracks": []string{uri(fakespotify.TrackMaria)}},
+		{"op": "add", "playlist": sundayID, "tracks": []string{"spotify:track:abc-def-ghi-jkl-mno-pq", uri(fakespotify.TrackKerala)}},
+		{"op": "rename", "playlist": sundayID, "name": "CHILL"},
+		{"op": "reorder", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackKerala)}},
+	}}))
+	want := []string{
+		`op 1 (remove): Khruangbin - Maria También is in Sunday Slow 2 times (positions 0, 3)`,
+		`op 2 (add): 2 playlists are named "Chill" (0Chi11A000000000000000, 0Chi11B000000000000000) and none is managed`,
+		`op 3 (add): "spotify:track:abc-def-ghi-jkl-mno-pq" is not a track URI`,
+		`op 3 (add): Bonobo - Kerala is already in Sunday Slow (position 1)`,
+		`op 4 (rename): you already have a playlist named "CHILL" (0Chi11A000000000000000)`,
+		`op 5 (reorder): reorder must list every entry of Sunday Slow exactly once`, // the refused rename is not simulated
+	}
+	if len(probs) != len(want) {
+		t.Fatalf("problems:\n%s", strings.Join(probs, "\n"))
+	}
+	for i := range want {
+		if !strings.HasPrefix(probs[i], want[i]) {
+			t.Fatalf("problem %d = %q, want %q", i, probs[i], want[i])
+		}
+	}
+	syntax := filepath.Join(t.TempDir(), "syntax.json")
+	os.WriteFile(syntax, []byte("{\n  \"ops\": [\n    {\"op\": \"add\",}\n  ]\n}\n"), 0o644)
+	if r := e.fail("plan", "check", syntax); !strings.Contains(r.stderr, "(line 3, column 19)") {
+		t.Fatalf("syntax error position: %s", r.stderr)
+	}
+	if r := e.fail("plan", "check", filepath.Join(t.TempDir(), "missing.json")); r.code != exitNotFound {
+		t.Fatalf("missing plan file: %d %s", r.code, r.stderr)
+	}
+
+	// set keeps one copy of a duplicate; create takes tracks.
+	path := e.writePlan("set.json", map[string]any{"ops": []map[string]any{
+		{"op": "set", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackMaria), uri(fakespotify.TrackKerala), fakespotify.EpisodeURI}},
+		{"op": "create", "name": "Mixed", "tracks": []string{uri(fakespotify.TrackFriday), uri(fakespotify.TrackMaria)}},
+	}})
+	var chk plan.Checked
+	e.jsonOK(&chk, "plan", "check", path)
+	if chk.Requests != 5 || chk.Playlists[0].After != 3 || chk.Playlists[1].After != 2 {
+		t.Fatalf("set check = %+v", chk)
+	}
+	var app plan.Applied
+	e.jsonOK(&app, "plan", "apply", path)
+	if uris, _, _ := e.fakeItems(sundayID); !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), uri(fakespotify.TrackKerala), fakespotify.EpisodeURI}) || len(app.Warnings) != 0 {
+		t.Fatalf("after set: %v %v", uris, app.Warnings)
+	}
+	if uris, _, _ := e.fakeItems(app.Playlists[1].ID); !slices.Equal(uris, []string{uri(fakespotify.TrackFriday), uri(fakespotify.TrackMaria)}) {
+		t.Fatalf("created with tracks: %v", uris)
+	}
+
+	// undo --plan restores every playlist the apply changed.
+	undoPath := filepath.Join(t.TempDir(), "undo.json")
+	var undone undoJSON
+	e.jsonOK(&undone, "undo", "--plan", strconv.FormatInt(app.PlanID, 10), "-o", undoPath)
+	if len(undone.Playlists) != 2 || len(undone.Plan.Ops) != 2 {
+		t.Fatalf("undo --plan = %+v", undone)
+	}
+	e.ok("plan", "check", undoPath)
+	e.ok("plan", "apply", undoPath)
+	if uris, _, _ := e.fakeItems(sundayID); len(uris) != 4 {
+		t.Fatalf("sunday after undo --plan: %v", uris)
+	}
+	if uris, _, _ := e.fakeItems(app.Playlists[1].ID); len(uris) != 0 {
+		t.Fatalf("created playlist after undo --plan: %v", uris)
+	}
+	var log store.List[store.PlanLogEntry]
+	e.jsonOK(&log, "plan", "log", "--applies")
+	if log.Total != 2 || log.Items[0].Status != "ok" || log.Items[1].ID != app.PlanID || log.Items[0].Description == "" {
+		t.Fatalf("plan log = %+v", log)
+	}
+	if r := e.fail("playlist", "manage", "sun"); r.code != exitNotFound || !strings.Contains(r.stderr, "no playlist named exactly") {
+		t.Fatalf("manage by part of a name: %d %s", r.code, r.stderr)
+	}
+}
+
+func TestPlanApplyRecovers(t *testing.T) {
+	e := managedSunday(t)
+	twoOps := e.writePlan("two.json", map[string]any{"ops": []map[string]any{
+		{"op": "add", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackFriday)}},
+		{"op": "remove", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackKerala)}},
+	}})
+	e.ok("plan", "check", twoOps)
+
+	// Interrupted while Spotify made the add: the resume sees the add in the
+	// playlist and does not send it again.
+	ctx, cancel := context.WithCancel(context.Background())
+	e.fake.Lock()
+	e.fake.OnRequest = func(method, path string) {
+		if method == "POST" && strings.HasSuffix(path, "/items") {
+			cancel()
+		}
+	}
+	e.fake.Unlock()
+	var out, errb bytes.Buffer
+	code := e.app(&out, &errb).run(ctx, []string{"plan", "apply", twoOps})
+	e.fake.Lock()
+	e.fake.OnRequest = nil
+	e.fake.Unlock()
+	if code == 0 || !strings.Contains(errb.String(), "fix: spindle plan apply") {
+		t.Fatalf("interrupted apply: %d %s", code, errb.String())
+	}
+	var app plan.Applied
+	e.jsonOK(&app, "plan", "apply", twoOps)
+	uris, _, _ := e.fakeItems(sundayID)
+	if !app.Resumed || !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), fakespotify.EpisodeURI, uri(fakespotify.TrackFriday)}) ||
+		e.fake.CountRequests("POST /v1/playlists/"+sundayID+"/items") != 1 {
+		t.Fatalf("resume after interrupt: %+v %v", app, uris)
+	}
+
+	// A create whose answer was lost is adopted, not made twice.
+	create := e.writePlan("create.json", map[string]any{"ops": []map[string]any{
+		{"op": "create", "name": "Focus", "tracks": []string{uri(fakespotify.TrackKerala)}},
+	}})
+	e.ok("plan", "check", create)
+	e.fake.Queue("POST", "/v1/me/playlists", fakespotify.Response{Status: 502, Body: `{"error": {"status": 502, "message": "Bad gateway"}}`})
+	if r := e.fail("plan", "apply", create); r.code != exitError || !strings.Contains(r.stderr, "fix: spindle plan apply") {
+		t.Fatalf("lost create: %d %s", r.code, r.stderr)
+	}
+	e.fake.Lock()
+	e.fake.Playlists = append(e.fake.Playlists, &fakespotify.Playlist{ID: "0Focus0000000000000000", Name: "Focus", OwnerID: fakespotify.MeID, Snapshot: e.fake.NewSnapshot()})
+	e.fake.Unlock()
+	e.jsonOK(&app, "plan", "apply", create)
+	if uris, _, _ := e.fakeItems("0Focus0000000000000000"); !app.Resumed || app.Playlists[0].ID != "0Focus0000000000000000" ||
+		!slices.Equal(uris, []string{uri(fakespotify.TrackKerala)}) || e.fake.CountRequests("POST /v1/me/playlists") != 1 {
+		t.Fatalf("adopted create: %+v %v", app, uris)
+	}
+
+	// A name taken since the check is refused at apply.
+	gym := e.writePlan("gym.json", map[string]any{"ops": []map[string]any{{"op": "create", "name": "Gym"}}})
+	e.ok("plan", "check", gym)
+	e.fake.Lock()
+	e.fake.Playlists = append(e.fake.Playlists, &fakespotify.Playlist{ID: "0Gym000000000000000000", Name: "Gym", OwnerID: fakespotify.MeID, Snapshot: "g1"})
+	e.fake.Unlock()
+	if r := e.fail("plan", "apply", gym); !strings.Contains(r.stderr, `you have a playlist named "Gym" by now`) {
+		t.Fatalf("taken name: %s", r.stderr)
+	}
+
+	// A refused write is an access problem, not something to undo.
+	rm := e.writePlan("rm.json", map[string]any{"ops": []map[string]any{
+		{"op": "remove", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackMaria)}},
+	}})
+	e.ok("plan", "check", rm)
+	e.fake.Queue("DELETE", "/v1/playlists/"+sundayID+"/items", fakespotify.Response{Status: 403, Body: `{"error": {"status": 403, "message": "Forbidden"}}`})
+	if r := e.fail("plan", "apply", rm); r.code != exitAuth || !strings.Contains(r.stderr, "fix: spindle auth status") {
+		t.Fatalf("403 on apply: %d %s", r.code, r.stderr)
+	}
+
+	// A plan that changes nothing is not what undo restores.
+	same := e.writePlan("same.json", map[string]any{"ops": []map[string]any{
+		{"op": "reorder", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackMaria), fakespotify.EpisodeURI, uri(fakespotify.TrackFriday)}},
+	}})
+	e.ok("plan", "check", same)
+	e.ok("plan", "apply", same)
+	var undone undoJSON
+	e.jsonOK(&undone, "undo", sundayID, "-o", filepath.Join(t.TempDir(), "u.json"))
+	if un := undone.Playlists[0]; un.ToSnapshot != "snapA" || un.Adds != 1 || un.Removes != 1 {
+		t.Fatalf("undo after a no-op apply = %+v", undone)
+	}
+
+	// A playlist renamed in Spotify since the last sync is not matched by
+	// its old name.
+	e.fake.Lock()
+	p := e.fake.Playlist(sundayID)
+	p.Name, p.Snapshot = "Old", e.fake.NewSnapshot()
+	e.fake.Unlock()
+	probs := e.planErrors(e.writePlan("stale.json", map[string]any{"ops": []map[string]any{
+		{"op": "add", "playlist": "Sunday Slow", "tracks": []string{uri(fakespotify.TrackKerala)}},
+	}}))
+	if len(probs) != 1 || !strings.Contains(probs[0], `"Sunday Slow" is now named "Old"`) {
+		t.Fatalf("stale name: %v", probs)
 	}
 }

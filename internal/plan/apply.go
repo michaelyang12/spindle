@@ -29,6 +29,7 @@ type AppliedPlaylist struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	New      bool   `json:"new"`
+	Changed  bool   `json:"changed"`
 	Snapshot string `json:"snapshot_id"`
 	Tracks   int    `json:"tracks"`
 }
@@ -50,10 +51,11 @@ func (e *ApplyError) Error() string {
 func (e *ApplyError) Unwrap() error { return e.Err }
 
 // Apply runs a checked plan: the requests its latest check recorded, after
-// confirming each playlist still has the snapshot the check saw. An apply
-// that stopped part way resumes from where it stopped. Afterwards every
-// playlist is read back, stored as a snapshot tagged with the apply, and
-// compared with the expected result.
+// confirming each playlist still has the content the check saw. An apply
+// that stopped part way resumes where it stopped, after working out from
+// the playlists' content whether the request it stopped on was made.
+// Afterwards every changed playlist is read back, stored as a snapshot
+// tagged with the apply, and compared with the expected result.
 func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, p *Plan) (*Applied, error) {
 	hash := p.Hash()
 	check, err := store.LatestPlanLog(ctx, db, hash, "check")
@@ -75,92 +77,101 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 		return nil, &StateError{Msg: "this plan has not been checked (or it changed since its check)", Fix: "spindle plan check " + store.ShellQuote(file),
 			Note: "plan apply runs exactly what plan check showed"}
 	}
-	var st State
-	if err := json.Unmarshal([]byte(row.State), &st); err != nil {
-		return nil, fmt.Errorf("plan_log %d: %w", row.ID, err)
-	}
-	a := &applier{db: db, api: api, st: &st}
-	if err := a.verify(ctx, file, resumed); err != nil {
+	st, err := loadState(row)
+	if err != nil {
 		return nil, err
 	}
-	state := func() string {
-		b, _ := json.Marshal(st)
-		return string(b)
-	}
-	id := row.ID
-	done := row.Done
+	a := &applier{db: db, api: api, st: st, file: file, resumed: resumed, bg: context.WithoutCancel(ctx)}
 	if resumed {
-		err = store.UpdatePlanLog(ctx, db, id, "running", state(), done, "")
+		a.done = row.Done
+	}
+	if err := a.verify(ctx); err != nil {
+		return nil, err
+	}
+	if resumed {
+		a.planID = row.ID
+		err = a.save("running", "")
 	} else {
-		done = 0
-		id, err = store.InsertPlanLog(ctx, db, &store.PlanLog{Action: "apply", Hash: hash, Plan: p.Canonical(), File: file,
-			Status: "running", State: state(), Total: len(st.Requests)})
+		a.planID, err = store.InsertPlanLog(ctx, db, &store.PlanLog{Action: "apply", Hash: hash, Plan: p.Canonical(), File: file,
+			Status: "running", State: a.state(), Total: len(st.Requests)})
 	}
 	if err != nil {
 		return nil, err
 	}
-	a.planID = id
-	for ; done < len(st.Requests); done++ {
-		if err := a.do(ctx, st.Requests[done]); err != nil {
-			if serr := store.UpdatePlanLog(ctx, db, id, "partial", state(), done, err.Error()); serr != nil {
-				err = errors.Join(err, serr)
+	for a.done < len(st.Requests) {
+		if err := ctx.Err(); err != nil {
+			return nil, a.stop(ctx, err)
+		}
+		r := st.Requests[a.done]
+		st.Unsure = false
+		if r.Kind == "create" {
+			st.Pending = r.Playlist
+			if err := a.save("running", ""); err != nil {
+				return nil, a.fail(err)
 			}
-			var rl *spotify.RateLimitError
-			if errors.As(err, &rl) {
-				err = errors.Join(err, syncer.RecordRateLimit(ctx, db, rl))
-			} else {
-				// Store what Spotify now has, so undo and the next check
-				// start from it.
-				for _, pid := range a.touched() {
-					syncer.RefreshPlaylist(ctx, db, api, pid, "plan")
-				}
-			}
-			return nil, &ApplyError{PlanID: id, Done: done, Total: len(st.Requests), Playlists: a.touched(), Err: err}
 		}
-		if err := store.UpdatePlanLog(ctx, db, id, "running", state(), done+1, ""); err != nil {
-			return nil, err
+		if err := a.do(ctx, r); err != nil {
+			return nil, a.stop(ctx, err)
+		}
+		a.done++
+		if err := a.save("running", ""); err != nil {
+			return nil, a.fail(err)
 		}
 	}
-	out := &Applied{PlanID: id, Hash: hash, Resumed: resumed, Requests: len(st.Requests), Warnings: []string{}, Playlists: []AppliedPlaylist{}}
-	keys := slices.Sorted(maps.Keys(st.Expected))
-	for _, key := range keys {
-		pid, isNew := key, strings.HasPrefix(key, "new:")
-		if isNew {
-			pid = st.Created[key]
-		}
-		meta, err := syncer.RefreshPlaylist(ctx, db, api, pid, "plan")
-		if err != nil {
-			return nil, &ApplyError{PlanID: id, Done: done, Total: len(st.Requests), Playlists: a.touched(),
-				Err: fmt.Errorf("every change was made, but reading %s back failed: %w", st.Names[key], err)}
-		}
-		if err := store.TagSnapshot(ctx, db, pid, meta.SnapshotID, id); err != nil {
-			return nil, err
-		}
-		items, err := store.SnapshotItems(ctx, db, pid, meta.SnapshotID)
-		if err != nil {
-			return nil, err
-		}
-		got := make([]string, len(items))
-		for i, it := range items {
-			got[i] = it.URI
-		}
-		if !slices.Equal(got, st.Expected[key]) {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("%s does not match the plan's result (%d entries, %d expected); compare with spindle show playlist %s",
-				meta.Name, len(got), len(st.Expected[key]), pid))
-		}
-		out.Playlists = append(out.Playlists, AppliedPlaylist{ID: pid, Name: meta.Name, New: isNew, Snapshot: meta.SnapshotID, Tracks: len(got)})
-	}
-	if err := store.UpdatePlanLog(ctx, db, id, "ok", state(), done, ""); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return a.finish(ctx, hash)
 }
 
 type applier struct {
-	db     *store.DB
-	api    *spotify.Client
-	st     *State
-	planID int64
+	db      *store.DB
+	api     *spotify.Client
+	st      *State
+	file    string
+	resumed bool
+	planID  int64
+	done    int
+	// bg outlives an interrupt, so bookkeeping after a write is kept.
+	bg context.Context
+}
+
+func (a *applier) state() string {
+	b, _ := json.Marshal(a.st)
+	return string(b)
+}
+
+func (a *applier) save(status, errText string) error {
+	return store.UpdatePlanLog(a.bg, a.db, a.planID, status, a.state(), a.done, errText)
+}
+
+// fail wraps an error in an ApplyError after recording it.
+func (a *applier) fail(err error) error {
+	if serr := a.save("partial", err.Error()); serr != nil {
+		err = errors.Join(err, serr)
+	}
+	return &ApplyError{PlanID: a.planID, Done: a.done, Total: len(a.st.Requests), Playlists: a.touched(), Err: err}
+}
+
+// stop records an apply that stopped on err. After an error other than a
+// rate limit or an interrupt, the playlists are stored as Spotify has them.
+func (a *applier) stop(ctx context.Context, err error) error {
+	var rl *spotify.RateLimitError
+	var ae *spotify.APIError
+	a.st.Unsure = !errors.As(err, &rl) && !(errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500)
+	switch {
+	case errors.As(err, &rl):
+		err = errors.Join(err, syncer.RecordRateLimit(a.bg, a.db, rl))
+	case ctx.Err() == nil:
+		for _, id := range a.touched() {
+			syncer.RefreshPlaylist(ctx, a.db, a.api, id, "plan")
+		}
+	}
+	return a.fail(err)
+}
+
+func (a *applier) id(key string) string {
+	if strings.HasPrefix(key, "new:") {
+		return a.st.Created[key]
+	}
+	return key
 }
 
 func (a *applier) touched() []string {
@@ -172,72 +183,259 @@ func (a *applier) touched() []string {
 	return ids
 }
 
-// verify refuses to run when a playlist is no longer managed, or Spotify
-// has a different snapshot than the check (or the stopped apply) left.
-func (a *applier) verify(ctx context.Context, file string, resumed bool) error {
+func (a *applier) snapshot(id string) string {
+	if s := a.st.Current[id]; s != "" {
+		return s
+	}
+	return a.st.Before[id].Snapshot
+}
+
+// replay returns a playlist's entries after the first upto requests, from
+// its entries before the plan.
+func (a *applier) replay(ctx context.Context, id string, upto int) ([]string, error) {
+	items := []string{}
+	if b, ok := a.st.Before[id]; ok {
+		stored, err := store.SnapshotItems(ctx, a.db, id, b.Snapshot)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range stored {
+			items = append(items, it.URI)
+		}
+	}
+	for _, r := range a.st.Requests[:upto] {
+		if a.id(r.Playlist) != id {
+			continue
+		}
+		switch r.Kind {
+		case "add":
+			at := len(items)
+			if r.Position != nil {
+				at = min(*r.Position, len(items))
+			}
+			items = slices.Insert(items, at, r.URIs...)
+		case "remove":
+			items = slices.DeleteFunc(items, func(u string) bool { return slices.Contains(r.URIs, u) })
+		case "move":
+			items = ApplyMove(items, *r.Move)
+		}
+	}
+	return items, nil
+}
+
+// verify refuses to run when a playlist is no longer managed, or its
+// content is not what the check (or the stopped apply) left. When a
+// stopped apply's last request turns out to have been made, it counts as
+// done. It also adopts or retries a create whose answer was lost, and
+// refuses creates whose name is taken by now.
+func (a *applier) verify(ctx context.Context) error {
+	if err := a.pendingCreate(ctx); err != nil {
+		return err
+	}
 	for _, id := range a.touched() {
 		info, err := store.GetPlaylistInfo(ctx, a.db, id)
 		if err != nil {
 			return err
 		}
-		if !info.Managed {
-			return &StateError{Msg: fmt.Sprintf("%s (%s) is no longer managed", info.Name, id), Fix: "spindle playlist manage " + id}
-		}
-		want := a.st.Current[id]
-		if want == "" {
-			want = a.st.Before[id].Snapshot
+		switch {
+		case !info.Managed:
+			return &StateError{Msg: fmt.Sprintf("%s (%s) is no longer managed", info.Name, id), Fix: "spindle playlist manage " + id,
+				Note: "opting it back in is the user's decision"}
+		case info.RemovedAt != "":
+			return &StateError{Msg: fmt.Sprintf("%s (%s) is no longer in your library", info.Name, id), Fix: "spindle plan check " + store.ShellQuote(a.file)}
 		}
 		meta, err := a.api.Playlist(ctx, id)
 		if err != nil {
 			return err
 		}
-		if meta.SnapshotID == want {
+		if meta.SnapshotID == a.snapshot(id) {
 			continue
 		}
-		if resumed {
-			return &StateError{Msg: fmt.Sprintf("%s changed since the stopped apply, so it cannot resume safely", info.Name),
-				Fix:  "spindle undo " + id + " -o undo.json",
-				Note: "undo writes a plan restoring the playlist as it was before; or write a new plan for the remaining changes"}
+		if err := a.reconcile(ctx, id, info.Name); err != nil {
+			return err
 		}
-		return &StateError{Msg: fmt.Sprintf("%s changed since plan check (in Spotify, or by another plan)", info.Name),
-			Fix: "spindle plan check " + store.ShellQuote(file), Note: "check again to see the plan against the playlist as it is now"}
+	}
+	return a.checkCreates(ctx)
+}
+
+// reconcile accepts a playlist whose snapshot changed when its entries are
+// still what the apply expects at this point, or what the request it
+// stopped on would have made them.
+func (a *applier) reconcile(ctx context.Context, id, name string) error {
+	meta, err := syncer.RefreshPlaylist(ctx, a.db, a.api, id, "check")
+	if err != nil {
+		return err
+	}
+	stored, err := store.SnapshotItems(ctx, a.db, id, meta.SnapshotID)
+	if err != nil {
+		return err
+	}
+	live := make([]string, len(stored))
+	for i, it := range stored {
+		live[i] = it.URI
+	}
+	want, err := a.replay(ctx, id, a.done)
+	if err != nil {
+		return err
+	}
+	if slices.Equal(live, want) {
+		a.st.Current[id] = meta.SnapshotID
+		return nil
+	}
+	if a.resumed && a.done < len(a.st.Requests) {
+		r := a.st.Requests[a.done]
+		if a.id(r.Playlist) == id && r.Kind != "details" && r.Kind != "create" {
+			after, err := a.replay(ctx, id, a.done+1)
+			if err != nil {
+				return err
+			}
+			if slices.Equal(live, after) {
+				a.st.Current[id] = meta.SnapshotID
+				a.done++
+				return nil
+			}
+		}
+	}
+	if a.resumed {
+		return &StateError{Msg: fmt.Sprintf("%s changed since the stopped apply, so it cannot resume safely", name),
+			Fix:  "spindle undo " + id + " -o undo.json",
+			Note: "undo writes a plan restoring the playlist as it was before the apply; or check the plan again"}
+	}
+	return &StateError{Msg: fmt.Sprintf("%s changed since plan check (in Spotify, or by another plan)", name),
+		Fix: "spindle plan check " + store.ShellQuote(a.file), Note: "check again to see the plan against the playlist as it is now"}
+}
+
+// ownPlaylistsNamed returns the IDs of your playlists on the first page of
+// Spotify's list (newest first) with this exact name.
+func (a *applier) ownPlaylistsNamed(ctx context.Context, name string) ([]string, error) {
+	me, err := a.db.GetState(ctx, "me.id")
+	if err != nil {
+		return nil, err
+	}
+	page, err := a.api.MyPlaylists(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, p := range page.Items {
+		if p.ID != "" && p.Owner.ID == me && store.Fold(p.Name) == store.Fold(name) {
+			ids = append(ids, p.ID)
+		}
+	}
+	return ids, nil
+}
+
+// pendingCreate settles a create the stopped apply sent without recording
+// Spotify's answer: a new playlist of yours with that name that spindle has
+// not stored is adopted; with none, the create is sent again.
+func (a *applier) pendingCreate(ctx context.Context) error {
+	key := a.st.Pending
+	if key == "" || a.st.Created[key] != "" || a.done >= len(a.st.Requests) || a.st.Requests[a.done].Playlist != key {
+		a.st.Pending = ""
+		return nil
+	}
+	r := a.st.Requests[a.done]
+	ids, err := a.ownPlaylistsNamed(ctx, *r.Name)
+	if err != nil {
+		return err
+	}
+	var unknown []string
+	for _, id := range ids {
+		if _, err := store.GetPlaylistInfo(ctx, a.db, id); err != nil {
+			var nf *store.NotFoundError
+			if !errors.As(err, &nf) {
+				return err
+			}
+			unknown = append(unknown, id)
+		}
+	}
+	switch len(unknown) {
+	case 0:
+		a.st.Pending = ""
+		return nil
+	case 1:
+		meta, err := a.api.Playlist(ctx, unknown[0])
+		if err != nil {
+			return err
+		}
+		if err := a.created(key, meta); err != nil {
+			return err
+		}
+		a.done++
+		return nil
+	}
+	return &StateError{Msg: fmt.Sprintf("the stopped apply may have created %q, and %d new playlists of yours have that name (%s)", *r.Name, len(unknown), strings.Join(unknown, ", ")),
+		Fix: "spindle sync --only playlists", Note: "check in Spotify which one to keep, then write a new plan"}
+}
+
+// checkCreates refuses creates still to come whose name is taken by now.
+func (a *applier) checkCreates(ctx context.Context) error {
+	var names []string
+	for _, r := range a.st.Requests[a.done:] {
+		if r.Kind == "create" {
+			names = append(names, *r.Name)
+		}
+	}
+	for _, name := range names {
+		existing, err := store.PlaylistsNamed(ctx, a.db, name)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for _, p := range existing {
+			ids = append(ids, p.ID)
+		}
+		if len(ids) == 0 {
+			if ids, err = a.ownPlaylistsNamed(ctx, name); err != nil {
+				return err
+			}
+		}
+		if len(ids) > 0 {
+			return &StateError{Msg: fmt.Sprintf("you have a playlist named %q by now (%s), so the plan would make a second one", name, strings.Join(ids, ", ")),
+				Fix: "spindle plan check " + store.ShellQuote(a.file), Note: "sync and check again, or rename the playlist the plan creates"}
+		}
 	}
 	return nil
 }
 
+// created stores a playlist the apply created (or adopted).
+func (a *applier) created(key string, pl *spotify.Playlist) error {
+	a.st.Created[key], a.st.Pending = pl.ID, ""
+	if pl.SnapshotID != "" {
+		a.st.Current[pl.ID] = pl.SnapshotID
+	}
+	return a.db.Tx(a.bg, func(tx *sql.Tx) error {
+		if err := store.UpsertPlaylist(a.bg, tx, pl); err != nil {
+			return err
+		}
+		if err := store.MarkCreated(a.bg, tx, pl.ID); err != nil {
+			return err
+		}
+		if pl.SnapshotID == "" {
+			return nil
+		}
+		if err := store.SaveSnapshot(a.bg, tx, pl.ID, pl.SnapshotID, "plan", nil); err != nil {
+			return err
+		}
+		if a.planID == 0 {
+			return nil
+		}
+		return store.TagSnapshot(a.bg, tx, pl.ID, pl.SnapshotID, a.planID)
+	})
+}
+
 func (a *applier) do(ctx context.Context, r Request) error {
-	id := r.Playlist
-	if strings.HasPrefix(id, "new:") {
-		id = a.st.Created[r.Playlist]
-	}
-	snap := a.st.Current[id]
-	if snap == "" && id != "" {
-		snap = a.st.Before[id].Snapshot
-	}
+	id := a.id(r.Playlist)
+	snap := a.snapshot(id)
 	var next string
 	var err error
 	switch r.Kind {
 	case "create":
-		var pl *spotify.Playlist
-		if pl, err = a.api.CreatePlaylist(ctx, *r.Name, *r.Description, r.Public); err != nil {
+		pl, err := a.api.CreatePlaylist(ctx, *r.Name, *r.Description, r.Public)
+		if err != nil {
 			return err
 		}
-		a.st.Created[r.Playlist], next, id = pl.ID, pl.SnapshotID, pl.ID
-		err = a.db.Tx(ctx, func(tx *sql.Tx) error {
-			if err := store.UpsertPlaylist(ctx, tx, pl); err != nil {
-				return err
-			}
-			if err := store.MarkCreated(ctx, tx, pl.ID); err != nil {
-				return err
-			}
-			if pl.SnapshotID == "" {
-				return nil
-			}
-			if err := store.SaveSnapshot(ctx, tx, pl.ID, pl.SnapshotID, "plan", nil); err != nil {
-				return err
-			}
-			return store.TagSnapshot(ctx, tx, pl.ID, pl.SnapshotID, a.planID)
-		})
+		return a.created(r.Playlist, pl)
 	case "add":
 		next, err = a.api.AddItems(ctx, id, r.URIs, r.Position)
 	case "remove":
@@ -258,4 +456,63 @@ func (a *applier) do(ctx context.Context, r Request) error {
 		a.st.Current[id] = next
 	}
 	return err
+}
+
+// finish reads every changed playlist back and records the apply as done.
+func (a *applier) finish(ctx context.Context, hash string) (*Applied, error) {
+	out := &Applied{PlanID: a.planID, Hash: hash, Resumed: a.resumed, Requests: len(a.st.Requests), Warnings: []string{}, Playlists: []AppliedPlaylist{}}
+	var keys []string
+	for _, r := range a.st.Requests {
+		if !slices.Contains(keys, r.Playlist) {
+			keys = append(keys, r.Playlist)
+		}
+	}
+	changed := len(keys)
+	for _, k := range slices.Sorted(maps.Keys(a.st.Expected)) {
+		if !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	for n, key := range keys {
+		pid := a.id(key)
+		ap := AppliedPlaylist{ID: pid, Name: a.st.Names[key], New: strings.HasPrefix(key, "new:"), Changed: n < changed}
+		if !ap.Changed {
+			info, err := store.GetPlaylistInfo(ctx, a.db, pid)
+			if err != nil {
+				return nil, err
+			}
+			ap.Snapshot, ap.Tracks = info.SnapshotID, info.Tracks
+			out.Playlists = append(out.Playlists, ap)
+			continue
+		}
+		meta, err := syncer.RefreshPlaylist(ctx, a.db, a.api, pid, "plan")
+		if err != nil {
+			var rl *spotify.RateLimitError
+			if errors.As(err, &rl) {
+				err = errors.Join(err, syncer.RecordRateLimit(a.bg, a.db, rl))
+			}
+			return nil, a.fail(fmt.Errorf("every change was made, but reading %s back failed (rerunning plan apply finishes this): %w", a.st.Names[key], err))
+		}
+		if err := store.TagSnapshot(a.bg, a.db, pid, meta.SnapshotID, a.planID); err != nil {
+			return nil, err
+		}
+		items, err := store.SnapshotItems(ctx, a.db, pid, meta.SnapshotID)
+		if err != nil {
+			return nil, err
+		}
+		got := make([]string, len(items))
+		for i, it := range items {
+			got[i] = it.URI
+		}
+		if !slices.Equal(got, a.st.Expected[key]) {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%s does not match the plan's result (%d entries, %d expected); compare with spindle show playlist %s",
+				meta.Name, len(got), len(a.st.Expected[key]), pid))
+		}
+		ap.Name, ap.Snapshot, ap.Tracks = meta.Name, meta.SnapshotID, len(got)
+		out.Playlists = append(out.Playlists, ap)
+	}
+	if err := a.save("ok", ""); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

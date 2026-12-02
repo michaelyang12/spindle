@@ -2,6 +2,7 @@ package spotify
 
 import (
 	"encoding/json"
+	"html"
 	"strings"
 )
 
@@ -170,6 +171,8 @@ func (p *Playlist) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, (*plain)(p)); err != nil {
 		return err
 	}
+	// Spotify returns descriptions HTML-escaped ("Mike&#x27;s mix").
+	p.Description = html.UnescapeString(p.Description)
 	p.Raw = append(json.RawMessage(nil), b...)
 	return nil
 }

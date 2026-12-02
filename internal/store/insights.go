@@ -11,6 +11,7 @@ import (
 type TopEntry struct {
 	Rank     int    `json:"rank"`
 	ID       string `json:"id"`
+	URI      string `json:"uri"`
 	Name     string `json:"name"`
 	Detail   string `json:"detail"`
 	PrevRank *int   `json:"prev_rank"`
@@ -75,6 +76,7 @@ func TopItems(ctx context.Context, q Querier, kind, rng string, limit int, hint 
 			e.PrevRank = &r
 		}
 		e.New = prev.Valid && !pr.Valid
+		e.URI = "spotify:" + kind + ":" + e.ID
 		items = append(items, e)
 	}
 	out.List = NewList(items, total, hint)
@@ -166,6 +168,7 @@ func topTags(ctx context.Context, q Querier, rng string, limit int, hint string)
 type FindResult struct {
 	Type   string  `json:"type"`
 	ID     string  `json:"id"`
+	URI    string  `json:"uri"`
 	Name   string  `json:"name"`
 	Detail string  `json:"detail"`
 	Score  float64 `json:"score"`
@@ -273,6 +276,7 @@ func Find(ctx context.Context, q Querier, words, types []string, limit int, hint
 				rows.Close()
 				return List[FindResult]{}, err
 			}
+			r.URI = "spotify:" + r.Type + ":" + r.ID
 			per[typ] = append(per[typ], r)
 		}
 		rows.Close()

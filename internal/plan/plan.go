@@ -1,5 +1,5 @@
 // Package plan checks and applies playlist plan files: JSON lists of create,
-// add, remove, reorder and rename operations on managed playlists.
+// add, remove, reorder, set and rename operations on managed playlists.
 package plan
 
 import (
@@ -28,26 +28,30 @@ type Plan struct {
 // Op is one change. Playlist is a playlist ID, URI or URL, or the name of
 // a managed playlist (or of one an earlier op creates or renames).
 type Op struct {
-	Op          string   `json:"op"`
-	Playlist    string   `json:"playlist,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	Description *string  `json:"description,omitempty"`
-	Public      *bool    `json:"public,omitempty"`
-	Tracks      []string `json:"tracks,omitempty"`
-	Position    *int     `json:"position,omitempty"`
+	Op          string  `json:"op"`
+	Playlist    string  `json:"playlist,omitempty"`
+	Name        string  `json:"name,omitempty"`
+	Description *string `json:"description,omitempty"`
+	Public      *bool   `json:"public,omitempty"`
+	// Tracks keeps an empty list: set to [] empties a playlist.
+	Tracks   []string `json:"tracks,omitzero"`
+	Position *int     `json:"position,omitempty"`
 	// AllowDuplicates lets add put in tracks the playlist already has.
 	AllowDuplicates bool `json:"allow_duplicates,omitempty"`
+	// AllCopies confirms removing a track the playlist has more than once.
+	AllCopies bool `json:"all_copies,omitempty"`
 }
 
 // OpNames are the operations a plan may contain.
-var OpNames = []string{"create", "add", "remove", "reorder", "rename"}
+var OpNames = []string{"create", "add", "remove", "reorder", "set", "rename"}
 
 // fields lists the fields each op takes besides op.
 var fields = map[string][]string{
-	"create":  {"name", "description", "public"},
+	"create":  {"name", "description", "public", "tracks"},
 	"add":     {"playlist", "tracks", "position", "allow_duplicates"},
-	"remove":  {"playlist", "tracks"},
+	"remove":  {"playlist", "tracks", "all_copies"},
 	"reorder": {"playlist", "tracks"},
+	"set":     {"playlist", "tracks"},
 	"rename":  {"playlist", "name", "description"},
 }
 
@@ -73,6 +77,9 @@ func (o Op) present() []string {
 	}
 	if o.AllowDuplicates {
 		f = append(f, "allow_duplicates")
+	}
+	if o.AllCopies {
+		f = append(f, "all_copies")
 	}
 	return f
 }
@@ -108,16 +115,19 @@ func (e *InvalidPlanError) Error() string {
 	return b.String()
 }
 
-// StateError means a plan cannot run as checked: it was never checked, it
-// was already applied, or a playlist changed since. Fix is the command
-// that resolves it.
+// StateError means a plan cannot run as checked (never checked, already
+// applied, a playlist changed since), or undo has nothing to restore. Fix is
+// the command that resolves it; Err is the underlying error, if any.
 type StateError struct {
 	Msg  string
 	Fix  string
 	Note string
+	Err  error
 }
 
 func (e *StateError) Error() string { return e.Msg }
+
+func (e *StateError) Unwrap() error { return e.Err }
 
 // Parse reads a plan strictly: unknown fields, trailing data and unknown ops
 // are problems.
@@ -130,6 +140,14 @@ func Parse(data []byte) (*Plan, error) {
 		err = errors.New("more than one JSON value")
 	}
 	if err != nil {
+		var se *json.SyntaxError
+		var te *json.UnmarshalTypeError
+		switch {
+		case errors.As(err, &se):
+			err = fmt.Errorf("%w (%s)", err, lineCol(data, se.Offset))
+		case errors.As(err, &te):
+			err = fmt.Errorf("%w (%s)", err, lineCol(data, te.Offset))
+		}
 		return nil, &InvalidPlanError{[]Problem{{Message: "not a plan file: " + err.Error() +
 			`; expected {"description": "...", "ops": [{"op": "add", "playlist": "...", "tracks": ["spotify:track:..."]}]}`, Fix: "spindle plan check --help"}}}
 	}
@@ -153,6 +171,13 @@ func Parse(data []byte) (*Plan, error) {
 		return nil, &InvalidPlanError{probs}
 	}
 	return &p, nil
+}
+
+func lineCol(data []byte, offset int64) string {
+	before := data[:min(max(int(offset), 0), len(data))]
+	line := bytes.Count(before, []byte("\n")) + 1
+	col := len(before) - bytes.LastIndexByte(before, '\n')
+	return fmt.Sprintf("line %d, column %d", line, col)
 }
 
 // Hash identifies a plan's content: SHA-256 of its canonical JSON, so
@@ -195,6 +220,12 @@ type State struct {
 	Names    map[string]string   `json:"names"`
 	Created  map[string]string   `json:"created"`
 	Current  map[string]string   `json:"current"`
+	// Pending is the create (its "new:N" key) sent without a recorded
+	// answer; a resumed apply looks for the playlist before sending again.
+	Pending string `json:"pending,omitempty"`
+	// Unsure means the request a stopped apply failed on may have been
+	// made (a network error, 5xx or interrupt, not a refusal).
+	Unsure bool `json:"unsure,omitempty"`
 }
 
 // Entry is a track in a plan's diff.
@@ -233,13 +264,22 @@ type Checked struct {
 	Warnings    []string         `json:"warnings"`
 }
 
-// MaxLookups caps Spotify track lookups for one check (tracks in add ops
+// MaxLookups caps Spotify track lookups for one check (tracks a plan adds
 // that are not stored locally).
 const MaxLookups = 100
+
+// manyRequests is the request count above which check warns.
+const manyRequests = 50
 
 type item struct {
 	uri  string
 	orig int
+}
+
+type trackInfo struct {
+	name, artists string
+	// missing means Spotify has no such track.
+	missing bool
 }
 
 type target struct {
@@ -256,6 +296,24 @@ type target struct {
 	reqs        int
 	// missing counts entries without an item, which shift positions.
 	missing int
+	// named maps names the plan used for it to an op that used them.
+	named map[string]int
+}
+
+func (t *target) uris() []string {
+	out := make([]string, len(t.items))
+	for i, it := range t.items {
+		out[i] = it.uri
+	}
+	return out
+}
+
+// showFix is the command listing the playlist's entries, when it exists.
+func (t *target) showFix() string {
+	if t.isNew {
+		return ""
+	}
+	return "spindle show playlist " + t.id + " --limit 0 --json"
 }
 
 type checker struct {
@@ -265,11 +323,13 @@ type checker struct {
 	keys    []string
 	targets map[string]*target
 	order   []string
-	info    map[string][2]string
+	info    map[string]trackInfo
 	probs   []Problem
 	warns   []string
 	reqs    []Request
 	lookups int
+	// skip marks ops refused before simulation (a rename to a taken name).
+	skip map[int]bool
 }
 
 func (c *checker) problem(i int, msg, fix string) {
@@ -280,7 +340,7 @@ func (c *checker) problem(i int, msg, fix string) {
 // refreshed from Spotify), simulates it, and records the check in plan_log.
 // Problems come back together in an *InvalidPlanError.
 func Check(ctx context.Context, db *store.DB, api *spotify.Client, file string, p *Plan) (*Checked, error) {
-	c := &checker{db: db, api: api, plan: p, targets: map[string]*target{}, info: map[string][2]string{}}
+	c := &checker{db: db, api: api, plan: p, targets: map[string]*target{}, info: map[string]trackInfo{}, skip: map[int]bool{}}
 	// Ops on playlists that did not resolve are skipped, so the rest are
 	// still checked and every problem is reported at once.
 	if err := c.resolve(ctx); err != nil {
@@ -302,18 +362,21 @@ func Check(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 			return nil, err
 		}
 		t.name, t.before = meta.Name, Before{Snapshot: meta.SnapshotID, Name: meta.Name, Description: meta.Description}
+		for ref, i := range t.named {
+			if store.Fold(ref) != store.Fold(meta.Name) {
+				c.problem(i, fmt.Sprintf("%q is now named %q in Spotify (renamed since the last sync); refer to it by ID (%s) or its current name", ref, meta.Name, t.id), "spindle sync --only playlists")
+			}
+		}
 		for i, it := range t.start {
 			t.items = append(t.items, item{it.URI, i})
-			c.info[it.URI] = [2]string{it.Name, it.Artists}
+			c.info[it.URI] = trackInfo{name: it.Name, artists: it.Artists}
 		}
 	}
 	if err := c.lookupTracks(ctx); err != nil {
 		return nil, err
 	}
 	for i, o := range p.Ops {
-		if err := c.simulate(ctx, i, o); err != nil {
-			return nil, err
-		}
+		c.simulate(i, o)
 	}
 	if len(c.probs) > 0 {
 		slices.SortStableFunc(c.probs, func(a, b Problem) int { return a.Op - b.Op })
@@ -344,7 +407,7 @@ func (c *checker) resolve(ctx context.Context) error {
 			}
 			planNames[store.Fold(o.Name)] = key
 			c.keys = append(c.keys, key)
-			c.add(&target{key: key, isNew: true, name: o.Name, public: o.Public, description: o.Description})
+			c.addTarget(&target{key: key, isNew: true, name: o.Name, public: o.Public, description: o.Description})
 			continue
 		}
 		key, err := c.resolveRef(ctx, i, o.Playlist, planNames)
@@ -352,18 +415,51 @@ func (c *checker) resolve(ctx context.Context) error {
 			return err
 		}
 		c.keys = append(c.keys, key)
-		if o.Op == "rename" && o.Name != "" && key != "" {
+		if o.Op == "rename" && strings.TrimSpace(o.Name) != "" && key != "" {
+			if err := c.checkRename(ctx, i, key, o.Name, planNames); err != nil {
+				return err
+			}
 			planNames[store.Fold(o.Name)] = key
 		}
 	}
 	return nil
 }
 
-func (c *checker) add(t *target) {
+// checkRename refuses a name another playlist already has (in Spotify or
+// earlier in the plan), as create does.
+func (c *checker) checkRename(ctx context.Context, i int, key, name string, planNames map[string]string) error {
+	if other := planNames[store.Fold(name)]; other != "" && other != key {
+		c.problem(i, fmt.Sprintf("another op already names a playlist %q", name), "")
+		c.skip[i] = true
+		return nil
+	}
+	existing, err := store.PlaylistsNamed(ctx, c.db, name)
+	if err != nil {
+		return err
+	}
+	for _, e := range existing {
+		if e.ID != key {
+			c.problem(i, fmt.Sprintf("you already have a playlist named %q (%s); pick another name", name, e.ID), "spindle playlist ls")
+			c.skip[i] = true
+			break
+		}
+	}
+	return nil
+}
+
+func (c *checker) addTarget(t *target) {
 	if _, ok := c.targets[t.key]; !ok {
 		c.targets[t.key] = t
 		c.order = append(c.order, t.key)
 	}
+}
+
+func playlistIDs(ps []store.PlaylistInfo) string {
+	ids := make([]string, len(ps))
+	for i, p := range ps {
+		ids[i] = p.ID
+	}
+	return strings.Join(ids, ", ")
 }
 
 func (c *checker) resolveRef(ctx context.Context, i int, ref string, planNames map[string]string) (string, error) {
@@ -376,6 +472,7 @@ func (c *checker) resolveRef(ctx context.Context, i int, ref string, planNames m
 		return key, nil
 	}
 	var p store.PlaylistInfo
+	byName := false
 	if id, ok := store.ParseRef("playlist", ref); ok {
 		info, err := store.GetPlaylistInfo(ctx, c.db, id)
 		var nf *store.NotFoundError
@@ -402,17 +499,17 @@ func (c *checker) resolveRef(ctx context.Context, i int, ref string, planNames m
 				managed = append(managed, n)
 			}
 		}
+		byName = true
 		switch {
 		case len(managed) == 1:
 			p = managed[0]
 		case len(managed) > 1:
-			ids := make([]string, len(managed))
-			for j, m := range managed {
-				ids[j] = m.ID
-			}
-			c.problem(i, fmt.Sprintf("%d managed playlists are named %q (%s); give the ID", len(managed), ref, strings.Join(ids, ", ")), "")
+			c.problem(i, fmt.Sprintf("%d managed playlists are named %q (%s); give the ID", len(managed), ref, playlistIDs(managed)), "")
 			return "", nil
-		case len(named) > 0:
+		case len(named) > 1:
+			c.problem(i, fmt.Sprintf("%d playlists are named %q (%s) and none is managed; give the ID of the one to change, once the user has opted it in", len(named), ref, playlistIDs(named)), "spindle playlist ls")
+			return "", nil
+		case len(named) == 1:
 			p = named[0]
 		default:
 			c.problem(i, fmt.Sprintf("no playlist of yours is named %q", ref), "spindle playlist ls")
@@ -420,11 +517,23 @@ func (c *checker) resolveRef(ctx context.Context, i int, ref string, planNames m
 		}
 	}
 	if !p.Managed {
-		c.problem(i, fmt.Sprintf("%s (%s) is not managed, so spindle may not change it", p.Name, p.ID), "spindle playlist manage "+p.ID)
+		c.problem(i, fmt.Sprintf("%s (%s) is not managed, so spindle may not change it; opting it in is the user's decision, so ask them before running the fix", p.Name, p.ID), "spindle playlist manage "+p.ID)
 		return "", nil
 	}
-	c.add(&target{key: p.ID, id: p.ID, name: p.Name})
+	c.addTarget(&target{key: p.ID, id: p.ID, name: p.Name, named: map[string]int{}})
+	if _, seen := c.targets[p.ID].named[ref]; byName && !seen {
+		c.targets[p.ID].named[ref] = i
+	}
 	return p.ID, nil
+}
+
+func base62(s string) bool {
+	for _, r := range s {
+		if !('0' <= r && r <= '9' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 // TrackURI normalizes a track reference: a track or episode URI, a local
@@ -438,12 +547,14 @@ func TrackURI(s string) (string, bool) {
 		if !strings.HasPrefix(s, "spotify:") && !strings.Contains(s, "spotify.com/") {
 			break
 		}
-		if id, ok := store.ParseRef(kind, s); ok && len(id) == 22 {
+		if id, ok := store.ParseRef(kind, s); ok && len(id) == 22 && base62(id) {
 			return "spotify:" + kind + ":" + id, true
 		}
 	}
 	return "", false
 }
+
+func isLocal(u string) bool { return strings.HasPrefix(u, "spotify:local:") }
 
 func (c *checker) uris(i int, refs []string) ([]string, bool) {
 	ok := true
@@ -451,7 +562,7 @@ func (c *checker) uris(i int, refs []string) ([]string, bool) {
 	for _, r := range refs {
 		u, valid := TrackURI(r)
 		if !valid {
-			c.problem(i, fmt.Sprintf("%q is not a track URI (spotify:track:<22-character ID>) or open.spotify.com track URL", r), "spindle resolve \"<artist> - <title>\"")
+			c.problem(i, fmt.Sprintf("%q is not a track URI (spotify:track:<22-character base62 ID>) or open.spotify.com track URL", r), "spindle resolve \"<artist> - <title>\"")
 			ok = false
 			continue
 		}
@@ -460,22 +571,23 @@ func (c *checker) uris(i int, refs []string) ([]string, bool) {
 	return out, ok
 }
 
-// lookupTracks finds names for tracks the add ops bring in, from the local
+// lookupTracks finds names for tracks the plan may add, from the local
 // database or, for tracks not stored, from Spotify (at most MaxLookups).
 func (c *checker) lookupTracks(ctx context.Context) error {
 	var remote []string
+	queued := map[string]bool{}
 	for _, o := range c.plan.Ops {
-		if o.Op != "add" {
+		if o.Op != "add" && o.Op != "create" && o.Op != "set" {
 			continue
 		}
 		for _, r := range o.Tracks {
 			u, ok := TrackURI(r)
-			if !ok || c.info[u] != [2]string{} {
+			if _, known := c.info[u]; !ok || known || queued[u] {
 				continue
 			}
 			kind, id, _ := spotify.ParseURI(u)
 			if kind != "track" {
-				c.info[u] = [2]string{u, ""}
+				c.info[u] = trackInfo{name: u}
 				continue
 			}
 			name, artists, found, err := store.TrackBrief(ctx, c.db, id)
@@ -483,8 +595,9 @@ func (c *checker) lookupTracks(ctx context.Context) error {
 				return err
 			}
 			if found {
-				c.info[u] = [2]string{name, artists}
-			} else if !slices.Contains(remote, id) {
+				c.info[u] = trackInfo{name: name, artists: artists}
+			} else {
+				queued[u] = true
 				remote = append(remote, id)
 			}
 		}
@@ -496,8 +609,9 @@ func (c *checker) lookupTracks(ctx context.Context) error {
 	for _, id := range remote {
 		t, err := c.api.Track(ctx, id)
 		c.lookups++
-		if spotify.IsNotFound(err) {
-			c.info[spotify.TrackURI(id)] = [2]string{"", "missing"}
+		var ae *spotify.APIError
+		if errors.As(err, &ae) && (ae.Status == 404 || ae.Status == 400) {
+			c.info[spotify.TrackURI(id)] = trackInfo{missing: true}
 			continue
 		}
 		if err != nil {
@@ -507,25 +621,25 @@ func (c *checker) lookupTracks(ctx context.Context) error {
 		for j, a := range t.Artists {
 			names[j] = a.Name
 		}
-		c.info[spotify.TrackURI(id)] = [2]string{t.Name, strings.Join(names, ", ")}
+		c.info[spotify.TrackURI(id)] = trackInfo{name: t.Name, artists: strings.Join(names, ", ")}
 	}
 	return nil
 }
 
 func (c *checker) label(u string) string {
 	in := c.info[u]
-	if in[0] == "" {
+	switch {
+	case in.name == "":
 		return u
+	case in.artists == "":
+		return in.name
 	}
-	if in[1] == "" {
-		return in[0]
-	}
-	return in[1] + " - " + in[0]
+	return in.artists + " - " + in.name
 }
 
 func (c *checker) entry(pos int, u string) Entry {
 	in := c.info[u]
-	return Entry{Position: pos, URI: u, Name: in[0], Artists: in[1]}
+	return Entry{Position: pos, URI: u, Name: in.name, Artists: in.artists}
 }
 
 func (c *checker) request(t *target, r Request) {
@@ -544,10 +658,18 @@ func positions(items []item, u string) []int {
 	return out
 }
 
-func (c *checker) simulate(_ context.Context, i int, o Op) error {
+func joinInts(xs []int) string {
+	s := make([]string, len(xs))
+	for i, x := range xs {
+		s[i] = strconv.Itoa(x)
+	}
+	return strings.Join(s, ", ")
+}
+
+func (c *checker) simulate(i int, o Op) {
 	t := c.targets[c.keys[i]]
-	if t == nil {
-		return nil
+	if t == nil || c.skip[i] {
+		return
 	}
 	switch o.Op {
 	case "create":
@@ -557,153 +679,271 @@ func (c *checker) simulate(_ context.Context, i int, o Op) error {
 		}
 		name := o.Name
 		c.request(t, Request{Kind: "create", Name: &name, Description: &desc, Public: o.Public != nil && *o.Public})
-
+		if len(o.Tracks) > 0 {
+			c.addTracks(i, t, o.Tracks, nil, false)
+		}
 	case "add":
-		uris, ok := c.uris(i, o.Tracks)
 		if len(o.Tracks) == 0 {
 			c.problem(i, "add needs tracks", "")
-			return nil
+			return
 		}
-		seen := map[string]bool{}
-		for _, u := range uris {
-			switch {
-			case strings.HasPrefix(u, "spotify:local:"):
-				c.problem(i, fmt.Sprintf("%s is a local file; the Web API cannot add local files", u), "")
-				ok = false
-			case c.info[u][1] == "missing":
-				c.problem(i, fmt.Sprintf("Spotify has no track %s", u), "spindle resolve \"<artist> - <title>\"")
-				ok = false
-			case !o.AllowDuplicates && seen[u]:
-				c.problem(i, fmt.Sprintf("%s is listed twice", c.label(u)), "")
-				ok = false
-			case !o.AllowDuplicates && len(positions(t.items, u)) > 0:
-				c.problem(i, fmt.Sprintf("%s is already in %s (position %d); set \"allow_duplicates\": true to add another copy", c.label(u), t.name, positions(t.items, u)[0]+1), "")
-				ok = false
-			}
-			seen[u] = true
-		}
-		pos := len(t.items)
-		if o.Position != nil && t.missing > 0 {
-			c.problem(i, fmt.Sprintf("%s has %d unavailable entries that shift positions; add without position (appends), or remove them in Spotify first", t.name, t.missing), "")
-			return nil
-		}
-		if o.Position != nil {
-			if *o.Position < 0 || *o.Position > len(t.items) {
-				c.problem(i, fmt.Sprintf("position %d is outside 0..%d (the playlist's length at this op)", *o.Position, len(t.items)), "")
-				return nil
-			}
-			pos = *o.Position
-		}
-		if !ok {
-			return nil
-		}
-		for start := 0; start < len(uris); start += spotify.MaxItemsPerWrite {
-			chunk := uris[start:min(start+spotify.MaxItemsPerWrite, len(uris))]
-			r := Request{Kind: "add", URIs: chunk}
-			if o.Position != nil {
-				at := pos + start
-				r.Position = &at
-			}
-			c.request(t, r)
-		}
-		added := make([]item, len(uris))
-		for j, u := range uris {
-			added[j] = item{u, -1}
-		}
-		t.items = slices.Insert(t.items, pos, added...)
-
+		c.addTracks(i, t, o.Tracks, o.Position, o.AllowDuplicates)
 	case "remove":
-		uris, ok := c.uris(i, o.Tracks)
 		if len(o.Tracks) == 0 {
 			c.problem(i, "remove needs tracks", "")
-			return nil
+			return
 		}
-		var drop []string
-		for _, u := range uris {
-			if slices.Contains(drop, u) {
-				continue
-			}
-			n := len(positions(t.items, u))
-			switch {
-			case n == 0:
-				c.problem(i, fmt.Sprintf("%s is not in %s", c.label(u), t.name), "spindle show playlist "+store.ShellQuote(t.name))
-				ok = false
-			case n > 1:
-				c.warns = append(c.warns, fmt.Sprintf("op %d: %s is in %s %d times; remove takes out every copy", i+1, c.label(u), t.name, n))
-			}
-			drop = append(drop, u)
-		}
-		if !ok {
-			return nil
-		}
-		for start := 0; start < len(drop); start += spotify.MaxItemsPerWrite {
-			c.request(t, Request{Kind: "remove", URIs: drop[start:min(start+spotify.MaxItemsPerWrite, len(drop))]})
-		}
-		t.items = slices.DeleteFunc(t.items, func(it item) bool { return slices.Contains(drop, it.uri) })
-
+		c.removeTracks(i, t, o.Tracks, o.AllCopies)
 	case "reorder":
-		uris, ok := c.uris(i, o.Tracks)
-		if !ok {
-			return nil
+		if uris, ok := c.uris(i, o.Tracks); ok {
+			c.reorderTo(i, t, uris)
 		}
-		if t.missing > 0 {
-			c.problem(i, fmt.Sprintf("%s has %d unavailable entries that shift positions, so it cannot be reordered safely; remove them in Spotify first", t.name, t.missing), "")
-			return nil
+	case "set":
+		if o.Tracks == nil {
+			c.problem(i, "set needs tracks: every entry the playlist should have, in order ([] empties it)", "")
+			return
 		}
-		cur := make([]string, len(t.items))
-		for j, it := range t.items {
-			cur[j] = it.uri
-		}
-		ids, missing, extra := Identities(cur, uris)
-		if len(missing) > 0 || len(extra) > 0 {
-			msg := fmt.Sprintf("reorder must list every entry of %s exactly once (%d entries at this op, %d listed)", t.name, len(cur), len(uris))
-			if len(missing) > 0 {
-				msg += "; missing: " + c.labels(missing)
-			}
-			if len(extra) > 0 {
-				msg += "; not in the playlist (or listed too often): " + c.labels(extra)
-			}
-			c.problem(i, msg, "spindle show playlist "+store.ShellQuote(t.name)+" --limit 0 --json")
-			return nil
-		}
-		identity := make([]int, len(cur))
-		for j := range identity {
-			identity[j] = j
-		}
-		moves := Moves(identity, ids)
-		if len(moves) == 0 {
-			c.warns = append(c.warns, fmt.Sprintf("op %d: %s is already in that order", i+1, t.name))
-		}
-		for _, m := range moves {
-			c.request(t, Request{Kind: "move", Move: &m})
-			t.items = ApplyMove(t.items, m)
-		}
-		t.moves += len(moves)
-
+		c.set(i, t, o.Tracks)
 	case "rename":
-		if t.isNew {
-			c.problem(i, "set the name and description in the create op instead", "")
-			return nil
+		c.rename(i, t, o)
+	}
+}
+
+// addable reports, as problems, tracks that cannot be added.
+func (c *checker) addable(i int, uris []string) bool {
+	ok := true
+	for _, u := range uris {
+		switch {
+		case isLocal(u):
+			c.problem(i, fmt.Sprintf("%s is a local file; the Web API cannot add local files", u), "")
+			ok = false
+		case c.info[u].missing:
+			c.problem(i, fmt.Sprintf("Spotify has no track %s", u), "spindle resolve \"<artist> - <title>\"")
+			ok = false
 		}
-		if o.Name == "" && o.Description == nil {
-			c.problem(i, "rename needs a name, a description, or both", "")
-			return nil
-		}
-		r := Request{Kind: "details", Description: o.Description}
-		if o.Name != "" {
-			name := o.Name
-			r.Name = &name
-			if t.renamedFrom == "" {
-				t.renamedFrom = t.name
+	}
+	return ok
+}
+
+func (c *checker) addTracks(i int, t *target, refs []string, position *int, allowDup bool) {
+	uris, ok := c.uris(i, refs)
+	ok = c.addable(i, uris) && ok
+	if !allowDup {
+		first := map[string]int{}
+		for j, it := range t.items {
+			if _, seen := first[it.uri]; !seen {
+				first[it.uri] = j
 			}
-			t.name = name
 		}
-		if o.Description != nil {
-			t.description = o.Description
+		listed := map[string]bool{}
+		for _, u := range uris {
+			if listed[u] {
+				c.problem(i, fmt.Sprintf("%s is listed twice", c.label(u)), "")
+				ok = false
+			} else if at, has := first[u]; has {
+				c.problem(i, fmt.Sprintf("%s is already in %s (position %d); set \"allow_duplicates\": true to add another copy", c.label(u), t.name, at), "")
+				ok = false
+			}
+			listed[u] = true
+		}
+	}
+	pos := len(t.items)
+	if position != nil {
+		switch {
+		case t.missing > 0:
+			c.problem(i, fmt.Sprintf("%s has %d unavailable entries that shift positions; add without position (appends), or remove them in Spotify first", t.name, t.missing), "")
+			return
+		case *position < 0 || *position > len(t.items):
+			c.problem(i, fmt.Sprintf("position %d is outside 0..%d (the playlist's length at this op)", *position, len(t.items)), "")
+			return
+		}
+		pos = *position
+	}
+	if len(t.items)+len(uris) > MaxPlaylistItems {
+		c.problem(i, fmt.Sprintf("%s would have %d entries; Spotify allows %d", t.name, len(t.items)+len(uris), MaxPlaylistItems), "")
+		return
+	}
+	if ok {
+		c.insert(t, uris, position != nil, pos)
+	}
+}
+
+// MaxPlaylistItems is Spotify's limit on a playlist's length.
+const MaxPlaylistItems = 10000
+
+func (c *checker) insert(t *target, uris []string, positioned bool, pos int) {
+	for start := 0; start < len(uris); start += spotify.MaxItemsPerWrite {
+		r := Request{Kind: "add", URIs: uris[start:min(start+spotify.MaxItemsPerWrite, len(uris))]}
+		if positioned {
+			at := pos + start
+			r.Position = &at
 		}
 		c.request(t, r)
 	}
-	return nil
+	added := make([]item, len(uris))
+	for j, u := range uris {
+		added[j] = item{u, -1}
+	}
+	t.items = slices.Insert(t.items, pos, added...)
+}
+
+func (c *checker) removeTracks(i int, t *target, refs []string, allCopies bool) {
+	uris, ok := c.uris(i, refs)
+	seen := map[string]bool{}
+	var drop []string
+	for _, u := range uris {
+		if seen[u] {
+			continue
+		}
+		seen[u] = true
+		pos := positions(t.items, u)
+		switch {
+		case len(pos) == 0:
+			c.problem(i, fmt.Sprintf("%s is not in %s at this op", c.label(u), t.name), t.showFix())
+			ok = false
+		case len(pos) > 1 && !allCopies:
+			c.problem(i, fmt.Sprintf("%s is in %s %d times (positions %s) and remove takes out every copy; set \"all_copies\": true, or keep one copy with a set op listing it once",
+				c.label(u), t.name, len(pos), joinInts(pos)), "spindle plan check --help")
+			ok = false
+		}
+		drop = append(drop, u)
+	}
+	if ok {
+		c.remove(t, drop)
+	}
+}
+
+func (c *checker) remove(t *target, drop []string) {
+	for start := 0; start < len(drop); start += spotify.MaxItemsPerWrite {
+		c.request(t, Request{Kind: "remove", URIs: drop[start:min(start+spotify.MaxItemsPerWrite, len(drop))]})
+	}
+	gone := map[string]bool{}
+	for _, u := range drop {
+		gone[u] = true
+	}
+	t.items = slices.DeleteFunc(t.items, func(it item) bool { return gone[it.uri] })
+}
+
+// reorderTo moves the playlist's entries into the order of want, which
+// must list each entry exactly once.
+func (c *checker) reorderTo(i int, t *target, want []string) {
+	if t.missing > 0 {
+		c.problem(i, fmt.Sprintf("%s has %d unavailable entries that shift positions, so it cannot be reordered safely; remove them in Spotify first", t.name, t.missing), "")
+		return
+	}
+	cur := t.uris()
+	ids, missing, extra := Identities(cur, want)
+	if len(missing) > 0 || len(extra) > 0 {
+		msg := fmt.Sprintf("reorder must list every entry of %s exactly once, as the playlist stands at this op (%d entries, %d listed)", t.name, len(cur), len(want))
+		if len(missing) > 0 {
+			msg += "; missing: " + c.labels(missing)
+		}
+		if len(extra) > 0 {
+			msg += "; not in the playlist (or listed too often): " + c.labels(extra)
+		}
+		c.problem(i, msg, t.showFix())
+		return
+	}
+	identity := make([]int, len(cur))
+	for j := range identity {
+		identity[j] = j
+	}
+	moves := Moves(identity, ids)
+	if len(moves) == 0 && c.plan.Ops[i].Op == "reorder" {
+		c.warns = append(c.warns, fmt.Sprintf("op %d: %s is already in that order", i+1, t.name))
+	}
+	for _, m := range moves {
+		c.request(t, Request{Kind: "move", Move: &m})
+		t.items = ApplyMove(t.items, m)
+	}
+	t.moves += len(moves)
+}
+
+// set makes the playlist exactly the given entries: it removes tracks the
+// playlist has too many copies of (every copy), appends what is missing,
+// and moves everything into order.
+func (c *checker) set(i int, t *target, refs []string) {
+	want, ok := c.uris(i, refs)
+	if !ok {
+		return
+	}
+	drop, add := SetDiff(t.uris(), want)
+	if !c.addable(i, add) {
+		return
+	}
+	if len(want) > MaxPlaylistItems {
+		c.problem(i, fmt.Sprintf("set lists %d entries; Spotify allows %d", len(want), MaxPlaylistItems), "")
+		return
+	}
+	if len(drop) > 0 {
+		c.remove(t, drop)
+	}
+	if len(add) > 0 {
+		c.insert(t, add, false, len(t.items))
+	}
+	if !slices.Equal(t.uris(), want) {
+		c.reorderTo(i, t, want)
+	}
+}
+
+func (c *checker) rename(i int, t *target, o Op) {
+	if t.isNew {
+		c.problem(i, "set the name and description in the create op instead", "")
+		return
+	}
+	if strings.TrimSpace(o.Name) == "" && o.Description == nil {
+		c.problem(i, "rename needs a name, a description, or both", "")
+		return
+	}
+	r := Request{Kind: "details", Description: o.Description}
+	if o.Name != "" {
+		name := o.Name
+		r.Name = &name
+		if t.renamedFrom == "" {
+			t.renamedFrom = t.name
+		}
+		t.name = name
+	}
+	if o.Description != nil {
+		t.description = o.Description
+	}
+	c.request(t, r)
+}
+
+// SetDiff returns what turns cur into a list with want's entries: tracks to
+// remove (every copy; those cur has more of than want) and tracks to
+// append, in want's order. Reordering may still be needed.
+func SetDiff(cur, want []string) (drop, add []string) {
+	curN, wantN := counts(cur), counts(want)
+	dropped := map[string]bool{}
+	for _, u := range cur {
+		if curN[u] > wantN[u] && !dropped[u] {
+			dropped[u] = true
+			drop = append(drop, u)
+		}
+	}
+	have := map[string]int{}
+	for _, u := range cur {
+		if !dropped[u] {
+			have[u]++
+		}
+	}
+	for _, u := range want {
+		if have[u] > 0 {
+			have[u]--
+			continue
+		}
+		add = append(add, u)
+	}
+	return drop, add
+}
+
+func counts(xs []string) map[string]int {
+	m := map[string]int{}
+	for _, x := range xs {
+		m[x]++
+	}
+	return m
 }
 
 func (c *checker) labels(uris []string) string {
@@ -726,8 +966,10 @@ func (c *checker) record(ctx context.Context, file string) (*Checked, error) {
 	if out.Warnings == nil {
 		out.Warnings = []string{}
 	}
+	moves := 0
 	for _, key := range c.order {
 		t := c.targets[key]
+		moves += t.moves
 		pc := PlaylistChange{ID: t.id, Name: t.name, New: t.isNew, RenamedFrom: t.renamedFrom, Description: t.description,
 			Before: len(t.start), After: len(t.items), Added: []Entry{}, Removed: []Entry{}, Moves: t.moves, Requests: t.reqs}
 		if t.isNew {
@@ -740,9 +982,7 @@ func (c *checker) record(ctx context.Context, file string) (*Checked, error) {
 			st.Before[t.id] = t.before
 		}
 		kept := map[int]bool{}
-		uris := make([]string, len(t.items))
 		for j, it := range t.items {
-			uris[j] = it.uri
 			if it.orig < 0 {
 				pc.Added = append(pc.Added, c.entry(j, it.uri))
 			} else {
@@ -751,15 +991,18 @@ func (c *checker) record(ctx context.Context, file string) (*Checked, error) {
 		}
 		for j, it := range t.start {
 			if !kept[j] {
-				c.info[it.URI] = [2]string{it.Name, it.Artists}
+				c.info[it.URI] = trackInfo{name: it.Name, artists: it.Artists}
 				pc.Removed = append(pc.Removed, c.entry(j, it.URI))
 			}
 		}
-		st.Expected[key], st.Names[key] = uris, t.name
+		st.Expected[key], st.Names[key] = t.uris(), t.name
 		out.Playlists = append(out.Playlists, pc)
 	}
-	if len(c.reqs) == 0 {
+	switch {
+	case len(c.reqs) == 0:
 		out.Warnings = append(out.Warnings, "the plan changes nothing")
+	case len(c.reqs) > manyRequests:
+		out.Warnings = append(out.Warnings, fmt.Sprintf("the plan makes %d Spotify requests (%d of them moves), from the quota every spindle command shares", len(c.reqs), moves))
 	}
 	state, err := json.Marshal(st)
 	if err != nil {

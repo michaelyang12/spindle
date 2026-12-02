@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strconv"
 	"strings"
@@ -24,28 +25,34 @@ const planHelp = `A plan file is JSON:
   {
     "description": "Sunday reset",
     "ops": [
-      {"op": "create", "name": "Late Night Soul", "description": "slow, warm", "public": false},
-      {"op": "add", "playlist": "Late Night Soul", "tracks": ["spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"]},
+      {"op": "create", "name": "Late Night Soul", "description": "slow, warm", "tracks": ["spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"]},
       {"op": "add", "playlist": "Sunday Slow", "tracks": ["spotify:track:..."], "position": 0},
       {"op": "remove", "playlist": "6aWdjOr3Bf3yLeNhHnXmV1", "tracks": ["spotify:track:..."]},
       {"op": "reorder", "playlist": "Sunday Slow", "tracks": ["<every entry, in the new order>"]},
+      {"op": "set", "playlist": "Road Trip", "tracks": ["<exactly the entries it should have, in order>"]},
       {"op": "rename", "playlist": "Sunday Slow", "name": "Sunday Morning", "description": "..."}
     ]
   }
 
 Ops run in order, each against the playlist as the earlier ops left it.
-- playlist: an ID, URI or URL, or the name of a managed playlist (or of one
-  an earlier op creates or renames). Only managed playlists change
-  (spindle playlist manage).
+- playlist: an ID, URI or URL, or the exact name of a managed playlist (or
+  of one an earlier op creates or renames). Only managed playlists change;
+  opting one in (spindle playlist manage) is the user's decision.
 - tracks: Spotify URIs (spotify:track:...) or open.spotify.com URLs; spindle
-  resolve turns "artist - title" into URIs.
-- create: name, optional description and public (default private). The new
-  playlist is managed.
+  resolve, find --json and top tracks --json give them.
+- create: name, optional description, public (default private) and tracks.
+  The new playlist is managed.
 - add: appends, or inserts at position (0 is the top). A track already in
   the playlist is refused unless "allow_duplicates": true.
-- remove: takes out every copy of each track.
+- remove: takes out every copy of each track; a track the playlist has more
+  than once needs "all_copies": true.
 - reorder: lists every entry of the playlist exactly once, in the new order.
   spindle moves ranges of tracks, so each keeps its added date.
+- set: makes the playlist exactly these entries, in this order: it removes
+  what is not listed (every copy of a track listed fewer times than the
+  playlist has it), appends what is missing, then reorders. To deduplicate,
+  set the playlist's entries with each track once; a re-added copy gets a
+  new added date.
 - rename: a new name, description, or both.`
 
 func (a *app) playlistCmd() *cobra.Command {
@@ -103,14 +110,26 @@ func day(ts string) string {
 	return ts
 }
 
-// resolvePlaylists resolves playlist references, reporting every bad one.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
+}
+
+// resolvePlaylists resolves playlist references by ID or exact name,
+// reporting every bad one.
 func resolvePlaylists(cmd *cobra.Command, db *store.DB, refs []string) ([]string, error) {
 	var ids []string
 	var problems []problem
 	var first error
 	for i, r := range refs {
-		id, err := store.ResolvePlaylist(cmd.Context(), db, stripType("playlist", r))
+		id, err := store.ResolvePlaylistExact(cmd.Context(), db, stripType("playlist", r))
 		if err != nil {
+			var nf *store.NotFoundError
+			if errors.As(err, &nf) && !nf.ByID {
+				err = &cliError{err: fmt.Errorf("you have no playlist named exactly %q", nf.Query), fix: "spindle playlist ls", code: exitNotFound}
+			}
 			if first == nil {
 				first = err
 			}
@@ -137,8 +156,9 @@ func (a *app) playlistManageCmd(manage bool) *cobra.Command {
 	return &cobra.Command{
 		Use:   use + " <playlist>...",
 		Short: short,
-		Long: short + `. <playlist> is an ID, URI, URL or name (spindle playlist ls).
-Only your own playlists are stored; a playlist needs synced items first.`,
+		Long: short + `. <playlist> is an ID, URI, URL or exact name (spindle
+playlist ls). Only your own playlists are stored; a playlist needs synced
+items first. Agents: managing a playlist is the user's decision; ask first.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			db, err := a.existingDB()
@@ -193,7 +213,7 @@ func (a *app) playlistHistoryCmd() *cobra.Command {
 		Short: "List a playlist's stored snapshots, newest first (for spindle undo --to)",
 		Long: `Lists every stored version of a playlist: source sync (read by spindle
 sync), check (read by plan check or undo) or plan (read back after plan
-apply, with the plan_log ID).`,
+apply, with the plan's ID).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			db, err := a.existingDB()
@@ -221,7 +241,7 @@ apply, with the plan_log ID).`,
 				if s.Current {
 					current = "current"
 				}
-				rows[i] = []string{s.SnapshotID, s.CapturedAt, s.Source, strconv.Itoa(s.Tracks), planID, current}
+				rows[i] = []string{s.SnapshotID, localTime(s.CapturedAt), s.Source, strconv.Itoa(s.Tracks), planID, current}
 			}
 			a.printRows([]string{"SNAPSHOT_ID", "CAPTURED", "SOURCE", "TRACKS", "PLAN", ""}, rows, res.Total, limitHint)
 			return nil
@@ -263,6 +283,9 @@ func readPlanFile(cmd *cobra.Command, file string) (*plan.Plan, error) {
 	} else {
 		data, err = os.ReadFile(file)
 	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, &cliError{err: err, fix: "spindle plan check --help", note: "no such plan file; the help shows the format", code: exitNotFound}
+	}
 	if err != nil {
 		return nil, withFix(err, cmd.CommandPath()+" <plan.json>", "")
 	}
@@ -285,10 +308,20 @@ func planError(err error) error {
 		if len(fixes) == 1 && ip.Problems[0].Fix != "" {
 			fix = ip.Problems[0].Fix
 		}
-		return &batchError{msg: fmt.Sprintf("the plan has %d problem(s); nothing was changed", len(probs)), problems: probs, fix: fix,
+		return &batchError{msg: fmt.Sprintf("the plan has %s; nothing was changed", plural(len(probs), "problem", "problems")), problems: probs, fix: fix,
 			note: "fix the plan file and check it again", code: exitUsage}
 	case errors.As(err, &se):
-		return &cliError{err: se, fix: se.Fix, note: se.Note}
+		code := 0
+		var nf *store.NotFoundError
+		var amb *store.AmbiguousError
+		var inv *store.InvalidError
+		switch {
+		case errors.As(se.Err, &nf), errors.As(se.Err, &amb):
+			code = exitNotFound
+		case errors.As(se.Err, &inv):
+			code = exitUsage
+		}
+		return &cliError{err: se, fix: se.Fix, note: se.Note, code: code}
 	}
 	return err
 }
@@ -299,7 +332,7 @@ func (a *app) planCmd() *cobra.Command {
 		Short: "Check and apply playlist plan files (the only way spindle changes playlists)",
 		Long:  "Write a plan file, run spindle plan check to see the diff, then spindle plan apply.\n\n" + planHelp,
 	}
-	cmd.AddCommand(a.planCheckCmd(), a.planApplyCmd())
+	cmd.AddCommand(a.planCheckCmd(), a.planApplyCmd(), a.planLogCmd())
 	return cmd
 }
 
@@ -395,11 +428,11 @@ func (a *app) printCheck(res *plan.Checked, limit int) {
 		if pc.Description != nil {
 			fmt.Fprintf(a.stdout, "  description: %q\n", *pc.Description)
 		}
-		summary := fmt.Sprintf("  %d -> %d tracks: %d added, %d removed", pc.Before, pc.After, len(pc.Added), len(pc.Removed))
+		summary := fmt.Sprintf("  %d -> %s: %d added, %d removed", pc.Before, plural(pc.After, "track", "tracks"), len(pc.Added), len(pc.Removed))
 		if pc.Moves > 0 {
-			summary += fmt.Sprintf(", reordered with %d moves", pc.Moves)
+			summary += ", reordered with " + plural(pc.Moves, "move", "moves")
 		}
-		fmt.Fprintf(a.stdout, "%s; %d requests\n", summary, pc.Requests)
+		fmt.Fprintf(a.stdout, "%s; %s\n", summary, plural(pc.Requests, "request", "requests"))
 		entries("+", pc.Added)
 		entries("-", pc.Removed)
 	}
@@ -407,7 +440,8 @@ func (a *app) printCheck(res *plan.Checked, limit int) {
 	for _, w := range res.Warnings {
 		fmt.Fprintf(a.stdout, "warning: %s\n", w)
 	}
-	fmt.Fprintf(a.stdout, "%d Spotify requests. Apply with: spindle plan apply %s\n", res.Requests, store.ShellQuote(res.File))
+	fmt.Fprintf(a.stdout, "%s. Once the user agrees, apply with: spindle plan apply %s\n",
+		plural(res.Requests, "Spotify request", "Spotify requests"), store.ShellQuote(res.File))
 }
 
 func (a *app) planApplyCmd() *cobra.Command {
@@ -416,13 +450,15 @@ func (a *app) planApplyCmd() *cobra.Command {
 		Use:   "apply <plan.json>",
 		Short: "Apply a checked plan to Spotify",
 		Long: `Runs the Spotify requests the plan's latest check showed, after confirming
-each playlist is unchanged since that check (otherwise check again). The
-plan file must be the one checked (formatting aside). Afterwards each
-playlist is read back and stored as a snapshot, so spindle undo can restore
-it. If Spotify stops the apply part way (rate limit, error), rerunning plan
-apply resumes it while the playlists are as it left them.`,
-		Example: `  spindle plan check plans/late-night.json && spindle plan apply plans/late-night.json`,
-		Args:    cobra.ExactArgs(1),
+each playlist still has the entries that check saw (otherwise check again).
+The plan file must be the one checked (formatting aside). Afterwards each
+changed playlist is read back and stored as a snapshot, so spindle undo can
+restore it. If the apply stops part way (rate limit, error, Ctrl-C),
+rerunning plan apply resumes it: it works out from the playlists whether
+the last request went through, and refuses if they changed otherwise.`,
+		Example: `  spindle plan check plans/late-night.json   (review the diff)
+  spindle plan apply plans/late-night.json`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			file := args[0]
@@ -453,17 +489,17 @@ apply resumes it while the playlists are as it left them.`,
 			res, err := plan.Apply(ctx, db, api, file, p)
 			var ae *plan.ApplyError
 			if errors.As(err, &ae) {
-				undo := "spindle undo <playlist> -o undo.json"
-				if len(ae.Playlists) == 1 {
-					undo = "spindle undo " + ae.Playlists[0] + " -o undo.json"
-				}
-				note := fmt.Sprintf("%d of %d requests were made (plan_log %d). Rerunning spindle plan apply %s resumes while the playlists are unchanged; or undo with %s",
-					ae.Done, ae.Total, ae.PlanID, store.ShellQuote(file), undo)
+				resume := "spindle plan apply " + store.ShellQuote(file)
+				note := fmt.Sprintf("%d of %d requests were made (plan %d). Rerunning %s resumes, working out whether the last request went through; to roll back instead: spindle undo --plan %d -o undo.json",
+					ae.Done, ae.Total, ae.PlanID, resume, ae.PlanID)
 				var rl *spotify.RateLimitError
 				if errors.As(err, &rl) {
-					return &cliError{err: err, fix: "spindle plan apply " + store.ShellQuote(file), note: note + "; " + rateLimitNote(rl), code: exitRateLimit}
+					return &cliError{err: err, fix: resume, note: note + "; " + rateLimitNote(rl), code: exitRateLimit}
 				}
-				return &cliError{err: err, fix: undo, note: note}
+				if cause := explain(ae.Err, cmd.CommandPath()); cause.Code == exitAuth {
+					return &cliError{err: err, fix: cause.Fix, note: strings.TrimSuffix(cause.Note, ".") + ". Then: " + note, code: exitAuth}
+				}
+				return &cliError{err: err, fix: resume, note: note}
 			}
 			if err := noteRateLimit(ctx, db, api, err); err != nil {
 				return planError(err)
@@ -475,12 +511,15 @@ apply resumes it while the playlists are as it left them.`,
 			if res.Resumed {
 				verb = "Resumed and finished"
 			}
-			fmt.Fprintf(a.stdout, "%s plan %d (%d Spotify requests).\n", verb, res.PlanID, res.Requests)
+			fmt.Fprintf(a.stdout, "%s plan %d (%s).\n", verb, res.PlanID, plural(res.Requests, "Spotify request", "Spotify requests"))
 			rows := make([][]string, len(res.Playlists))
 			for i, p := range res.Playlists {
 				note := ""
-				if p.New {
+				switch {
+				case p.New:
 					note = "new"
+				case !p.Changed:
+					note = "unchanged"
 				}
 				rows[i] = []string{p.ID, p.Name, strconv.Itoa(p.Tracks), p.Snapshot, note}
 			}
@@ -488,8 +527,8 @@ apply resumes it while the playlists are as it left them.`,
 			for _, w := range res.Warnings {
 				fmt.Fprintf(a.stdout, "warning: %s\n", w)
 			}
-			if len(res.Playlists) > 0 {
-				fmt.Fprintf(a.stdout, "Undo with: spindle undo %s -o undo.json\n", res.Playlists[0].ID)
+			if res.Requests > 0 {
+				fmt.Fprintf(a.stdout, "Undo with: spindle undo --plan %d -o undo.json\n", res.PlanID)
 			}
 			return nil
 		},
@@ -498,92 +537,165 @@ apply resumes it while the playlists are as it left them.`,
 	return cmd
 }
 
+func (a *app) planLogCmd() *cobra.Command {
+	var applies bool
+	var limit int
+	cmd := &cobra.Command{
+		Use:   "log",
+		Short: "List plan checks and applies, newest first (find a stopped apply, or a plan ID for undo --plan)",
+		Long: `Lists recorded plan checks and applies with their status: ok, running or
+partial (an apply that stopped; rerunning plan apply on its file resumes
+it), and how many of their Spotify requests were made.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			db, err := a.existingDB()
+			if err != nil {
+				return err
+			}
+			res, err := store.ListPlanLog(cmd.Context(), db, applies, limit, limitHint)
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return a.writeJSON(res)
+			}
+			rows := make([][]string, len(res.Items))
+			for i, e := range res.Items {
+				rows[i] = []string{strconv.FormatInt(e.ID, 10), e.Action, e.Status, fmt.Sprintf("%d/%d", e.Done, e.Total), localTime(e.CreatedAt), e.File, e.Description}
+			}
+			a.printRows([]string{"ID", "ACTION", "STATUS", "REQUESTS", "WHEN", "FILE", "DESCRIPTION"}, rows, res.Total, limitHint)
+			for _, e := range res.Items {
+				if e.Action == "apply" && e.Status != "ok" {
+					fmt.Fprintf(a.stdout, "Plan %d stopped (%s); resume with: spindle plan apply %s\n", e.ID, e.Error, store.ShellQuote(e.File))
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&applies, "applies", false, "only applies")
+	addLimitFlag(cmd, &limit)
+	return cmd
+}
+
 func (a *app) undoCmd() *cobra.Command {
 	var to, output string
+	var planID int64
 	var force bool
 	cmd := &cobra.Command{
-		Use:   "undo <playlist> -o <plan.json>",
-		Short: "Write a plan that restores a playlist to a stored snapshot",
-		Long: `Writes a plan file that restores the playlist to the snapshot before the
-latest plan apply that changed it (its name and description too), or to
+		Use:   "undo [<playlist>] -o <plan.json>",
+		Short: "Write a plan that restores a playlist, or every playlist a plan apply changed",
+		Long: `Writes a plan file that restores a playlist to how it was before the
+latest plan apply that changed it (name and description too), or to
 --to <snapshot> (an ID or a prefix of at least 6 characters; see spindle
-playlist history). Review and apply it like any plan:
+playlist history). With --plan <id> (spindle plan log) it restores every
+playlist that apply changed to how it was before it. Review and apply it
+like any plan:
 
   spindle undo "Sunday Slow" -o undo.json
-  spindle plan check undo.json && spindle plan apply undo.json
+  spindle plan check undo.json      (review the diff)
+  spindle plan apply undo.json
 
-The playlist is refreshed from Spotify first. Tracks it lost are added back
-(with a new added date); local files cannot be added back and are listed.
-A playlist spindle created is emptied (Spotify has no delete; unfollow it in
-Spotify to remove it).`,
-		Args: cobra.ExactArgs(1),
+The playlists are refreshed from Spotify first. Tracks they lost are added
+back (with a new added date); local files cannot be added back and are
+listed. A playlist spindle created is emptied (Spotify has no delete;
+unfollow it in Spotify to remove it).`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			if output == "" {
+			switch {
+			case output == "":
 				return usageError(cmd, errors.New("--output is required: undo writes a plan file to review and apply"))
+			case output == "-":
+				return usageError(cmd, errors.New("-o - is not supported: undo writes a plan file to check and then apply"))
+			case (len(args) == 1) == (planID != 0):
+				return usageError(cmd, errors.New("give a playlist or --plan <id>, not both"))
+			case planID != 0 && to != "":
+				return usageError(cmd, errors.New("--to picks a snapshot of one playlist; it does not go with --plan"))
 			}
 			db, err := a.existingDB()
 			if err != nil {
 				return err
 			}
-			id, err := store.ResolvePlaylist(ctx, db, stripType("playlist", args[0]))
-			if err != nil {
-				return err
+			var ids []string
+			retry := "spindle undo --force --plan " + strconv.FormatInt(planID, 10) + " -o " + store.ShellQuote(output)
+			if planID != 0 {
+				if ids, err = plan.AppliedPlaylists(ctx, db, planID); err != nil {
+					return planError(err)
+				}
+			} else {
+				id, err := store.ResolvePlaylist(ctx, db, stripType("playlist", args[0]))
+				if err != nil {
+					return err
+				}
+				ids = []string{id}
+				retry = "spindle undo --force " + id + " -o " + store.ShellQuote(output)
 			}
-			if err := spotifyGate(ctx, db, force, "spindle undo --force "+id+" -o "+store.ShellQuote(output)); err != nil {
+			if err := spotifyGate(ctx, db, force, retry); err != nil {
 				return err
 			}
 			api, err := a.spotifyClient()
 			if err != nil {
 				return err
 			}
-			_, err = syncer.RefreshPlaylist(ctx, db, api, id, "check")
-			if err := noteRateLimit(ctx, db, api, err); err != nil {
-				return err
+			for _, id := range ids {
+				_, err = syncer.RefreshPlaylist(ctx, db, api, id, "check")
+				if err := noteRateLimit(ctx, db, api, err); err != nil {
+					return err
+				}
 			}
-			p, info, err := plan.Undo(ctx, db, id, to)
+			var p *plan.Plan
+			var infos []plan.UndoInfo
+			if planID != 0 {
+				p, infos, err = plan.UndoApply(ctx, db, planID)
+			} else {
+				p, infos, err = plan.Undo(ctx, db, ids[0], to)
+			}
 			if err != nil {
 				return planError(err)
-			}
-			type undoOut struct {
-				*plan.UndoInfo
-				Path string     `json:"path"`
-				Plan *plan.Plan `json:"plan"`
-			}
-			if len(p.Ops) == 0 {
-				if a.jsonOut {
-					return a.writeJSON(undoOut{info, "", p})
-				}
-				fmt.Fprintf(a.stdout, "%s already matches that snapshot; nothing to undo.\n", info.Playlist)
-				return nil
 			}
 			data, err := json.MarshalIndent(p, "", "  ")
 			if err != nil {
 				return err
 			}
 			if err := fsutil.WriteFileAtomic(output, append(data, '\n'), 0o644); err != nil {
-				return withFix(err, "spindle undo "+id+" -o <path in a writable directory>", "")
+				return withFix(err, "spindle undo -o <path in a writable directory>", "")
 			}
 			if a.jsonOut {
-				return a.writeJSON(undoOut{info, output, p})
+				return a.writeJSON(struct {
+					Path      string          `json:"path"`
+					Plan      *plan.Plan      `json:"plan"`
+					Playlists []plan.UndoInfo `json:"playlists"`
+				}{output, p, infos})
 			}
 			fmt.Fprintf(a.stdout, "Wrote %s: %s.\n", output, p.Description)
-			fmt.Fprintf(a.stdout, "  removes %d tracks, adds %d", info.Removes, info.Adds)
-			if info.Reorder {
-				fmt.Fprint(a.stdout, ", reorders")
+			for _, u := range infos {
+				var parts []string
+				if u.Removes > 0 {
+					parts = append(parts, "removes "+plural(u.Removes, "track", "tracks"))
+				}
+				if u.Adds > 0 {
+					parts = append(parts, "adds "+plural(u.Adds, "track", "tracks"))
+				}
+				if u.Reorder {
+					parts = append(parts, "reorders")
+				}
+				if u.Rename {
+					parts = append(parts, "restores the name and description")
+				}
+				if len(parts) == 0 {
+					parts = append(parts, "already as it was")
+				}
+				fmt.Fprintf(a.stdout, "  %s: %s\n", u.Playlist, strings.Join(parts, ", "))
+				for _, s := range u.Skipped {
+					fmt.Fprintf(a.stdout, "    cannot restore local file %s\n", s)
+				}
 			}
-			if info.Rename {
-				fmt.Fprint(a.stdout, ", restores the name and description")
-			}
-			fmt.Fprintln(a.stdout)
-			for _, s := range info.Skipped {
-				fmt.Fprintf(a.stdout, "  cannot restore local file %s\n", s)
-			}
-			fmt.Fprintf(a.stdout, "Review and apply: spindle plan check %s && spindle plan apply %s\n", store.ShellQuote(output), store.ShellQuote(output))
+			fmt.Fprintf(a.stdout, "Review it with: spindle plan check %s\n", store.ShellQuote(output))
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&to, "to", "", "snapshot ID (or prefix) to restore (default: before the latest plan apply)")
+	cmd.Flags().Int64Var(&planID, "plan", 0, "restore every playlist this plan apply changed (IDs from spindle plan log)")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "where to write the plan (required)")
 	cmd.Flags().BoolVar(&force, "force", false, "call Spotify even if it recently asked spindle to back off")
 	return cmd
@@ -597,7 +709,9 @@ func (a *app) auditCmd() *cobra.Command {
 		Long: `Reads the local database only. Duplicates are the same track twice in one
 playlist, or the same song from different releases ("Song" and "Song -
 Remastered"). Stale playlists are empty, or had nothing added in
---stale-days. Fix what you find with a plan (spindle plan check --help).`,
+--stale-days. Fix what you find with a plan (spindle plan check --help):
+a set op listing a playlist's entries with each track once removes its
+duplicates.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if staleDays < 1 {
@@ -607,7 +721,7 @@ Remastered"). Stale playlists are empty, or had nothing added in
 			if err != nil {
 				return err
 			}
-			res, err := store.BuildAudit(cmd.Context(), db, staleDays, limit, "Pass --limit N (0 for all), or --json.")
+			res, err := store.BuildAudit(cmd.Context(), db, staleDays, limit, "Pass --limit N (0 for all).")
 			if err != nil {
 				return err
 			}
@@ -624,6 +738,9 @@ Remastered"). Stale playlists are empty, or had nothing added in
 				rows[i] = []string{d.Playlist, d.Kind, d.Artists + " - " + d.Name, strings.Join(pos, ", ")}
 			}
 			a.printRows([]string{"PLAYLIST", "KIND", "TRACK", "POSITIONS"}, rows, res.Duplicates.Total, res.Duplicates.Hint)
+			if res.Duplicates.Total > 0 {
+				fmt.Fprintln(a.stdout, "To keep one copy, a plan's set op lists the playlist's entries with each track once (spindle plan check --help).")
+			}
 
 			fmt.Fprintf(a.stdout, "\nLiked songs in no playlist (%d)\n", res.Unplaylisted.Total)
 			rows = make([][]string, len(res.Unplaylisted.Items))

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -527,4 +528,70 @@ func MissingItems(ctx context.Context, q Querier, playlistID, snapshotID string)
 	var n int
 	err := q.QueryRowContext(ctx, `SELECT count(*) FROM playlist_items WHERE playlist_id = ? AND snapshot_id = ? AND uri IS NULL`, playlistID, snapshotID).Scan(&n)
 	return n, err
+}
+
+// GetPlanLog returns one plan_log row; NotFoundError when there is none.
+func GetPlanLog(ctx context.Context, q Querier, id int64) (*PlanLog, error) {
+	l, err := scanPlanLog(q.QueryRowContext(ctx, `SELECT `+planLogCols+` FROM plan_log WHERE id = ?`, id))
+	if err == nil && l == nil {
+		return nil, &NotFoundError{Kind: "plan", Query: strconv.FormatInt(id, 10), ByID: true}
+	}
+	return l, err
+}
+
+// PlanLogEntry is a plan check or apply, for listing.
+type PlanLogEntry struct {
+	ID          int64  `json:"id"`
+	Action      string `json:"action"`
+	Status      string `json:"status"`
+	File        string `json:"file"`
+	Hash        string `json:"plan_hash"`
+	Description string `json:"description"`
+	Done        int    `json:"done"`
+	Total       int    `json:"total"`
+	Error       string `json:"error,omitempty"`
+	CreatedAt   string `json:"created_at"`
+	FinishedAt  string `json:"finished_at,omitempty"`
+}
+
+// ListPlanLog lists plan checks and applies, newest first; applyOnly drops
+// the checks.
+func ListPlanLog(ctx context.Context, q Querier, applyOnly bool, limit int, hint string) (List[PlanLogEntry], error) {
+	where := ""
+	if applyOnly {
+		where = `WHERE action = 'apply'`
+	}
+	var total int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM plan_log `+where).Scan(&total); err != nil {
+		return List[PlanLogEntry]{}, err
+	}
+	if limit <= 0 {
+		limit = -1
+	}
+	rows, err := q.QueryContext(ctx, `SELECT id, action, status, file, plan_hash, coalesce(json_extract(plan, '$.description'), ''), done, total,
+		coalesce(error, ''), created_at, coalesce(finished_at, '') FROM plan_log `+where+` ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return List[PlanLogEntry]{}, err
+	}
+	defer rows.Close()
+	out := []PlanLogEntry{}
+	for rows.Next() {
+		var e PlanLogEntry
+		if err := rows.Scan(&e.ID, &e.Action, &e.Status, &e.File, &e.Hash, &e.Description, &e.Done, &e.Total, &e.Error, &e.CreatedAt, &e.FinishedAt); err != nil {
+			return List[PlanLogEntry]{}, err
+		}
+		out = append(out, e)
+	}
+	return NewList(out, total, hint), rows.Err()
+}
+
+// ResolvePlaylistExact resolves a playlist by ID, URI, URL or exact name
+// (case and accents aside), never by part of a name.
+func ResolvePlaylistExact(ctx context.Context, q Querier, ref string) (string, error) {
+	return resolve(ctx, q, "playlist", "playlists", ref, func(exact bool) (*sql.Rows, error) {
+		if !exact {
+			return q.QueryContext(ctx, `SELECT id, name FROM playlists WHERE 0`)
+		}
+		return q.QueryContext(ctx, `SELECT id, name FROM playlists WHERE removed_at IS NULL AND fold(name) = fold(?) ORDER BY name LIMIT ?`, ref, maxCandidates)
+	})
 }

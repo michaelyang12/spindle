@@ -163,16 +163,18 @@ night); hiphop, rap (hip hop); rnb (r&b); electronica (electronic); medium
 ## Playlist changes
 
 spindle changes only playlists you opt in to, and only through a plan file
-you review first. Every version of a playlist it has seen is stored, so any
-change can be undone.
+you review first. Every version of a playlist it has seen is stored, so its
+changes can be undone (with the limits below).
 
 ```sh
 spindle playlist ls                         # your own playlists
 spindle playlist manage "Sunday Slow"       # opt in (unmanage opts out)
 spindle plan check plans/sunday.json        # validate, refresh, show the diff
 spindle plan apply plans/sunday.json        # run exactly what check showed
+spindle plan log                            # checks and applies, with their status
 spindle playlist history "Sunday Slow"      # stored snapshots
-spindle undo "Sunday Slow" -o undo.json     # a plan restoring the last state
+spindle undo "Sunday Slow" -o undo.json     # a plan restoring it to before the latest apply
+spindle undo --plan 7 -o undo.json          # ... every playlist plan 7 changed
 spindle audit                               # duplicates, unplaylisted likes, stale playlists
 ```
 
@@ -182,36 +184,43 @@ A plan is JSON with ops run in order:
 {
   "description": "Sunday reset",
   "ops": [
-    {"op": "create", "name": "Late Night Soul", "description": "slow, warm"},
-    {"op": "add", "playlist": "Late Night Soul", "tracks": ["spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"]},
+    {"op": "create", "name": "Late Night Soul", "description": "slow, warm", "tracks": ["spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"]},
     {"op": "add", "playlist": "Sunday Slow", "tracks": ["spotify:track:..."], "position": 0},
     {"op": "remove", "playlist": "6aWdjOr3Bf3yLeNhHnXmV1", "tracks": ["spotify:track:..."]},
     {"op": "reorder", "playlist": "Sunday Slow", "tracks": ["...every entry, in the new order..."]},
+    {"op": "set", "playlist": "Road Trip", "tracks": ["...exactly the entries it should have..."]},
     {"op": "rename", "playlist": "Sunday Slow", "name": "Sunday Morning"}
   ]
 }
 ```
 
-- Playlists are IDs, URIs, URLs, or names of managed playlists (or of ones
-  an earlier op creates or renames). Tracks are Spotify URIs or
-  open.spotify.com URLs; `spindle resolve` finds them.
+- Playlists are IDs, URIs, URLs, or exact names of managed playlists (or of
+  ones an earlier op creates or renames). Tracks are Spotify URIs or
+  open.spotify.com URLs; `resolve`, `find --json` and `top tracks --json`
+  give them. A plan file of `-` is read from stdin.
 - New playlists are private unless `"public": true`, and are managed.
 - `add` refuses tracks already in the playlist unless
-  `"allow_duplicates": true`; `remove` takes out every copy of a track
-  (Spotify removes by URI); `reorder` must list every entry once and moves
-  ranges, so each track keeps its added date.
+  `"allow_duplicates": true`. `remove` takes out every copy of a track
+  (Spotify removes by URI), so a track the playlist has twice needs
+  `"all_copies": true`. `reorder` must list every entry once and moves
+  ranges, so each track keeps its added date. `set` makes a playlist exactly
+  the listed entries (remove, append, reorder); listing a duplicated track
+  once deduplicates it, and the copy it re-adds gets a new added date.
 - `plan check` refreshes each playlist from Spotify, looks up tracks not
   stored locally (at most 100 per check), reports every problem at once
   (`problems` in `--json`), and records the check. `plan apply` refuses a
   plan that was not checked, was already applied, or whose playlists changed
-  since the check. If Spotify stops it part way (quota, error), rerunning
-  `plan apply` resumes while the playlists are as it left them.
+  since the check. If it stops part way (quota, an error, Ctrl-C), rerunning
+  `plan apply` resumes: it works out from the playlists whether the last
+  request went through, and adopts a playlist it created but did not hear
+  back about. `plan log` lists stopped applies.
 - `undo` writes a plan; check and apply it like any other. By default it
   restores the playlist (and its name and description) to before the latest
-  plan apply that changed it; `--to <snapshot>` picks any stored snapshot.
-  Undoing an undo redoes. Re-added tracks get a new added date; local files
-  cannot be re-added. Spotify has no playlist delete: undoing a playlist
-  spindle created empties it.
+  plan apply that changed it; `--to <snapshot>` picks any stored snapshot
+  (contents only), and `--plan <id>` restores every playlist an apply
+  changed. Undoing an undo redoes. Re-added tracks get a new added date;
+  local files cannot be re-added. Spotify has no playlist delete: undoing a
+  playlist spindle created empties it.
 - Playlists with unavailable entries (Spotify returns no item for them)
   cannot be reordered or added to at a position; append or remove instead.
 

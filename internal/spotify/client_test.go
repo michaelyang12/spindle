@@ -2,6 +2,7 @@ package spotify_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -492,5 +493,12 @@ func TestPlaylistWriteShapes(t *testing.T) {
 	got, status = nil, 502
 	if _, err := c.AddItems(ctx, "p1", []string{"spotify:track:a"}, nil); err == nil || len(got) != 1 {
 		t.Fatalf("write after 502: %v, %d requests", err, len(got))
+	}
+}
+
+func TestPlaylistDescriptionUnescaped(t *testing.T) {
+	var p spotify.Playlist
+	if err := json.Unmarshal([]byte(`{"id": "p", "description": "Mike&#x27;s mix &amp; more"}`), &p); err != nil || p.Description != "Mike's mix & more" {
+		t.Fatalf("description = %q, %v", p.Description, err)
 	}
 }

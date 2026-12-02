@@ -56,3 +56,28 @@ func TestIdentitiesKeepDuplicateOrder(t *testing.T) {
 		t.Fatalf("missing %v extra %v", missing, extra)
 	}
 }
+
+// Small edits cost at most one request per track moved.
+func TestMovesSmallEditsAreCheap(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	for range 300 {
+		n, k := 20+r.IntN(80), 1+r.IntN(6)
+		cur := make([]int, n)
+		for i := range cur {
+			cur[i] = i
+		}
+		want := slices.Clone(cur)
+		for range k {
+			a, b := r.IntN(n), r.IntN(n+1)
+			want = ApplyMove(want, Move{Start: a, InsertBefore: b, Length: 1})
+		}
+		moves := Moves(cur, want)
+		got := slices.Clone(cur)
+		for _, m := range moves {
+			got = ApplyMove(got, m)
+		}
+		if !slices.Equal(got, want) || len(moves) > k {
+			t.Fatalf("%d single moves took %d requests (reached: %v)", k, len(moves), slices.Equal(got, want))
+		}
+	}
+}
