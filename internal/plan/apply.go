@@ -56,7 +56,13 @@ func (e *ApplyError) Unwrap() error { return e.Err }
 // the playlists' content whether the request it stopped on was made.
 // Afterwards every changed playlist is read back, stored as a snapshot
 // tagged with the apply, and compared with the expected result.
-func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, p *Plan) (*Applied, error) {
+// ApplyOptions adjusts Apply. ResendCreate sends again a create whose
+// outcome is unknown when no playlist it may have made can be found.
+type ApplyOptions struct {
+	ResendCreate bool
+}
+
+func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, p *Plan, opts ApplyOptions) (*Applied, error) {
 	hash := p.Hash()
 	check, err := store.LatestPlanLog(ctx, db, hash, "check")
 	if err != nil {
@@ -81,7 +87,7 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 	if err != nil {
 		return nil, err
 	}
-	a := &applier{db: db, api: api, st: st, file: file, resumed: resumed, bg: context.WithoutCancel(ctx)}
+	a := &applier{db: db, api: api, st: st, file: file, resumed: resumed, resendCreate: opts.ResendCreate, bg: context.WithoutCancel(ctx)}
 	if resumed {
 		a.done = row.Done
 	}
@@ -100,7 +106,9 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 	}
 	for a.done < len(st.Requests) {
 		if err := ctx.Err(); err != nil {
-			return nil, a.stop(ctx, err)
+			// Interrupted between requests: nothing is in flight.
+			st.Unsure = false
+			return nil, a.fail(err)
 		}
 		r := st.Requests[a.done]
 		st.Unsure = false
@@ -122,13 +130,14 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 }
 
 type applier struct {
-	db      *store.DB
-	api     *spotify.Client
-	st      *State
-	file    string
-	resumed bool
-	planID  int64
-	done    int
+	db           *store.DB
+	api          *spotify.Client
+	st           *State
+	file         string
+	resumed      bool
+	resendCreate bool
+	planID       int64
+	done         int
 	// bg outlives an interrupt, so bookkeeping after a write is kept.
 	bg context.Context
 }
@@ -274,15 +283,25 @@ func (a *applier) reconcile(ctx context.Context, id, name string) error {
 	for i, it := range stored {
 		live[i] = it.URI
 	}
+	// Unavailable entries are not in live but hold positions, so a change
+	// in their number moves everything positioned requests address.
+	missing, err := store.MissingItems(ctx, a.db, id, meta.SnapshotID)
+	if err != nil {
+		return err
+	}
 	want, err := a.replay(ctx, id, a.done)
 	if err != nil {
 		return err
 	}
-	if slices.Equal(live, want) {
+	switch {
+	case missing != a.st.Missing[id]:
+	case slices.Equal(live, want):
 		a.st.Current[id] = meta.SnapshotID
+		if !a.resumed {
+			a.st.Before[id] = Before{Snapshot: meta.SnapshotID, Name: meta.Name, Description: meta.Description}
+		}
 		return nil
-	}
-	if a.resumed && a.done < len(a.st.Requests) {
+	case a.resumed && a.done < len(a.st.Requests):
 		r := a.st.Requests[a.done]
 		if a.id(r.Playlist) == id && r.Kind != "details" && r.Kind != "create" {
 			after, err := a.replay(ctx, id, a.done+1)
@@ -312,6 +331,18 @@ func (a *applier) ownPlaylistsNamed(ctx context.Context, name string) ([]string,
 	if err != nil {
 		return nil, err
 	}
+	if me == "" {
+		u, err := a.api.Me(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if me = u.ID; me == "" {
+			return nil, errors.New("spotify returned no user ID for /me")
+		}
+		if err := store.SetState(a.bg, a.db, "me.id", me); err != nil {
+			return nil, err
+		}
+	}
 	page, err := a.api.MyPlaylists(ctx, 0)
 	if err != nil {
 		return nil, err
@@ -326,11 +357,18 @@ func (a *applier) ownPlaylistsNamed(ctx context.Context, name string) ([]string,
 }
 
 // pendingCreate settles a create the stopped apply sent without recording
-// Spotify's answer: a new playlist of yours with that name that spindle has
-// not stored is adopted; with none, the create is sent again.
+// Spotify's answer. When Spotify refused it, it is sent again. When its
+// outcome is unknown, the one unmanaged, empty playlist of yours with that
+// name and description is adopted (checkCreates refused the apply if one
+// existed when it started); with none, it is sent again only with
+// resendCreate.
 func (a *applier) pendingCreate(ctx context.Context) error {
 	key := a.st.Pending
 	if key == "" || a.st.Created[key] != "" || a.done >= len(a.st.Requests) || a.st.Requests[a.done].Playlist != key {
+		a.st.Pending = ""
+		return nil
+	}
+	if !a.st.Unsure || a.resendCreate {
 		a.st.Pending = ""
 		return nil
 	}
@@ -339,32 +377,45 @@ func (a *applier) pendingCreate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var unknown []string
+	var fits []*spotify.Playlist
 	for _, id := range ids {
-		if _, err := store.GetPlaylistInfo(ctx, a.db, id); err != nil {
-			var nf *store.NotFoundError
-			if !errors.As(err, &nf) {
-				return err
+		// A sync since the stop may have stored the new playlist; one that
+		// is managed or spindle's already is not it.
+		info, err := store.GetPlaylistInfo(ctx, a.db, id)
+		var nf *store.NotFoundError
+		switch {
+		case err == nil:
+			if info.Managed || info.CreatedBySpindle {
+				continue
 			}
-			unknown = append(unknown, id)
+		case !errors.As(err, &nf):
+			return err
 		}
-	}
-	switch len(unknown) {
-	case 0:
-		a.st.Pending = ""
-		return nil
-	case 1:
-		meta, err := a.api.Playlist(ctx, unknown[0])
+		meta, err := a.api.Playlist(ctx, id)
 		if err != nil {
 			return err
 		}
-		if err := a.created(key, meta); err != nil {
+		if meta.Total() == 0 && meta.Description == *r.Description {
+			fits = append(fits, meta)
+		}
+	}
+	if len(fits) == 1 {
+		if err := a.created(key, fits[0]); err != nil {
 			return err
 		}
 		a.done++
 		return nil
 	}
-	return &StateError{Msg: fmt.Sprintf("the stopped apply may have created %q, and %d new playlists of yours have that name (%s)", *r.Name, len(unknown), strings.Join(unknown, ", ")),
+	resend := "spindle plan apply --resend-create " + store.ShellQuote(a.file)
+	if len(fits) == 0 {
+		return &StateError{Msg: fmt.Sprintf("the stopped apply may have created %q, but Spotify lists no new, empty playlist of yours by that name (it can take a moment to show)", *r.Name),
+			Fix: "spindle plan apply " + store.ShellQuote(a.file), Note: "rerun in a minute; if the playlist was surely not created, " + resend + " sends the create again"}
+	}
+	ids = ids[:0]
+	for _, f := range fits {
+		ids = append(ids, f.ID)
+	}
+	return &StateError{Msg: fmt.Sprintf("the stopped apply may have created %q, and %d new, empty playlists of yours have that name (%s)", *r.Name, len(fits), strings.Join(ids, ", ")),
 		Fix: "spindle sync --only playlists", Note: "check in Spotify which one to keep, then write a new plan"}
 }
 
@@ -504,9 +555,12 @@ func (a *applier) finish(ctx context.Context, hash string) (*Applied, error) {
 		for i, it := range items {
 			got[i] = it.URI
 		}
-		if !slices.Equal(got, a.st.Expected[key]) {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("%s does not match the plan's result (%d entries, %d expected); compare with spindle show playlist %s",
-				meta.Name, len(got), len(a.st.Expected[key]), pid))
+		if exp := a.st.Expected[key]; !slices.Equal(got, exp) {
+			what := fmt.Sprintf("%d entries, %d expected", len(got), len(exp))
+			if slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(exp))) {
+				what = "the same entries in another order"
+			}
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%s does not match the plan's result (%s); compare with spindle show playlist %s", meta.Name, what, pid))
 		}
 		ap.Name, ap.Snapshot, ap.Tracks = meta.Name, meta.SnapshotID, len(got)
 		out.Playlists = append(out.Playlists, ap)

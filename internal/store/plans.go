@@ -552,6 +552,9 @@ type PlanLogEntry struct {
 	Error       string `json:"error,omitempty"`
 	CreatedAt   string `json:"created_at"`
 	FinishedAt  string `json:"finished_at,omitempty"`
+	// Resumable is a stopped apply that plan apply on its file resumes: no
+	// later check or apply of the same plan replaced it.
+	Resumable bool `json:"resumable"`
 }
 
 // ListPlanLog lists plan checks and applies, newest first; applyOnly drops
@@ -569,7 +572,9 @@ func ListPlanLog(ctx context.Context, q Querier, applyOnly bool, limit int, hint
 		limit = -1
 	}
 	rows, err := q.QueryContext(ctx, `SELECT id, action, status, file, plan_hash, coalesce(json_extract(plan, '$.description'), ''), done, total,
-		coalesce(error, ''), created_at, coalesce(finished_at, '') FROM plan_log `+where+` ORDER BY id DESC LIMIT ?`, limit)
+		coalesce(error, ''), created_at, coalesce(finished_at, ''),
+		action = 'apply' AND status <> 'ok' AND id = (SELECT max(l.id) FROM plan_log l WHERE l.plan_hash = plan_log.plan_hash)
+		FROM plan_log `+where+` ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return List[PlanLogEntry]{}, err
 	}
@@ -577,7 +582,7 @@ func ListPlanLog(ctx context.Context, q Querier, applyOnly bool, limit int, hint
 	out := []PlanLogEntry{}
 	for rows.Next() {
 		var e PlanLogEntry
-		if err := rows.Scan(&e.ID, &e.Action, &e.Status, &e.File, &e.Hash, &e.Description, &e.Done, &e.Total, &e.Error, &e.CreatedAt, &e.FinishedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.Action, &e.Status, &e.File, &e.Hash, &e.Description, &e.Done, &e.Total, &e.Error, &e.CreatedAt, &e.FinishedAt, &e.Resumable); err != nil {
 			return List[PlanLogEntry]{}, err
 		}
 		out = append(out, e)

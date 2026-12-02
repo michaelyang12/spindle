@@ -81,3 +81,24 @@ func TestMovesSmallEditsAreCheap(t *testing.T) {
 		}
 	}
 }
+
+func TestChangedCountsUnsureRequests(t *testing.T) {
+	st := &State{Requests: []Request{{Kind: "create", Playlist: "new:1"}, {Kind: "add", Playlist: "A"}, {Kind: "add", Playlist: "B"}},
+		Created: map[string]string{"new:1": "N"}}
+	cases := []struct {
+		status string
+		unsure bool
+		want   []string
+	}{
+		{"partial", false, []string{"N"}},
+		{"partial", true, []string{"N", "A"}},
+		{"running", false, []string{"N", "A"}},
+		{"ok", false, []string{"N"}},
+	}
+	for _, c := range cases {
+		st.Unsure = c.unsure
+		if got := Changed(st, 1, c.status); !slices.Equal(got, c.want) {
+			t.Fatalf("%s unsure=%v: %v, want %v", c.status, c.unsure, got, c.want)
+		}
+	}
+}

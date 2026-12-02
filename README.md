@@ -212,8 +212,11 @@ A plan is JSON with ops run in order:
   plan that was not checked, was already applied, or whose playlists changed
   since the check. If it stops part way (quota, an error, Ctrl-C), rerunning
   `plan apply` resumes: it works out from the playlists whether the last
-  request went through, and adopts a playlist it created but did not hear
-  back about. `plan log` lists stopped applies.
+  request went through. A create it did not hear back about is matched to
+  a new, empty playlist of yours with that name and description; if none
+  shows up it stops rather than risk a duplicate, and
+  `plan apply --resend-create` sends it again. `plan log` lists stopped
+  applies.
 - `undo` writes a plan; check and apply it like any other. By default it
   restores the playlist (and its name and description) to before the latest
   plan apply that changed it; `--to <snapshot>` picks any stored snapshot

@@ -226,6 +226,8 @@ type State struct {
 	// Unsure means the request a stopped apply failed on may have been
 	// made (a network error, 5xx or interrupt, not a refusal).
 	Unsure bool `json:"unsure,omitempty"`
+	// Missing counts each playlist's unavailable entries at check time.
+	Missing map[string]int `json:"missing,omitempty"`
 }
 
 // Entry is a track in a plan's diff.
@@ -759,8 +761,8 @@ func (c *checker) addTracks(i int, t *target, refs []string, position *int, allo
 		}
 		pos = *position
 	}
-	if len(t.items)+len(uris) > MaxPlaylistItems {
-		c.problem(i, fmt.Sprintf("%s would have %d entries; Spotify allows %d", t.name, len(t.items)+len(uris), MaxPlaylistItems), "")
+	if n := len(t.items) + t.missing + len(uris); n > MaxPlaylistItems {
+		c.problem(i, fmt.Sprintf("%s would have %d entries; Spotify allows %d", t.name, n, MaxPlaylistItems), "")
 		return
 	}
 	if ok {
@@ -871,8 +873,8 @@ func (c *checker) set(i int, t *target, refs []string) {
 	if !c.addable(i, add) {
 		return
 	}
-	if len(want) > MaxPlaylistItems {
-		c.problem(i, fmt.Sprintf("set lists %d entries; Spotify allows %d", len(want), MaxPlaylistItems), "")
+	if len(want)+t.missing > MaxPlaylistItems {
+		c.problem(i, fmt.Sprintf("set leaves %d entries; Spotify allows %d", len(want)+t.missing, MaxPlaylistItems), "")
 		return
 	}
 	if len(drop) > 0 {
@@ -961,7 +963,7 @@ func (c *checker) labels(uris []string) string {
 // record builds the diff and stores the check.
 func (c *checker) record(ctx context.Context, file string) (*Checked, error) {
 	st := State{Before: map[string]Before{}, Requests: c.reqs, Expected: map[string][]string{}, Names: map[string]string{},
-		Created: map[string]string{}, Current: map[string]string{}}
+		Created: map[string]string{}, Current: map[string]string{}, Missing: map[string]int{}}
 	out := &Checked{File: file, Hash: c.plan.Hash(), Description: c.plan.Description, Requests: len(c.reqs), Warnings: c.warns, Playlists: []PlaylistChange{}}
 	if out.Warnings == nil {
 		out.Warnings = []string{}
@@ -980,6 +982,7 @@ func (c *checker) record(ctx context.Context, file string) (*Checked, error) {
 			}
 		} else {
 			st.Before[t.id] = t.before
+			st.Missing[t.id] = t.missing
 		}
 		kept := map[int]bool{}
 		for j, it := range t.items {

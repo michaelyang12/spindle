@@ -445,7 +445,7 @@ func (a *app) printCheck(res *plan.Checked, limit int) {
 }
 
 func (a *app) planApplyCmd() *cobra.Command {
-	var force bool
+	var force, resendCreate bool
 	cmd := &cobra.Command{
 		Use:   "apply <plan.json>",
 		Short: "Apply a checked plan to Spotify",
@@ -455,7 +455,11 @@ The plan file must be the one checked (formatting aside). Afterwards each
 changed playlist is read back and stored as a snapshot, so spindle undo can
 restore it. If the apply stops part way (rate limit, error, Ctrl-C),
 rerunning plan apply resumes it: it works out from the playlists whether
-the last request went through, and refuses if they changed otherwise.`,
+the last request went through, and refuses if they changed otherwise. A
+create that may have gone through is matched to a new, empty playlist of
+yours with its name and description; if none shows up, it stops, and
+--resend-create sends the create again (Spotify cannot delete playlists, so
+use it only when the playlist surely was not made).`,
 		Example: `  spindle plan check plans/late-night.json   (review the diff)
   spindle plan apply plans/late-night.json`,
 		Args: cobra.ExactArgs(1),
@@ -486,7 +490,7 @@ the last request went through, and refuses if they changed otherwise.`,
 				return err
 			}
 			defer unlock()
-			res, err := plan.Apply(ctx, db, api, file, p)
+			res, err := plan.Apply(ctx, db, api, file, p, plan.ApplyOptions{ResendCreate: resendCreate})
 			var ae *plan.ApplyError
 			if errors.As(err, &ae) {
 				resume := "spindle plan apply " + store.ShellQuote(file)
@@ -534,6 +538,7 @@ the last request went through, and refuses if they changed otherwise.`,
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "call Spotify even if it recently asked spindle to back off")
+	cmd.Flags().BoolVar(&resendCreate, "resend-create", false, "when resuming, send again a create whose outcome is unknown and whose playlist cannot be found")
 	return cmd
 }
 
@@ -565,7 +570,7 @@ it), and how many of their Spotify requests were made.`,
 			}
 			a.printRows([]string{"ID", "ACTION", "STATUS", "REQUESTS", "WHEN", "FILE", "DESCRIPTION"}, rows, res.Total, limitHint)
 			for _, e := range res.Items {
-				if e.Action == "apply" && e.Status != "ok" {
+				if e.Resumable {
 					fmt.Fprintf(a.stdout, "Plan %d stopped (%s); resume with: spindle plan apply %s\n", e.ID, e.Error, store.ShellQuote(e.File))
 				}
 			}
@@ -688,6 +693,9 @@ unfollow it in Spotify to remove it).`,
 				fmt.Fprintf(a.stdout, "  %s: %s\n", u.Playlist, strings.Join(parts, ", "))
 				for _, s := range u.Skipped {
 					fmt.Fprintf(a.stdout, "    cannot restore local file %s\n", s)
+				}
+				for _, s := range u.KeptCopies {
+					fmt.Fprintf(a.stdout, "    keeps extra copies of local file %s (removing one would remove them all)\n", s)
 				}
 			}
 			fmt.Fprintf(a.stdout, "Review it with: spindle plan check %s\n", store.ShellQuote(output))

@@ -26,16 +26,21 @@ type UndoInfo struct {
 	Rename   bool  `json:"rename"`
 	// Skipped lists local files the playlist lost; they cannot be re-added.
 	Skipped []string `json:"skipped"`
+	// KeptCopies lists local files the playlist has more copies of than the
+	// snapshot: Spotify removes every copy of a URI, and they cannot be
+	// re-added, so the extra copies stay.
+	KeptCopies []string `json:"kept_copies"`
 }
 
 func (u UndoInfo) changes() bool { return u.Removes+u.Adds > 0 || u.Reorder || u.Rename }
 
 // Changed lists the playlists an apply made requests to, in request order.
 // The request a stopped apply failed on counts when Spotify may have made
-// it.
-func Changed(st *State, done int, stopped bool) []string {
+// it, as does the next request of an apply that never finished recording
+// (status running: it crashed, or is running now).
+func Changed(st *State, done int, status string) []string {
 	upto := done
-	if stopped && st.Unsure && done < len(st.Requests) {
+	if (status == "running" || status == "partial" && st.Unsure) && done < len(st.Requests) {
 		upto++
 	}
 	var ids []string
@@ -89,7 +94,7 @@ func Undo(ctx context.Context, db *store.DB, playlistID, to string) (*Plan, []Un
 			if err != nil {
 				return nil, nil, err
 			}
-			if !slices.Contains(Changed(st, l.Done, l.Status != "ok"), info.ID) {
+			if !slices.Contains(Changed(st, l.Done, l.Status), info.ID) {
 				continue
 			}
 			fromPlan = l.ID
@@ -146,7 +151,7 @@ func AppliedPlaylists(ctx context.Context, db *store.DB, planID int64) ([]string
 	if err != nil {
 		return nil, err
 	}
-	ids := Changed(st, l.Done, l.Status != "ok")
+	ids := Changed(st, l.Done, l.Status)
 	if len(ids) == 0 {
 		return nil, &StateError{Msg: fmt.Sprintf("plan %d changed no playlist", planID), Fix: "spindle plan log --applies"}
 	}
@@ -206,7 +211,7 @@ func UndoApply(ctx context.Context, db *store.DB, planID int64) (*Plan, []UndoIn
 // restore returns the ops that turn the playlist's stored current items
 // into target, and its name and description into before's.
 func restore(ctx context.Context, db *store.DB, info store.PlaylistInfo, snap string, target []store.StoredItem, before *Before) ([]Op, UndoInfo, error) {
-	u := UndoInfo{PlaylistID: info.ID, Playlist: info.Name, ToSnapshot: snap, Skipped: []string{}}
+	u := UndoInfo{PlaylistID: info.ID, Playlist: info.Name, ToSnapshot: snap, Skipped: []string{}, KeptCopies: []string{}}
 	if snap != "" {
 		hist, err := store.PlaylistHistory(ctx, db, info.ID, 0, "")
 		if err != nil {
@@ -226,19 +231,34 @@ func restore(ctx context.Context, db *store.DB, info store.PlaylistInfo, snap st
 	for i, it := range current {
 		cur[i] = it.URI
 	}
-	// Local files cannot be added back: keep as many copies as remain.
+	// Local files cannot be added back, and removing one removes every
+	// copy: keep as many copies as the snapshot had, or as remain if that
+	// is fewer, and any extra copies next to the last one.
 	curN := counts(cur)
+	targetN := map[string]int{}
+	for _, it := range target {
+		targetN[it.URI]++
+	}
 	want := []string{}
 	localN := map[string]int{}
 	for _, it := range target {
-		if isLocal(it.URI) {
-			localN[it.URI]++
-			if localN[it.URI] > curN[it.URI] {
-				u.Skipped = append(u.Skipped, it.URI)
-				continue
-			}
+		x := it.URI
+		if !isLocal(x) {
+			want = append(want, x)
+			continue
 		}
-		want = append(want, it.URI)
+		localN[x]++
+		if localN[x] > curN[x] {
+			u.Skipped = append(u.Skipped, x)
+			continue
+		}
+		want = append(want, x)
+		if localN[x] == targetN[x] && curN[x] > targetN[x] {
+			for range curN[x] - targetN[x] {
+				want = append(want, x)
+			}
+			u.KeptCopies = append(u.KeptCopies, x)
+		}
 	}
 	drop, add := SetDiff(cur, want)
 	u.Removes, u.Adds = len(drop), len(add)

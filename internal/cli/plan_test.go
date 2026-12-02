@@ -457,7 +457,7 @@ func TestPlanSetCreateTracksAndProblems(t *testing.T) {
 	}
 	e.ok("plan", "check", undoPath)
 	e.ok("plan", "apply", undoPath)
-	if uris, _, _ := e.fakeItems(sundayID); len(uris) != 4 {
+	if uris, _, _ := e.fakeItems(sundayID); !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), uri(fakespotify.TrackKerala), fakespotify.EpisodeURI, uri(fakespotify.TrackMaria)}) {
 		t.Fatalf("sunday after undo --plan: %v", uris)
 	}
 	if uris, _, _ := e.fakeItems(app.Playlists[1].ID); len(uris) != 0 {
@@ -507,21 +507,46 @@ func TestPlanApplyRecovers(t *testing.T) {
 		t.Fatalf("resume after interrupt: %+v %v", app, uris)
 	}
 
-	// A create whose answer was lost is adopted, not made twice.
+	// A refused create is simply sent again.
+	refused := e.writePlan("refused.json", map[string]any{"ops": []map[string]any{{"op": "create", "name": "Refused"}}})
+	e.ok("plan", "check", refused)
+	e.fake.Queue("POST", "/v1/me/playlists", fakespotify.Response{Status: 400, Body: `{"error": {"status": 400, "message": "Bad request"}}`})
+	e.fail("plan", "apply", refused)
+	lists := e.fake.CountRequests("GET /v1/me/playlists")
+	e.ok("plan", "apply", refused)
+	if e.fake.CountRequests("GET /v1/me/playlists") != lists+1 || e.fake.CountRequests("POST /v1/me/playlists") != 2 {
+		t.Fatal("a refused create was not simply sent again (one list for the name check)")
+	}
+
+	// A create whose answer was lost is not made twice: a playlist of yours
+	// that is not new and empty is never adopted, and the create is only
+	// sent again on request; the one that is, is adopted.
 	create := e.writePlan("create.json", map[string]any{"ops": []map[string]any{
 		{"op": "create", "name": "Focus", "tracks": []string{uri(fakespotify.TrackKerala)}},
 	}})
 	e.ok("plan", "check", create)
+	creates := e.fake.CountRequests("POST /v1/me/playlists")
 	e.fake.Queue("POST", "/v1/me/playlists", fakespotify.Response{Status: 502, Body: `{"error": {"status": 502, "message": "Bad gateway"}}`})
 	if r := e.fail("plan", "apply", create); r.code != exitError || !strings.Contains(r.stderr, "fix: spindle plan apply") {
 		t.Fatalf("lost create: %d %s", r.code, r.stderr)
 	}
 	e.fake.Lock()
+	mine := &fakespotify.Playlist{ID: "0MyFocus00000000000000", Name: "Focus", OwnerID: fakespotify.MeID, Snapshot: e.fake.NewSnapshot(),
+		Items: []fakespotify.Item{{URI: uri(fakespotify.TrackFriday), AddedAt: "2026-11-30T00:00:00Z", AddedBy: fakespotify.MeID}}}
+	e.fake.Playlists = append(e.fake.Playlists, mine)
+	e.fake.Unlock()
+	if r := e.fail("plan", "apply", create); !strings.Contains(r.stderr, "no new, empty playlist of yours by that name") || !strings.Contains(r.stderr, "--resend-create") {
+		t.Fatalf("non-empty same-name playlist: %s", r.stderr)
+	}
+	e.fake.Lock()
 	e.fake.Playlists = append(e.fake.Playlists, &fakespotify.Playlist{ID: "0Focus0000000000000000", Name: "Focus", OwnerID: fakespotify.MeID, Snapshot: e.fake.NewSnapshot()})
 	e.fake.Unlock()
 	e.jsonOK(&app, "plan", "apply", create)
+	if mine := e.fake.Playlist("0MyFocus00000000000000"); len(mine.Items) != 1 {
+		t.Fatal("the user's own playlist was changed")
+	}
 	if uris, _, _ := e.fakeItems("0Focus0000000000000000"); !app.Resumed || app.Playlists[0].ID != "0Focus0000000000000000" ||
-		!slices.Equal(uris, []string{uri(fakespotify.TrackKerala)}) || e.fake.CountRequests("POST /v1/me/playlists") != 1 {
+		!slices.Equal(uris, []string{uri(fakespotify.TrackKerala)}) || e.fake.CountRequests("POST /v1/me/playlists") != creates+1 {
 		t.Fatalf("adopted create: %+v %v", app, uris)
 	}
 
@@ -568,5 +593,75 @@ func TestPlanApplyRecovers(t *testing.T) {
 	}}))
 	if len(probs) != 1 || !strings.Contains(probs[0], `"Sunday Slow" is now named "Old"`) {
 		t.Fatalf("stale name: %v", probs)
+	}
+}
+
+func TestPlanApplyEdgeCases(t *testing.T) {
+	// Without a playlists sync spindle does not know the user's ID; it asks
+	// Spotify before deciding about a create whose outcome is unknown, and
+	// sends it again only on request.
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync", "--only", "library")
+	create := e.writePlan("create.json", map[string]any{"ops": []map[string]any{{"op": "create", "name": "Focus"}}})
+	e.ok("plan", "check", create)
+	e.fake.Queue("POST", "/v1/me/playlists", fakespotify.Response{Status: 502, Body: `{"error": {"status": 502, "message": "Bad gateway"}}`})
+	e.fail("plan", "apply", create)
+	if r := e.fail("plan", "apply", create); !strings.Contains(r.stderr, "plan apply --resend-create") || !slices.Contains(e.fake.RequestLog(), "GET /v1/me") {
+		t.Fatalf("unknown create without me.id: %s", r.stderr)
+	}
+	e.ok("plan", "apply", "--resend-create", create)
+	if e.fake.CountRequests("POST /v1/me/playlists") != 2 {
+		t.Fatal("--resend-create did not send the create again")
+	}
+
+	// An unavailable entry that appears after the check shifts every
+	// position, so the apply is refused even though the playable entries
+	// match.
+	e = managedSunday(t)
+	reorder := e.writePlan("reorder.json", map[string]any{"ops": []map[string]any{
+		{"op": "reorder", "playlist": sundayID, "tracks": []string{fakespotify.EpisodeURI, uri(fakespotify.TrackKerala), uri(fakespotify.TrackMaria)}},
+	}})
+	e.ok("plan", "check", reorder)
+	e.fake.Lock()
+	p := e.fake.Playlist(sundayID)
+	p.Items = append([]fakespotify.Item{{URI: "spotify:track:0000000000000000000gone", AddedAt: "2026-10-05T00:00:00Z"}}, p.Items...)
+	p.Snapshot = e.fake.NewSnapshot()
+	e.fake.Unlock()
+	if r := e.fail("plan", "apply", reorder); !strings.Contains(r.stderr, "changed since plan check") {
+		t.Fatalf("shifted positions: %s", r.stderr)
+	}
+
+	// Undo to a snapshot with fewer copies of a local file keeps the extra
+	// copies: removing one would remove them all, and none can be re-added.
+	e = newCLI(t)
+	e.login()
+	e.seedLibrary()
+	set := func(list ...string) string {
+		e.fake.Lock()
+		defer e.fake.Unlock()
+		p := e.fake.Playlist(sundayID)
+		p.Items = nil
+		for _, u := range list {
+			p.Items = append(p.Items, fakespotify.Item{URI: u, AddedAt: "2026-01-01T00:00:00Z", AddedBy: fakespotify.MeID})
+		}
+		p.Snapshot = e.fake.NewSnapshot()
+		return p.Snapshot
+	}
+	snapA := set(fakespotify.LocalURI, uri(fakespotify.TrackMaria))
+	e.ok("sync")
+	e.ok("playlist", "manage", sundayID)
+	set(uri(fakespotify.TrackKerala), fakespotify.LocalURI, uri(fakespotify.TrackMaria), fakespotify.LocalURI)
+	undo := filepath.Join(t.TempDir(), "u.json")
+	var undone undoJSON
+	e.jsonOK(&undone, "undo", sundayID, "--to", snapA, "-o", undo)
+	if u := undone.Playlists[0]; !slices.Equal(u.KeptCopies, []string{fakespotify.LocalURI}) || u.Removes != 1 {
+		t.Fatalf("undo with extra local copies = %+v", u)
+	}
+	e.ok("plan", "check", undo)
+	e.ok("plan", "apply", undo)
+	if uris, _, _ := e.fakeItems(sundayID); !slices.Equal(uris, []string{fakespotify.LocalURI, fakespotify.LocalURI, uri(fakespotify.TrackMaria)}) {
+		t.Fatalf("after undo: %v", uris)
 	}
 }
