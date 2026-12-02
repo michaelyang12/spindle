@@ -9,7 +9,7 @@ import (
 
 // ProfileItem is one entry of a profile section. Rank is set for top items,
 // Count for counted sections (zero included), Score for affinity and tags,
-// SavedAt for recent saves.
+// SavedAt for recent saves, NotedAt for notes.
 type ProfileItem struct {
 	ID      string  `json:"id,omitempty"`
 	Name    string  `json:"name"`
@@ -18,6 +18,7 @@ type ProfileItem struct {
 	Count   *int    `json:"count,omitempty"`
 	Score   float64 `json:"score,omitempty"`
 	SavedAt string  `json:"saved_at,omitempty"`
+	NotedAt string  `json:"noted_at,omitempty"`
 }
 
 // Section is a ranked list cut to the requested size; Total is its full
@@ -29,29 +30,32 @@ type Section struct {
 
 // Profile is the taste summary `spindle profile` prints.
 type Profile struct {
-	GeneratedAt   string             `json:"generated_at"`
-	LastSync      string             `json:"last_sync,omitempty"`
-	SavedTracks   int                `json:"saved_tracks"`
-	SavedAlbums   int                `json:"saved_albums"`
-	Followed      int                `json:"followed_artists"`
-	Playlists     int                `json:"playlists"`
-	Managed       int                `json:"managed_playlists"`
-	Plays         int                `json:"plays"`
-	FirstPlay     string             `json:"first_play,omitempty"`
-	Plays7d       int                `json:"plays_7d"`
-	TopArtists    map[string]Section `json:"top_artists"`
-	TopTracks     map[string]Section `json:"top_tracks"`
-	MostLiked     Section            `json:"most_liked_artists"`
-	Tags          Section            `json:"lastfm_tags"`
-	Judged        Section            `json:"your_tags"`
-	TagCoverage   TagCoverage        `json:"tag_coverage"`
-	Genres        Section            `json:"spotify_genres"`
-	Decades       Section            `json:"decades"`
-	RecentSaves   Section            `json:"recent_saves"`
-	OnRepeat      Section            `json:"on_repeat_30d"`
-	Affinity      Section            `json:"top_affinity"`
-	PlaylistSizes Section            `json:"playlists_by_size"`
-	PlayGaps      []PlayGap          `json:"play_gaps_30d"`
+	GeneratedAt string             `json:"generated_at"`
+	LastSync    string             `json:"last_sync,omitempty"`
+	SavedTracks int                `json:"saved_tracks"`
+	SavedAlbums int                `json:"saved_albums"`
+	Followed    int                `json:"followed_artists"`
+	Playlists   int                `json:"playlists"`
+	Managed     int                `json:"managed_playlists"`
+	Plays       int                `json:"plays"`
+	FirstPlay   string             `json:"first_play,omitempty"`
+	Plays7d     int                `json:"plays_7d"`
+	TopArtists  map[string]Section `json:"top_artists"`
+	TopTracks   map[string]Section `json:"top_tracks"`
+	MostLiked   Section            `json:"most_liked_artists"`
+	Tags        Section            `json:"lastfm_tags"`
+	Judged      Section            `json:"your_tags"`
+	// Notes are the newest notes: ID is the subject (track:<id>), Name the
+	// note, Detail the subject's type and name.
+	Notes         Section     `json:"your_notes"`
+	TagCoverage   TagCoverage `json:"tag_coverage"`
+	Genres        Section     `json:"spotify_genres"`
+	Decades       Section     `json:"decades"`
+	RecentSaves   Section     `json:"recent_saves"`
+	OnRepeat      Section     `json:"on_repeat_30d"`
+	Affinity      Section     `json:"top_affinity"`
+	PlaylistSizes Section     `json:"playlists_by_size"`
+	PlayGaps      []PlayGap   `json:"play_gaps_30d"`
 	// Gaps lists missing data, and the command that fills it when there is
 	// one.
 	Gaps []string `json:"gaps"`
@@ -79,6 +83,7 @@ const (
 	asCount
 	asScore
 	asSavedAt
+	asNotedAt
 )
 
 // section runs countQuery for the total and listQuery (columns: id, name,
@@ -111,6 +116,8 @@ func section(ctx context.Context, q Querier, kind valueKind, countQuery, listQue
 			it.Score = toFloat(value)
 		case asSavedAt:
 			it.SavedAt, _ = value.(string)
+		case asNotedAt:
+			it.NotedAt, _ = value.(string)
 		}
 		s.Items = append(s.Items, it)
 	}
@@ -192,6 +199,14 @@ func BuildProfile(ctx context.Context, q Querier, n int) (*Profile, error) {
 			`SELECT NULL, tag, kind || ': ' || group_concat(n || ' ' || subject_type || CASE WHEN n > 1 THEN 's' ELSE '' END, ', '), sum(n) AS total
 			FROM (SELECT tag, kind, subject_type, count(*) AS n FROM current_tags GROUP BY tag, subject_type ORDER BY tag, n DESC)
 			GROUP BY tag ORDER BY total DESC, tag LIMIT ?`, n},
+		{&p.Notes, asNotedAt,
+			`SELECT count(*) FROM judgments WHERE op = 'note'`,
+			`SELECT j.subject_type || ':' || j.subject_id, j.note, j.subject_type || ' ' || coalesce(CASE j.subject_type
+				WHEN 'track' THEN (SELECT coalesce(` + TrackArtistsSQL("t.id") + ` || ' - ', '') || t.name FROM tracks t WHERE t.id = j.subject_id)
+				WHEN 'artist' THEN (SELECT name FROM artists WHERE id = j.subject_id)
+				WHEN 'album' THEN (SELECT name FROM albums WHERE id = j.subject_id)
+				WHEN 'playlist' THEN (SELECT name FROM playlists WHERE id = j.subject_id) END, j.subject_id), j.created_at
+			FROM judgments j WHERE j.op = 'note' ORDER BY j.id DESC LIMIT ?`, n},
 		{&p.Genres, asCount,
 			`SELECT count(DISTINCT g.value) FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id
 			JOIN artists a ON a.id = ta.artist_id, json_each(a.genres) g`,

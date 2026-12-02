@@ -9,12 +9,16 @@ command prints a compact table by default and JSON with `--json`.
 
 ```sh
 brew install --cask michaelyang12/tap/spindle   # macOS and Linux
-go install github.com/michaelyang12/spindle@latest
+go install github.com/michaelyang12/spindle@latest   # Go 1.26 or later
 ```
 
 spindle is one static binary with no C dependencies; the GitHub release
 also has plain archives for macOS and Linux (amd64 and arm64). The binary
 is not notarized, so the cask removes the macOS quarantine flag on install.
+
+To uninstall, stop the hourly job first (`spindle schedule uninstall`), then
+`brew uninstall --cask spindle`; `brew uninstall --zap --cask spindle` also
+deletes the config, token and database.
 
 ## Setup
 
@@ -79,6 +83,53 @@ Spotify Premium.
    The job runs `sync` first thing, writes only timestamped warnings and
    errors to `sync.log` (rotated at 1 MB), and makes one database backup a
    day, even when the Spotify login has expired.
+
+## Using with Claude
+
+spindle is designed to be driven by an agent. `AGENTS.md` holds the rules
+(what to ask the user first) and the playbooks (set up, describe your taste,
+build and reorganise playlists, undo, tag tracks, discover); the binary
+carries the same text, without the section for contributors:
+
+```sh
+spindle help agents
+```
+
+To make it a Claude Code skill available in every project:
+
+```sh
+mkdir -p ~/.claude/skills/spindle
+spindle help skill > ~/.claude/skills/spindle/SKILL.md
+```
+
+To let Claude run spindle without prompting, except for the commands that
+change Spotify or spindle's setup, add this to `~/.claude/settings.json`
+(merge it with what is there):
+
+```json
+{
+  "permissions": {
+    "allow": ["Bash(spindle:*)"],
+    "ask": [
+      "Bash(spindle plan apply:*)",
+      "Bash(spindle playlist manage:*)",
+      "Bash(spindle vocab add:*)",
+      "Bash(spindle vocab rename:*)",
+      "Bash(spindle vocab rm:*)",
+      "Bash(spindle schedule install:*)",
+      "Bash(spindle schedule uninstall:*)",
+      "Bash(spindle auth logout:*)",
+      "Bash(spindle config set:*)",
+      "Bash(spindle config unset:*)"
+    ]
+  }
+}
+```
+
+These rules match a command by its first words, so spindle refuses flags
+written before the command name (putting `--json` before `plan apply`
+exits 2 with the corrected command). This repository's `.claude/settings.json` holds the
+same rules for sessions inside the repository.
 
 ## Reading your library
 
@@ -205,7 +256,7 @@ spindle plan apply plans/sunday.json        # run exactly what check showed
 spindle plan log                            # checks and applies, with their status
 spindle playlist history "Sunday Slow"      # stored snapshots
 spindle undo "Sunday Slow" -o undo.json     # a plan restoring it to before the latest apply
-spindle undo --plan 7 -o undo.json          # ... every playlist plan 7 changed
+spindle undo --plan 7 -o undo.json          # ... every playlist apply 7 changed
 spindle audit                               # duplicates, unplaylisted likes, stale playlists
 ```
 
@@ -251,40 +302,17 @@ A plan is JSON with ops run in order:
 - `undo` writes a plan; check and apply it like any other. By default it
   restores the playlist (and its name and description) to before the latest
   plan apply that changed it; `--to <snapshot>` picks any stored snapshot
-  (contents only), and `--plan <id>` restores every playlist an apply
+  (contents only), and `--plan <apply ID>` restores every playlist an apply
   changed. Undoing an undo redoes. Re-added tracks get a new added date;
   local files cannot be re-added. Spotify has no playlist delete: undoing a
   playlist spindle created empties it.
 - Playlists with unavailable entries (Spotify returns no item for them)
   cannot be reordered or added to at a position; append or remove instead.
 
-## Using with Claude
-
-spindle is designed to be driven by an agent. `AGENTS.md` holds the ground
-rules and the playbooks (build a playlist, reorganise playlists, tag tracks,
-discover); the binary carries the same text:
-
-```sh
-spindle help agents
-```
-
-To make it a Claude Code skill available in every project:
-
-```sh
-mkdir -p ~/.claude/skills/spindle
-spindle help skill > ~/.claude/skills/spindle/SKILL.md
-```
-
-This repository's `.claude/settings.json` lets Claude run spindle without
-asking, except `spindle plan apply`, the one command that changes Spotify,
-which still asks. To get the same outside this repository, add
-`"Bash(spindle:*)"` to `permissions.allow` and
-`"Bash(spindle plan apply:*)"` to `permissions.ask` in
-`~/.claude/settings.json`.
-
 ## Output and exit codes
 
-Every command prints a compact table, or JSON with `--json`. Lists show 20
+Every command prints a compact table, or JSON with `--json`; flags go after
+the command name (`spindle top artists --json`). Lists show 20
 rows by default (`--limit 0` for all); in JSON they are
 `{"items": [...], "total": N, "shown": N, "hint": "..."}`, where `hint`
 says how to narrow the list when it was cut.
@@ -308,14 +336,15 @@ refused batch or plan (each with `where`, `error` and its own `fix`).
 | 0 | success |
 | 1 | any other error |
 | 2 | usage: bad arguments or flags, an invalid plan or batch |
-| 3 | not found, or a name matched more than one thing |
+| 3 | not found, or a name matched more than one thing, or no database yet (`spindle sync`) |
 | 4 | configuration or login needed, or the account is not allowed |
 | 69 | not available on this platform (`schedule install` on Linux) |
-| 75 | Spotify asked spindle to back off; the error says until when |
+| 75 | try again later: Spotify asked spindle to back off (the error says until when), Last.fm is rate limiting or down, or another sync or apply is running |
 
 After a 429 from Spotify (including `QUOTA_EXCEEDED`, counted per developer
-app), spindle records the back-off and every command that would call Spotify
-refuses with exit 75 until it ends; `--force` overrides it.
+account), spindle records the back-off and every command that would call
+Spotify, except `auth status`, refuses with exit 75 until it ends; `--force`
+overrides it.
 
 ## Files
 
@@ -342,5 +371,6 @@ Last.fm; none call the live APIs. Migrations are embedded and append-only.
 Releases use GoReleaser (`.goreleaser.yaml`): macOS and Linux binaries for
 amd64 and arm64, and a cask in the `michaelyang12/homebrew-tap` repository.
 `goreleaser release --snapshot --clean` builds everything into `dist/`
-without publishing. A real release needs a `vX.Y.Z` tag, `GITHUB_TOKEN`, and
-`HOMEBREW_TAP_GITHUB_TOKEN` with write access to the tap.
+without publishing. A real release needs the GitHub repository as the `origin`
+remote, a `vX.Y.Z` tag, `GITHUB_TOKEN`, and `HOMEBREW_TAP_GITHUB_TOKEN` with
+write access to the tap.

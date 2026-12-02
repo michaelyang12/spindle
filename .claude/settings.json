@@ -4,7 +4,16 @@
       "Bash(spindle:*)"
     ],
     "ask": [
-      "Bash(spindle plan apply:*)"
+      "Bash(spindle plan apply:*)",
+      "Bash(spindle playlist manage:*)",
+      "Bash(spindle vocab add:*)",
+      "Bash(spindle vocab rename:*)",
+      "Bash(spindle vocab rm:*)",
+      "Bash(spindle schedule install:*)",
+      "Bash(spindle schedule uninstall:*)",
+      "Bash(spindle auth logout:*)",
+      "Bash(spindle config set:*)",
+      "Bash(spindle config unset:*)"
     ]
   }
 }

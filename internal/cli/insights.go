@@ -91,6 +91,9 @@ func writeProfile(w io.Writer, p *store.Profile) {
 	section(w, "Your tags (spindle tag)", p.Judged, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s, %s", it.Name, it.Detail)
 	})
+	section(w, "Your notes (newest first)", p.Notes, func(it store.ProfileItem) string {
+		return fmt.Sprintf("- %s: %s (%s)", it.Detail, it.Name, localDate(it.NotedAt))
+	})
 	section(w, "Last.fm tags (liked songs, weighted)", p.Tags, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s (%.1f)", it.Name, it.Score)
 	})

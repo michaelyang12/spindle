@@ -374,6 +374,20 @@ func TestSyncShowSQLSchema(t *testing.T) {
 		Items   []map[string]any `json:"items"`
 		Total   int              `json:"total"`
 	}
+	var counted struct{ Total, Shown int }
+	for query, shown := range map[string]int{
+		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n":                   20,
+		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n LIMIT 30;":         30,
+		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n limit 30 offset 5": 30,
+	} {
+		e.jsonOK(&counted, "sql", query)
+		if counted.Shown != shown {
+			t.Fatalf("%s: shown %d, want %d", query, counted.Shown, shown)
+		}
+	}
+	if e.jsonOK(&counted, "sql", "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 LIMIT 3", "--limit", "2"); counted.Shown != 2 {
+		t.Fatalf("--limit with LIMIT: %+v", counted)
+	}
 	e.jsonOK(&q, "sql", "SELECT count(*) AS n, 'x' AS s FROM saved_tracks")
 	if len(q.Columns) != 2 || q.Columns[0] != "n" || q.Items[0]["n"].(float64) != 4 {
 		t.Fatalf("sql json = %+v", q)
@@ -1456,6 +1470,10 @@ not json
 	if len(noted.Items) != 2 || noted.Items[0].JudgmentID == 0 {
 		t.Fatalf("note stdin = %+v", noted)
 	}
+	if out := e.ok("profile", "--limit", "2"); !strings.Contains(out, "## Your notes (newest first) (2 of 3)") ||
+		!strings.Contains(out, "- artist Khruangbin: evening listening (") || strings.Contains(out, "late-night backdrop") {
+		t.Fatalf("profile notes:\n%s", out)
+	}
 
 	// show album takes subject syntax too.
 	var al struct {
@@ -1871,5 +1889,47 @@ func TestFixCommandsExist(t *testing.T) {
 	}
 	if checked < 30 {
 		t.Fatalf("only %d fix commands found; is the pattern stale?", checked)
+	}
+}
+
+func TestFlagsGoAfterTheCommand(t *testing.T) {
+	e := newCLI(t)
+	for _, args := range [][]string{{"--json", "plan", "apply", "my plan.json"}, {"plan", "--json", "apply", "my plan.json"}} {
+		r := e.run(args...)
+		if r.code != exitUsage || !strings.Contains(r.stderr, "put flags after the command: spindle plan apply") ||
+			!strings.Contains(r.stderr, `"fix":"spindle plan apply --json 'my plan.json'"`) {
+			t.Fatalf("%v: %d %s", args, r.code, r.stderr)
+		}
+	}
+	if r := e.run("--version"); r.code != 0 {
+		t.Fatalf("--version: %d %s", r.code, r.stderr)
+	}
+}
+
+func TestShowTakesASubject(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	for _, args := range [][]string{
+		{"show", "track:" + fakespotify.TrackMaria},
+		{"show", "--json", "spotify:track:" + fakespotify.TrackMaria},
+		{"show", "https://open.spotify.com/track/" + fakespotify.TrackMaria, "--json"},
+	} {
+		if out := e.ok(args...); !strings.Contains(out, "Maria") {
+			t.Fatalf("%v:\n%s", args, out)
+		}
+	}
+	if out := e.ok("show", "playlist:"+sundayID, "--limit", "1"); !strings.Contains(out, "Sunday Slow") {
+		t.Fatalf("show playlist subject with flags:\n%s", out)
+	}
+	if r := e.fail("show", "Bonobo"); r.code != exitUsage || !strings.Contains(r.stderr, "give a type") {
+		t.Fatalf("show without a type: %d %s", r.code, r.stderr)
+	}
+	if r := e.fail("show", "track:", "--limit", "x"); r.code != exitUsage {
+		t.Fatalf("bad flag through a subject: %d %s", r.code, r.stderr)
+	}
+	if out := e.ok("show", "--help"); !strings.Contains(out, "can stand") {
+		t.Fatalf("show --help:\n%s", out)
 	}
 }

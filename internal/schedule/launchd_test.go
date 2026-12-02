@@ -130,6 +130,10 @@ func TestResolveProgramPrefersBrewLink(t *testing.T) {
 	if got := ResolveProgram(cellar); got != filepath.Join(prefix, "bin", "spindle") {
 		t.Fatalf("with link: %s", got)
 	}
+	cask := filepath.Join(prefix, "Caskroom", "spindle", "1.2.0", "spindle")
+	if got := ResolveProgram(cask); got != filepath.Join(prefix, "bin", "spindle") {
+		t.Fatalf("cask: %s", got)
+	}
 	if got := ResolveProgram("/usr/local/bin/spindle"); got != "/usr/local/bin/spindle" {
 		t.Fatal(got)
 	}

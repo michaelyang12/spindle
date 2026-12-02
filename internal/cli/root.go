@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -107,6 +109,9 @@ func (a *app) run(ctx context.Context, args []string) int {
 			a.jsonOut = true
 		}
 	}
+	if err := commandFirst(root, args); err != nil {
+		return a.printError(err, root.CommandPath())
+	}
 	root.SetArgs(args)
 	if a.stdin != nil {
 		root.SetIn(a.stdin)
@@ -125,6 +130,50 @@ func (a *app) run(ctx context.Context, args []string) int {
 		err = usageError(cmd, err)
 	}
 	return a.printError(err, cmd.CommandPath())
+}
+
+// versionString is the release version set at build time, or the module
+// version go install records.
+func versionString() string {
+	if version != "dev" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return version
+}
+
+// commandFirst refuses flags written before the end of the command
+// (spindle --json plan apply x): permission rules for agents match commands
+// by their first words, so a command must start with its full name.
+func commandFirst(root *cobra.Command, args []string) error {
+	cmd, _, err := root.Find(args)
+	if err != nil || cmd == root {
+		return nil
+	}
+	var path []*cobra.Command
+	for c := cmd; c != root; c = c.Parent() {
+		path = append([]*cobra.Command{c}, path...)
+	}
+	in := func(c *cobra.Command, arg string) bool { return arg == c.Name() || slices.Contains(c.Aliases, arg) }
+	ok := len(args) >= len(path)
+	for i := 0; ok && i < len(path); i++ {
+		ok = in(path[i], args[i])
+	}
+	if ok {
+		return nil
+	}
+	words := strings.Fields(cmd.CommandPath())
+	j := 0
+	for _, arg := range args {
+		if j < len(path) && in(path[j], arg) {
+			j++
+			continue
+		}
+		words = append(words, store.ShellQuote(arg))
+	}
+	return &cliError{err: fmt.Errorf("put flags after the command: %s", cmd.CommandPath()), fix: strings.Join(words, " "), code: exitUsage}
 }
 
 // guardUsage makes every argument and flag error name the help command, and
@@ -163,8 +212,9 @@ data, records judgments about your music, and edits opted-in playlists through
 reviewed plan files.
 
 Start with: spindle config set client_id <id>, spindle auth login, spindle sync.
+Setup guide: https://github.com/michaelyang12/spindle#setup
 Agents: spindle help agents.`,
-		Version:       version,
+		Version:       versionString(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}

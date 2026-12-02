@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -12,12 +13,53 @@ import (
 
 func (a *app) showCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "show",
+		Use:   "show <subject> | show <type> <ref>",
 		Short: "Show one track, artist, album or playlist from the local library",
 		Long: `<ref> can be a Spotify ID, URI or open.spotify.com URL, or a name.
-Tracks and albums also accept "artist - title". A subject prefix as used by
-spindle tag (track:..., album:...) is accepted too. Ambiguous names list the
+Tracks and albums also accept "artist - title". A subject as used by
+spindle tag and spindle note (track:<ref>, a Spotify URI or URL) can stand
+alone: spindle show track:2V5VQK8qLPMZ3eyz5JQHBZ. Ambiguous names list the
 candidates.`,
+		Example: `  spindle show track "Bonobo - Kerala"
+  spindle show artist:Khruangbin
+  spindle show spotify:playlist:6aWdjOr3Bf3yLeNhHnXmV1 --limit 0`,
+		// Flags are parsed by the subcommand the subject picks.
+		DisableFlagParsing: true,
+		RunE: func(c *cobra.Command, args []string) error {
+			var typ string
+			for _, arg := range args {
+				if arg == "-h" || arg == "--help" {
+					return c.Help()
+				}
+				if t, _, ok := strings.Cut(arg, ":"); ok && slices.Contains(store.SubjectTypes, t) {
+					typ = t
+				} else if kind, _, ok := spotifyRef(arg); ok {
+					typ = kind
+				}
+				if typ != "" {
+					break
+				}
+			}
+			if typ == "" {
+				if len(args) == 0 {
+					return c.Help()
+				}
+				return usageError(c, fmt.Errorf("unknown command %q for %q: give a type (spindle show track <ref>) or a subject (track:<ref>, a Spotify URI or URL)", args[0], c.CommandPath()))
+			}
+			sub, _, err := c.Find([]string{typ})
+			if err != nil || sub == c {
+				return usageError(c, fmt.Errorf("spindle cannot show a %s", typ))
+			}
+			if err := sub.ParseFlags(args); err != nil {
+				return usageError(sub, err)
+			}
+			pos := sub.Flags().Args()
+			if err := sub.ValidateArgs(pos); err != nil {
+				return err
+			}
+			sub.SetContext(c.Context())
+			return sub.RunE(sub, pos)
+		},
 	}
 	cmd.AddCommand(a.showTrackCmd(), a.showArtistCmd(), a.showAlbumCmd(), a.showPlaylistCmd())
 	return cmd

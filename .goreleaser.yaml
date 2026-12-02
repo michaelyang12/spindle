@@ -60,10 +60,31 @@ homebrew_casks:
     directory: Casks
     commit_msg_template: "spindle {{ .Tag }}"
     caveats: |
-      Set up your own Spotify app and log in: spindle --help, then
-      spindle config set client_id <id> && spindle auth login
-      For Claude Code: mkdir -p ~/.claude/skills/spindle &&
-      spindle help skill > ~/.claude/skills/spindle/SKILL.md
+      Set up: create your own app at https://developer.spotify.com/dashboard
+      (Web API; redirect URI http://127.0.0.1:8765/callback; the owner needs
+      Spotify Premium), then:
+        spindle config set client_id <client ID>
+        spindle auth login
+        spindle config set lastfm_api_key <key>
+        spindle sync
+        spindle schedule install
+      The Last.fm key (free: https://www.last.fm/api/account/create) adds
+      genres and discovery; scheduled sync is macOS only.
+      Guide: https://github.com/michaelyang12/spindle#setup
+
+      Claude Code skill:
+        mkdir -p ~/.claude/skills/spindle
+        spindle help skill > ~/.claude/skills/spindle/SKILL.md
+
+      Before uninstalling, stop the hourly sync:
+        spindle schedule uninstall
+    zap:
+      launchctl:
+        - com.github.michaelyang12.spindle.sync
+      trash:
+        - ~/Library/LaunchAgents/com.github.michaelyang12.spindle.sync.plist
+        - ~/.config/spindle
+        - ~/.local/share/spindle
     repository:
       owner: michaelyang12
       name: homebrew-tap

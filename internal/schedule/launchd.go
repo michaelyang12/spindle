@@ -45,13 +45,16 @@ func NewLaunchd() (*Launchd, error) {
 }
 
 // ResolveProgram picks the path the job should run. A Homebrew install runs
-// from a versioned Cellar directory that upgrades delete, so the stable
-// <prefix>/bin/spindle link is used instead when it exists.
+// from a versioned Cellar (formula) or Caskroom (cask) directory that
+// upgrades delete, so the stable <prefix>/bin/spindle link is used instead
+// when it exists.
 func ResolveProgram(exe string) string {
-	if i := strings.Index(exe, "/Cellar/spindle/"); i > 0 {
-		link := exe[:i] + "/bin/spindle"
-		if _, err := os.Stat(link); err == nil {
-			return link
+	for _, dir := range []string{"/Cellar/spindle/", "/Caskroom/spindle/"} {
+		if i := strings.Index(exe, dir); i > 0 {
+			link := exe[:i] + "/bin/spindle"
+			if _, err := os.Stat(link); err == nil {
+				return link
+			}
 		}
 	}
 	return exe

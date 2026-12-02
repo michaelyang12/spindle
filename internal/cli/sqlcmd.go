@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -12,6 +13,9 @@ import (
 	"github.com/michaelyang12/spindle/internal/store"
 )
 
+// ownLimit matches a query that ends in its own LIMIT clause.
+var ownLimit = regexp.MustCompile(`(?is)\blimit\s+\d+(\s*(,|\s+offset\s+)\s*\d+)?\s*;?\s*$`)
+
 func (a *app) sqlCmd() *cobra.Command {
 	var limit int
 	var raw bool
@@ -20,6 +24,9 @@ func (a *app) sqlCmd() *cobra.Command {
 		Short: "Run one read-only SQL query against the database",
 		Long: `Runs a single SELECT, WITH, VALUES or EXPLAIN statement on a read-only
 connection. See the tables with: spindle schema
+
+Tables and JSON show 20 rows unless --limit is given, or the query ends in
+its own LIMIT, which is then the only cap.
 
 --raw prints every row (no header, footer or row limit unless --limit is
 given), columns separated by tabs, for piping into commands that read
@@ -31,6 +38,9 @@ stdin, such as spindle tag add - and spindle resolve -.`,
 			query := args[0]
 			if err := checkReadOnlyQuery(query); err != nil {
 				return usageError(cmd, err)
+			}
+			if !cmd.Flags().Changed("limit") && ownLimit.MatchString(query) {
+				limit = 0
 			}
 			if _, err := a.existingDB(); err != nil {
 				return err

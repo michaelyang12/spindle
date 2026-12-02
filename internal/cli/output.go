@@ -250,7 +250,7 @@ func explain(err error, cmdPath string) errorJSON {
 		}
 	case errors.Is(err, spotify.ErrNoClientID):
 		out.Fix = "spindle config set client_id <client ID of your Spotify app>"
-		out.Note = "create an app at https://developer.spotify.com/dashboard; see the README"
+		out.Note = "create an app at https://developer.spotify.com/dashboard (Web API, redirect URI http://127.0.0.1:8765/callback); guide: https://github.com/michaelyang12/spindle#setup"
 		out.Code = exitAuth
 	case errors.Is(err, spotify.ErrNotLoggedIn), errors.Is(err, spotify.ErrReauth),
 		errors.As(err, &ae) && ae.Status == 401:

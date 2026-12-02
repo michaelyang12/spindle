@@ -6,48 +6,108 @@ changes playlists only through plan files the user reviews. spindle supplies
 data and safe actions; you supply the judgment. `spindle help agents` prints
 this file.
 
+## Ask the user first
+
+- `spindle plan apply`: only after the user has seen the `plan check` diff
+  and agreed. If the plan changes afterwards, check again and show the new
+  diff.
+- `spindle playlist manage`: it opts a playlist in to changes; ask for each
+  playlist by name.
+- `spindle vocab add`, `vocab rename`, `vocab rm`: they change the tags
+  every judgment uses. Aliases (`vocab alias`) are yours to add; mention
+  them.
+- Anything that passes `--force`, logs in or out (`auth`), sets keys
+  (`config`), or installs the hourly job (`schedule`). Only the user can run
+  `spindle auth login` and add keys; tell them the command (in Claude Code
+  they can type `! spindle auth login`).
+
+Never edit spindle's database or config files directly.
+
 ## Ground rules
 
 - Start a session with `spindle sync status` (is the data fresh?) and
-  `spindle profile` (the user's taste in markdown). Run `spindle sync` if the
-  last sync is more than a day old and the user wants current data.
+  `spindle profile` (the user's taste in markdown, ending with their recent
+  notes). Run `spindle sync` if the last sync is more than a day old and the
+  user wants current data. The first sync of a large library can take
+  several minutes: run it in the background or with a long timeout, or ask
+  the user to run it.
+- Write the command first and its flags after it:
+  `spindle plan check plans/x.json --json`. spindle refuses flags placed
+  before the command name.
 - Pass `--json` when you parse output; show the user tables. Lists return
   `{items, total, shown, hint}` with 20 rows by default: when `shown` is less
   than `total`, narrow the query as `hint` says before reaching for
-  `--limit 0`.
+  `--limit 0`. A `spindle sql` query that ends in its own `LIMIT` gets every
+  row it asks for.
 - Errors go to stderr. With `--json` they are
-  `{error, fix, note, candidates, suggestions, problems, exit_code}`. `fix`
-  is a command that resolves the error: run it, or adapt it, rather than
-  guessing. `candidates` lists what an ambiguous name matched (pick by ID);
+  `{error, fix, note, candidates, suggestions, problems, exit_code}`.
+  `candidates` lists what an ambiguous name matched (pick by ID);
   `suggestions` maps unknown tags to close vocabulary tags; `problems` lists
-  every bad item of a refused batch or plan.
-- Exit codes: 1 error, 2 usage (bad arguments, an invalid plan or batch),
-  3 not found or ambiguous, 4 login or configuration needed, 69 unsupported
-  on this platform, 75 Spotify asked spindle to back off.
-- Exit 4: only the user can run `spindle auth login` or add keys; tell them
-  the command. Exit 75: stop calling Spotify and tell the user when the
-  back-off ends. Do not pass `--force` unless the user asks.
+  every bad item of a refused batch or plan. `fix` is the command that
+  resolves the error: run it or adapt it rather than guessing, unless it
+  needs the user's OK (see above). Then relay the error, note and fix to the
+  user and ask.
+- Exit codes: 1 error; 2 usage (bad arguments, an invalid plan or batch);
+  3 not found or ambiguous, or no database yet (`spindle sync`); 4 login or
+  configuration needed, or the account is not allowed (the note says which);
+  69 unsupported on this platform; 75 try again later: Spotify asked spindle
+  to back off (the error says until when, and every Spotify command waits
+  until then), Last.fm is rate limiting or down (retry in a few minutes), or
+  another sync or apply is running. On 75, do not retry at once and do not
+  pass `--force`; tell the user what to wait for.
 - Spotify's quota is small and shared by every command. These are local and
   free: `profile`, `show`, `find`, `top`, `tag ls`, `sql`, `schema`,
   `vocab`, `playlist ls|history`, `plan log`, `audit`. These call Spotify:
-  `sync`, `resolve` (for tracks not in the library), `plan check`,
-  `plan apply`, `undo`. `similar` and `discover` call Last.fm and cache
-  the answers.
-- Never change a playlist except through `plan check` then `plan apply`, and
-  apply only after the user has seen the check's diff and agreed. Ask before
-  `spindle playlist manage`, which opts a playlist in to changes.
-- Judgments are append-only history. Give every tag change a specific reason
-  (what you heard or read, not "fits the mood"). Ask before changing the
-  vocabulary (`vocab add`, `rename`, `rm`).
+  `sync`, `auth status`, `resolve` (for tracks not in the library),
+  `plan check`, `plan apply`, `undo`. `similar` and `discover` call Last.fm
+  and cache the answers.
+- Judgments (tags and notes) are append-only history. Give every tag change
+  a specific reason with its source: Last.fm tags, the album or era, the
+  playlists the track sits in, the user's own words, or what is widely known
+  about the recording ("Last.fm: trip-hop, downtempo; known for its brushed
+  drums"). Never claim to have listened. With no source, skip the subject.
+- Keep plan files in one folder outside the user's projects, such as
+  `~/.local/share/spindle/plans/` (create it), with a new name for each
+  change; never overwrite a plan the user has not applied.
 - `spindle sql` is read-only; `spindle schema` and `spindle schema <table>`
   describe the tables and views. Useful ones: `track_affinity` (how much the
   user likes each track), `current_tags`, `playlist_current`, `artist_tags`
-  (Last.fm genres).
+  (Last.fm genres), `judgments` (tags and notes, with reasons).
 
-Subjects (for `tag`, `note`, `show`) are Spotify URIs or URLs, or
+Subjects (for `tag`, `note` and `show`) are Spotify URIs or URLs, or
 `type:ref` with type track, artist, album or playlist and ref an ID or a
 name: `track:"Bonobo - Kerala"`, `artist:Khruangbin`. Prefer IDs once you
-have them.
+have them. Only what is in the local library can be tagged, noted or shown.
+
+"Managed" playlists are the ones the user opted in to changes; plan ops can
+name only those, or playlists the plan creates.
+
+## Playbook: set up
+
+1. `spindle sync status` exits 3 when there is no database, and `sync`
+   exits 4 until spindle is configured. Walk the user through it:
+   - a Spotify app at https://developer.spotify.com/dashboard (Web API,
+     redirect URI `http://127.0.0.1:8765/callback`; the owner needs
+     Premium), then `spindle config set client_id <client ID>`;
+   - `spindle auth login` (they run it; it opens a browser);
+   - optionally a free Last.fm key (https://www.last.fm/api/account/create):
+     `spindle config set lastfm_api_key <key>`, for genres and discovery.
+2. Run the first `spindle sync` (see the ground rules on time), then
+   `spindle profile`.
+3. Offer `spindle schedule install` (macOS) so plays are recorded hourly:
+   Spotify only shows the last 50 plays, so history kept by spindle starts
+   at the first sync. `spindle schedule status` shows the last run; a stale
+   sync with the job installed usually means an expired login.
+
+## Playbook: describe their taste
+
+1. `spindle profile` first. For detail: `spindle top artists --range short`
+   (also `medium`, `long`), `spindle top tracks`, `spindle top tags`.
+2. Name your source and period. `top` is Spotify's own ranking (about 4
+   weeks, 6 months, a year). Plays only cover what spindle has seen since
+   its first sync. Affinity (`track_affinity`, `spindle schema
+   track_affinity`) is spindle's blend of likes, plays, top ranks and
+   playlists, not a play count.
 
 ## Playbook: build a playlist
 
@@ -55,14 +115,16 @@ have them.
    energy arc, length, and how much should be new to them.
 2. Gather candidates from the library:
    - tagged tracks: `spindle tag ls dinner --type track --energy low..mid --sort affinity --json`
-   - by artist tags or genre: `spindle sql "SELECT t.id, t.name, a.score FROM tracks t JOIN track_affinity a ON a.track_id = t.id JOIN track_artists ta ON ta.track_id = t.id JOIN artists ar ON ar.id = ta.artist_id JOIN artist_tags g ON g.artist_key = ar.name_key WHERE g.tag = 'soul' AND g.count >= 50 ORDER BY a.score DESC LIMIT 40" --json`
-   - favourites: `spindle top tracks --range short --json`, `spindle find <words>`
-3. Add new music if wanted (see Discover), then turn every pick into a URI:
+   - by artist genre: `spindle sql "SELECT DISTINCT t.id, t.name, a.score FROM tracks t JOIN track_affinity a ON a.track_id = t.id JOIN track_artists ta ON ta.track_id = t.id AND ta.position = 0 JOIN artists ar ON ar.id = ta.artist_id JOIN artist_tags g ON g.artist_key = ar.name_key WHERE g.tag = 'soul' AND g.count >= 50 ORDER BY a.score DESC LIMIT 40" --json`
+   - favourites: `spindle top tracks --range short --json`, `spindle find <words> --json`
+   Library picks carry their `uri` (or an ID: `spotify:track:<id>`).
+3. Add new music if wanted (see Discover) and turn each new pick into a URI:
    `spindle resolve "Artist - Title" --json`. Use `exact` matches; check
-   `close` ones (another version) and `weak` ones with the user, or drop them.
+   `close` ones (another version) and `weak` ones with the user, or drop
+   them.
 4. Sequence the tracks: open gently, build along the energy arc, avoid two
    tracks by the same artist in a row unless the brief wants it.
-5. Write the plan file, for example `plans/<name>.json`:
+5. Write the plan file:
 
    ```json
    {
@@ -74,24 +136,33 @@ have them.
    }
    ```
 
-6. `spindle plan check plans/<name>.json`. Fix every listed problem and check
-   again. Show the user the diff with a line on why each track is there.
-7. After the user agrees: `spindle plan apply plans/<name>.json`. If it
-   stops (exit 75, an error or an interrupt), rerunning the same command
-   resumes it safely; `spindle plan log` lists stopped applies. Pass
+   To add to an existing playlist instead, ask to opt it in, then use
+   `{"op": "add", "playlist": "<ID or exact name>", "tracks": [...]}`;
+   `"position": 0` puts them first. `add` refuses tracks already there
+   unless `"allow_duplicates": true`. `spindle plan check --help` lists
+   every op.
+6. `spindle plan check <file> --limit 0` (`--limit 0` lists every added and
+   removed track). If it is refused, read `problems` (run it with `--json`),
+   fix every one and check again. Show the user the diff with a line on why
+   each track is there.
+7. After the user agrees: `spindle plan apply <file>`. If it stops (exit 75,
+   an error or an interrupt), the same command resumes it safely, after any
+   back-off ends; `spindle plan log --applies` lists stopped applies. Pass
    `--resend-create` only when the user has confirmed in Spotify that the
    playlist was not created.
-8. Record what you learned while choosing: tags with `spindle tag apply`
-   (see Tag tracks), and notes such as
+8. Record what you learned: tags with `spindle tag apply` (see Tag tracks),
+   and notes such as
    `spindle note playlist:"Thursday Dinner" "built for slow dinners; avoid vocals that compete with talk"`.
+9. "Undo that": see Undo below. Undoing a create empties the playlist;
+   Spotify has no delete, so tell the user to delete it in the app.
 
 ## Playbook: reorganise playlists
 
 1. Survey: `spindle playlist ls`, `spindle audit` (duplicates, liked songs
    in no playlist, stale or empty playlists), and
    `spindle show playlist <p> --limit 0 --json` for each playlist involved.
-2. Propose the changes to the user and agree on them. Then opt in the
-   playlists: `spindle playlist manage <p>...`.
+2. Propose the changes and agree on them, then ask to opt in each playlist
+   involved: `spindle playlist manage <p>...`.
 3. Write one plan for the whole change. Ops run in order, each against the
    playlist as the earlier ops left it:
    - `set` makes a playlist exactly the listed entries in that order. It is
@@ -105,18 +176,26 @@ have them.
      or extra. Tracks keep their added dates.
    - `rename` takes a new `name`, `description`, or both. Later ops can refer
      to the playlist by its new name.
-   - Splitting a playlist: `create` the new one, `add` the tracks, `remove`
-     them from the old one.
+   - Splitting a playlist: `create` the new one with its tracks, then
+     `remove` them from the old one.
    - Spotify has no delete; to retire a playlist, rename it (for example with
      an "(archived)" prefix) or empty it, and say so.
-4. `spindle plan check`, show the diff, `spindle plan apply` after the user
-   agrees.
-5. To undo: `spindle undo <p> -o plans/undo.json` writes a plan restoring the
-   playlist as it was before the latest apply (or `--to <snapshot>` from
-   `spindle playlist history <p>`); `spindle undo --plan <id> -o plans/undo.json`
-   restores every playlist one apply changed (IDs from `spindle plan log`).
-   Check it, show the user, and apply it like any plan. Re-added tracks get
-   a new added date; local files cannot be re-added.
+4. Acting on `audit`: duplicates in one playlist go with a `set` op; for the
+   same song from different releases, ask which version to keep. Liked songs
+   in no playlist: offer to add them to a playlist or build one from them.
+5. `spindle plan check <file> --limit 0`, show the diff, and
+   `spindle plan apply <file>` after the user agrees (resume as in Build a
+   playlist).
+
+## Undo
+
+`spindle undo <playlist> -o <file>` writes a plan restoring the playlist as
+it was before the latest apply that changed it (or `--to <snapshot>` from
+`spindle playlist history <playlist>`). `spindle undo --plan <apply ID> -o <file>`
+restores every playlist one apply changed; apply IDs come from
+`spindle plan log --applies`. Check the plan, show the user, and apply it
+like any other. Re-added tracks get a new added date, local files cannot be
+re-added, and a playlist spindle created is emptied, not deleted.
 
 ## Playbook: tag tracks
 
@@ -125,26 +204,25 @@ have them.
    `context` (when to play it), `genre` (broad buckets; Last.fm tags in
    `artist_tags` give the detail). Use the tags that exist; aliases such as
    `chill` resolve to `calm`.
-2. Choose subjects, for example the user's most-played untagged tracks:
+2. Choose subjects, for example the user's best-loved untagged tracks
+   (highest affinity):
 
    ```sh
    spindle sql "SELECT a.track_id, t.name, a.score FROM track_affinity a JOIN tracks t ON t.id = a.track_id WHERE NOT EXISTS (SELECT 1 FROM current_tags c WHERE c.subject_type = 'track' AND c.subject_id = a.track_id) ORDER BY a.score DESC LIMIT 30" --json
    ```
 
-3. Gather evidence for each: `spindle show track <id> --json` (album,
+3. Gather evidence for each: `spindle show track:<id> --json` (album,
    release date, the playlists it sits in, plays, Last.fm tags, existing
-   tags and notes), `spindle show artist <id>`, and
-   what you know of the recording. If you are unsure, say so and skip it
-   rather than guess. Tags are not inherited, so tagging an artist does not
-   tag its tracks.
-4. Write one JSON line per subject and apply them together (all or nothing):
+   tags and notes), `spindle show artist:<id>`, and what is known about the
+   recording. If you are unsure, say so and skip it rather than guess. Tags
+   are not inherited, so tagging an artist does not tag its tracks.
+4. Apply one JSON line per subject, all together (all or nothing), from
+   stdin:
 
    ```sh
-   spindle tag apply tags.jsonl
-   ```
-
-   ```json
-   {"subject": "track:2V5VQK8qLPMZ3eyz5JQHBZ", "add": ["warm", "low", "dinner"], "reason": "soft brushed drums, close-mic vocal, slow tempo"}
+   spindle tag apply <<'EOF'
+   {"subject": "track:2V5VQK8qLPMZ3eyz5JQHBZ", "add": ["warm", "low", "dinner"], "reason": "Last.fm: downtempo, chillout; slow tempo, sits in the user's Sunday Slow"}
+   EOF
    ```
 
    If it is refused, fix every item under `problems` and run it again.
@@ -164,18 +242,22 @@ have them.
    - `spindle discover --seed "Artist" --seed "Other Artist"` to steer;
      `spindle discover --tracks --seed "Artist - Title"` for tracks.
    - `spindle similar artist <name> --new` around one artist.
-2. Filter against the brief using the Last.fm tags and what the user's
-   profile says they like or avoid. Present a short list, each with the
-   seeds it came from and why it fits.
+2. Filter against the brief, the profile and the user's notes (the end of
+   `spindle profile`). Present a short list, each with the seeds it came
+   from and why it fits.
 3. To hear them, pick a track or two per artist, `spindle resolve` them to
    URIs, and build a playlist (see Build a playlist), for example
    "Discoveries - December".
-4. Record the user's reactions as notes (`spindle note artist:<name> "..."`)
-   so later sessions remember them. spindle cannot like or follow on
-   Spotify; the user does that in the app.
+4. Record the user's reactions as notes once the artist is in the library
+   (after that playlist is applied and synced):
+   `spindle note artist:<name> "..."`. Until then, keep them in the
+   conversation and say they are not stored. spindle cannot like or follow
+   on Spotify; the user does that in the app.
 
 ## Working on spindle itself
 
+- When changing spindle's code, test with `go test` and the fakes; do not
+  run spindle against the user's real Spotify account unless they ask.
 - Go 1.26, cobra, `modernc.org/sqlite`. `go build ./...`, `go vet ./...`,
   `go test ./...` must pass; format with gofmt.
 - Tests use the fake Spotify server in `internal/fakespotify` and httptest
@@ -184,4 +266,5 @@ have them.
   numbered file; never edit one that has shipped. Document new tables and
   columns in `internal/store/schema.go`.
 - Every command takes `--json`; errors carry a `fix` command, and tests
-  check that each fix names a real command.
+  check that each fix names a real command and that every command the docs
+  show parses.
