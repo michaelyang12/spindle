@@ -58,12 +58,13 @@ Ops run in order, each against the playlist as the earlier ops left it.
 func (a *app) playlistCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "playlist",
-		Short: "List your playlists, opt them in to plan changes, and see their stored snapshots",
+		Short: "List your playlists and opt them in to plan changes",
 		Long: `spindle changes only managed playlists, and only through plan files
-(spindle plan check, then spindle plan apply). Every version of a playlist
-it has seen is stored, so changes can be undone (spindle undo).`,
+(spindle plan check, then spindle plan apply). spindle stores each
+playlist's current contents; every plan apply records the playlists as they
+were before it, so its changes can be undone (spindle undo).`,
 	}
-	cmd.AddCommand(a.playlistLsCmd(), a.playlistManageCmd(true), a.playlistManageCmd(false), a.playlistHistoryCmd())
+	cmd.AddCommand(a.playlistLsCmd(), a.playlistManageCmd(true), a.playlistManageCmd(false))
 	return cmd
 }
 
@@ -92,9 +93,9 @@ func (a *app) playlistLsCmd() *cobra.Command {
 				if p.Public != nil {
 					public = yesNo(*p.Public)
 				}
-				rows[i] = []string{p.ID, p.Name, strconv.Itoa(p.Tracks), yesNo(p.Managed), public, strconv.Itoa(p.Snapshots), day(p.LastAdded)}
+				rows[i] = []string{p.ID, p.Name, strconv.Itoa(p.Tracks), yesNo(p.Managed), public, day(p.LastAdded)}
 			}
-			a.printRows([]string{"ID", "NAME", "TRACKS", "MANAGED", "PUBLIC", "SNAPSHOTS", "LAST_ADDED"}, rows, res.Total, narrowHint)
+			a.printRows([]string{"ID", "NAME", "TRACKS", "MANAGED", "PUBLIC", "LAST_ADDED"}, rows, res.Total, narrowHint)
 			return nil
 		},
 	}
@@ -205,51 +206,6 @@ items first. Agents: managing a playlist is the user's decision; ask first.`,
 			return nil
 		},
 	}
-}
-
-func (a *app) playlistHistoryCmd() *cobra.Command {
-	var limit int
-	cmd := &cobra.Command{
-		Use:   "history <playlist>",
-		Short: "List a playlist's stored snapshots, newest first (for spindle undo --to)",
-		Long: `Lists every stored version of a playlist: source sync (read by spindle
-sync), check (read by plan check or undo) or plan (read back after plan
-apply, with the plan's ID).`,
-		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			db, err := a.existingDB()
-			if err != nil {
-				return err
-			}
-			id, err := store.ResolvePlaylist(cmd.Context(), db, stripType("playlist", args[0]))
-			if err != nil {
-				return err
-			}
-			res, err := store.PlaylistHistory(cmd.Context(), db, id, limit, limitHint)
-			if err != nil {
-				return err
-			}
-			if a.jsonOut {
-				return a.writeJSON(res)
-			}
-			rows := make([][]string, len(res.Items))
-			for i, s := range res.Items {
-				planID := ""
-				if s.PlanID != nil {
-					planID = strconv.FormatInt(*s.PlanID, 10)
-				}
-				current := ""
-				if s.Current {
-					current = "current"
-				}
-				rows[i] = []string{s.SnapshotID, localTime(s.CapturedAt), s.Source, strconv.Itoa(s.Tracks), planID, current}
-			}
-			a.printRows([]string{"SNAPSHOT_ID", "CAPTURED", "SOURCE", "TRACKS", "PLAN", ""}, rows, res.Total, limitHint)
-			return nil
-		},
-	}
-	addLimitFlag(cmd, &limit)
-	return cmd
 }
 
 // spotifyGate refuses to call Spotify while it asked spindle to back off,
@@ -456,8 +412,8 @@ func (a *app) planApplyCmd() *cobra.Command {
 		Long: `Runs the Spotify requests the plan's latest check showed, after confirming
 each playlist still has the entries that check saw (otherwise check again).
 The plan file must be the one checked (formatting aside). Afterwards each
-changed playlist is read back and stored as a snapshot, so spindle undo can
-restore it. If the apply stops part way (rate limit, error, Ctrl-C),
+changed playlist is read back and stored; the apply keeps the playlists as
+they were before it, so spindle undo can restore them. If the apply stops part way (rate limit, error, Ctrl-C),
 rerunning plan apply resumes it: it works out from the playlists whether
 the last request went through, and refuses if they changed otherwise. A
 create that may have gone through is matched to a new, empty playlist of
@@ -587,18 +543,18 @@ it), and how many of their Spotify requests were made.`,
 }
 
 func (a *app) undoCmd() *cobra.Command {
-	var to, output string
+	var output string
 	var planID int64
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "undo [<playlist>] -o <plan.json>",
 		Short: "Write a plan that restores a playlist, or every playlist a plan apply changed",
 		Long: `Writes a plan file that restores a playlist to how it was before the
-latest plan apply that changed it (name and description too), or to
---to <snapshot> (an ID or a prefix of at least 6 characters; see spindle
-playlist history). With --plan <id> (spindle plan log) it restores every
-playlist that apply changed to how it was before it. Review and apply it
-like any plan:
+latest plan apply that changed it (name and description too), from the
+track list that apply recorded. With --plan <id> (spindle plan log
+--applies) it restores every playlist that apply changed to how it was
+before it; changes later applies made to those playlists are undone too,
+and listed. Review and apply it like any plan:
 
   spindle undo "Sunday Slow" -o undo.json
   spindle plan check undo.json      (review the diff)
@@ -618,8 +574,6 @@ unfollow it in Spotify to remove it).`,
 				return usageError(cmd, errors.New("-o - is not supported: undo writes a plan file to check and then apply"))
 			case (len(args) == 1) == (planID != 0):
 				return usageError(cmd, errors.New("give a playlist or --plan <id>, not both"))
-			case planID != 0 && to != "":
-				return usageError(cmd, errors.New("--to picks a snapshot of one playlist; it does not go with --plan"))
 			}
 			db, err := a.existingDB()
 			if err != nil {
@@ -647,7 +601,7 @@ unfollow it in Spotify to remove it).`,
 				return err
 			}
 			for _, id := range ids {
-				_, err = syncer.RefreshPlaylist(ctx, db, api, id, "check")
+				_, err = syncer.RefreshPlaylist(ctx, db, api, id)
 				if err := noteRateLimit(ctx, db, api, err); err != nil {
 					return err
 				}
@@ -657,7 +611,7 @@ unfollow it in Spotify to remove it).`,
 			if planID != 0 {
 				p, infos, err = plan.UndoApply(ctx, db, planID)
 			} else {
-				p, infos, err = plan.Undo(ctx, db, ids[0], to)
+				p, infos, err = plan.Undo(ctx, db, ids[0])
 			}
 			if err != nil {
 				return planError(err)
@@ -695,6 +649,13 @@ unfollow it in Spotify to remove it).`,
 					parts = append(parts, "already as it was")
 				}
 				fmt.Fprintf(a.stdout, "  %s: %s\n", a.color.bold(u.Playlist), strings.Join(parts, ", "))
+				if len(u.Later) > 0 {
+					later := make([]string, len(u.Later))
+					for i, id := range u.Later {
+						later[i] = strconv.FormatInt(id, 10)
+					}
+					fmt.Fprintf(a.stdout, "    %s %s\n", a.color.yellow("also undoes what later applies changed:"), strings.Join(later, ", "))
+				}
 				for _, s := range u.Skipped {
 					fmt.Fprintf(a.stdout, "    %s %s\n", a.color.yellow("cannot restore local file"), s)
 				}
@@ -706,7 +667,6 @@ unfollow it in Spotify to remove it).`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&to, "to", "", "snapshot ID (or prefix) to restore (default: before the latest plan apply)")
 	cmd.Flags().Int64Var(&planID, "plan", 0, "restore every playlist this plan apply changed (IDs from spindle plan log)")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "where to write the plan (required)")
 	cmd.Flags().BoolVar(&force, "force", false, "call Spotify even if it recently asked spindle to back off")

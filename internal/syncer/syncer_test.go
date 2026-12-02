@@ -253,24 +253,24 @@ func TestPlaylistsOwnedOnlyWithSnapshots(t *testing.T) {
 		t.Fatalf("unchanged playlist re-read: %v", res[0].Counts)
 	}
 
-	// Changed snapshot: new snapshot stored, old one kept for undo.
+	// Changed snapshot: the new contents replace the stored ones.
 	e.fake.Lock()
 	p := e.fake.Playlist("6aWdjOr3Bf3yLeNhHnXmV1")
 	p.Items = p.Items[:1]
 	p.Snapshot = "snapB"
 	e.fake.Unlock()
 	e.run(t, "playlists")
-	if n := e.count(t, `SELECT count(*) FROM playlist_snapshots WHERE playlist_id = '6aWdjOr3Bf3yLeNhHnXmV1'`); n != 2 {
-		t.Fatalf("snapshots = %d", n)
-	}
 	if n := e.count(t, `SELECT count(*) FROM playlist_current`); n != 1 {
 		t.Fatalf("current items = %d", n)
 	}
-	if n := e.count(t, `SELECT count(*) FROM playlist_items WHERE snapshot_id = 'snapA'`); n != 4 {
-		t.Fatalf("old snapshot items = %d", n)
+	if n := e.count(t, `SELECT count(*) FROM playlist_items`); n != 1 {
+		t.Fatalf("stored items = %d, want only the current one", n)
+	}
+	if n := e.count(t, `SELECT count(*) FROM playlists WHERE snapshot_id = 'snapB'`); n != 1 {
+		t.Fatal("snapshot_id not moved to snapB")
 	}
 
-	// Deleted playlist is flagged, history kept.
+	// Deleted playlist is flagged; its row and last stored items stay.
 	e.fake.Lock()
 	e.fake.Playlists = e.fake.Playlists[1:]
 	e.fake.Unlock()
@@ -281,8 +281,8 @@ func TestPlaylistsOwnedOnlyWithSnapshots(t *testing.T) {
 	if n := e.count(t, `SELECT count(*) FROM playlist_current`); n != 0 {
 		t.Fatal("removed playlist still current")
 	}
-	if n := e.count(t, `SELECT count(*) FROM playlist_items`); n != 5 {
-		t.Fatalf("history lost: %d items", n)
+	if n := e.count(t, `SELECT count(*) FROM playlist_items`); n != 1 {
+		t.Fatalf("removed playlist's last stored items = %d, want 1", n)
 	}
 }
 
@@ -487,8 +487,8 @@ func TestPlaylistEditedDuringFetchIsStoredUnderTheRightSnapshot(t *testing.T) {
 	if !fired {
 		t.Fatal("hook never fired")
 	}
-	if n := e.count(t, `SELECT count(*) FROM playlist_items WHERE snapshot_id = 'snapA'`); n != 0 {
-		t.Fatalf("edited content stored under the stale snapshot (%d rows)", n)
+	if n := e.count(t, `SELECT count(*) FROM playlists WHERE snapshot_id = 'snapA'`); n != 0 {
+		t.Fatal("edited content stored under the stale snapshot")
 	}
 	if n := e.count(t, `SELECT count(*) FROM playlist_current WHERE snapshot_id = 'snapEdited'`); n != 1 {
 		t.Fatalf("current items = %d", n)

@@ -14,34 +14,29 @@ func TestTableRebuildMigrationKeepsChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	_, err = db.Exec(`INSERT INTO playlists (id, name, owner_id) VALUES ('p', 'P', 'me');
-		INSERT INTO playlist_snapshots (playlist_id, snapshot_id, captured_at) VALUES ('p', 's', 'now');
-		INSERT INTO playlist_items (playlist_id, snapshot_id, position, uri) VALUES ('p', 's', 0, 'spotify:track:x')`)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ms, err := migrations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	rebuild := migration{version: len(ms) + 1, name: "rebuild", sql: `
-		CREATE TABLE playlist_snapshots_new (
-			playlist_id TEXT NOT NULL REFERENCES playlists (id),
-			snapshot_id TEXT NOT NULL,
-			captured_at TEXT NOT NULL,
-			source      TEXT NOT NULL DEFAULT 'sync' CHECK (source IN ('sync', 'apply', 'undo')),
-			PRIMARY KEY (playlist_id, snapshot_id)
-		);
-		INSERT INTO playlist_snapshots_new SELECT playlist_id, snapshot_id, captured_at, source FROM playlist_snapshots;
-		DROP TABLE playlist_snapshots;
-		ALTER TABLE playlist_snapshots_new RENAME TO playlist_snapshots;`}
-	if err := migrateWith(ctx, db.DB, append(ms, rebuild)); err != nil {
+	// Its own parent and child tables, so the test does not depend on
+	// spindle's schema.
+	fixture := migration{version: len(ms) + 1, name: "fixture", sql: `
+		CREATE TABLE test_parent (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+		CREATE TABLE test_child (parent_id TEXT NOT NULL REFERENCES test_parent (id) ON DELETE CASCADE, n INTEGER NOT NULL);
+		INSERT INTO test_parent (id, name) VALUES ('p', 'P');
+		INSERT INTO test_child (parent_id, n) VALUES ('p', 1);`}
+	rebuild := migration{version: len(ms) + 2, name: "rebuild", sql: `
+		CREATE TABLE test_parent_new (id TEXT PRIMARY KEY, name TEXT NOT NULL, note TEXT);
+		INSERT INTO test_parent_new (id, name) SELECT id, name FROM test_parent;
+		DROP TABLE test_parent;
+		ALTER TABLE test_parent_new RENAME TO test_parent;`}
+	if err := migrateWith(ctx, db.DB, append(ms, fixture, rebuild)); err != nil {
 		t.Fatal(err)
 	}
 	var n int
-	db.QueryRow(`SELECT count(*) FROM playlist_items`).Scan(&n)
+	db.QueryRow(`SELECT count(*) FROM test_child`).Scan(&n)
 	if n != 1 {
-		t.Fatalf("playlist_items = %d after rebuild, want 1", n)
+		t.Fatalf("test_child = %d after rebuild, want 1", n)
 	}
 	var fk int
 	for range 3 {
@@ -50,8 +45,8 @@ func TestTableRebuildMigrationKeepsChildren(t *testing.T) {
 			t.Fatal("foreign keys left off after migration")
 		}
 	}
-	bad := migration{version: len(ms) + 2, name: "bad", sql: `INSERT INTO playlist_items (playlist_id, snapshot_id, position, uri) VALUES ('nope', 'x', 0, 'u')`}
-	if err := migrateWith(ctx, db.DB, append(ms, rebuild, bad)); err == nil {
+	bad := migration{version: len(ms) + 3, name: "bad", sql: `INSERT INTO playlist_items (playlist_id, position, uri) VALUES ('nope', 0, 'u')`}
+	if err := migrateWith(ctx, db.DB, append(ms, fixture, rebuild, bad)); err == nil {
 		t.Fatal("migration breaking foreign keys was committed")
 	}
 }

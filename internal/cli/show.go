@@ -310,7 +310,6 @@ func (a *app) showPlaylistCmd() *cobra.Command {
 				"description", p.Description,
 				"flags", strings.Join(flags, ", "),
 				"snapshot", a.color.dim(p.SnapshotID),
-				"snapshots", strconv.Itoa(p.Snapshots),
 				"removed", p.RemovedAt,
 				"tags", a.judgedTags(p.Tags),
 			)

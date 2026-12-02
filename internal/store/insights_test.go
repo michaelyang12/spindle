@@ -41,9 +41,8 @@ func TestTrackAffinityWeights(t *testing.T) {
 		t.Fatalf("no signals = %v", got)
 	}
 	exec(t, db, `INSERT INTO playlists (id, name, owner_id, snapshot_id) VALUES ('p1', 'P1', 'me', 's'), ('p2', 'P2', 'me', 's')`)
-	exec(t, db, `INSERT INTO playlist_snapshots (playlist_id, snapshot_id, captured_at) VALUES ('p1', 's', 'x'), ('p2', 's', 'x')`)
-	exec(t, db, `INSERT INTO playlist_items (playlist_id, snapshot_id, position, uri, track_id) VALUES
-		('p1', 's', 0, 'u', ?1), ('p1', 's', 1, 'u', ?1), ('p2', 's', 0, 'u', ?1)`, fakespotify.TrackMaria)
+	exec(t, db, `INSERT INTO playlist_items (playlist_id, position, uri, track_id) VALUES
+		('p1', 0, 'u', ?1), ('p1', 1, 'u', ?1), ('p2', 0, 'u', ?1)`, fakespotify.TrackMaria)
 	if got := affinity(t, db, fakespotify.TrackMaria); got != 2 {
 		t.Fatalf("two playlists (one twice) = %v, want 2", got)
 	}

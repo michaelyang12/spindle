@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -62,6 +61,20 @@ func scanPlanLog(row interface{ Scan(...any) error }) (*PlanLog, error) {
 	return &l, err
 }
 
+// CheckRetention is how long a plan check that was never applied is kept.
+const CheckRetention = 30 * 24 * time.Hour
+
+// PruneChecks deletes plan checks that apply no longer needs: those of a
+// plan applied since (an apply with a later ID), and unapplied ones older
+// than CheckRetention. Applies are kept: they record what spindle changed,
+// and undo restores from them.
+func PruneChecks(ctx context.Context, q execer) error {
+	cutoff := time.Now().Add(-CheckRetention).UTC().Format(time.RFC3339)
+	_, err := q.ExecContext(ctx, `DELETE FROM plan_log WHERE action = 'check' AND (created_at < ? OR EXISTS (
+		SELECT 1 FROM plan_log a WHERE a.action = 'apply' AND a.plan_hash = plan_log.plan_hash AND a.id > plan_log.id))`, cutoff)
+	return err
+}
+
 // LatestPlanLog returns the newest check or apply of a plan, or nil.
 func LatestPlanLog(ctx context.Context, q Querier, hash, action string) (*PlanLog, error) {
 	return scanPlanLog(q.QueryRowContext(ctx, `SELECT `+planLogCols+` FROM plan_log WHERE plan_hash = ? AND action = ? ORDER BY id DESC LIMIT 1`, hash, action))
@@ -97,7 +110,6 @@ type PlaylistInfo struct {
 	CreatedBySpindle bool   `json:"created_by_spindle"`
 	SnapshotID       string `json:"snapshot_id"`
 	Tracks           int    `json:"tracks"`
-	Snapshots        int    `json:"snapshots"`
 	LastAdded        string `json:"last_added,omitempty"`
 	FetchedAt        string `json:"fetched_at,omitempty"`
 	RemovedAt        string `json:"removed_at,omitempty"`
@@ -105,9 +117,8 @@ type PlaylistInfo struct {
 
 const playlistInfoSQL = `SELECT p.id, p.name, p.description, p.public, p.collaborative, p.managed, p.created_by_spindle,
 		coalesce(p.snapshot_id, ''),
-		(SELECT count(*) FROM playlist_items i WHERE i.playlist_id = p.id AND i.snapshot_id = p.snapshot_id),
-		(SELECT count(*) FROM playlist_snapshots s WHERE s.playlist_id = p.id),
-		coalesce((SELECT max(i.added_at) FROM playlist_items i WHERE i.playlist_id = p.id AND i.snapshot_id = p.snapshot_id), ''),
+		(SELECT count(*) FROM playlist_items i WHERE i.playlist_id = p.id),
+		coalesce((SELECT max(i.added_at) FROM playlist_items i WHERE i.playlist_id = p.id), ''),
 		coalesce(p.fetched_at, ''), coalesce(p.removed_at, '')
 	FROM playlists p`
 
@@ -115,7 +126,7 @@ func scanPlaylistInfo(row interface{ Scan(...any) error }) (PlaylistInfo, error)
 	var p PlaylistInfo
 	var public sql.NullInt64
 	err := row.Scan(&p.ID, &p.Name, &p.Description, &public, &p.Collaborative, &p.Managed, &p.CreatedBySpindle,
-		&p.SnapshotID, &p.Tracks, &p.Snapshots, &p.LastAdded, &p.FetchedAt, &p.RemovedAt)
+		&p.SnapshotID, &p.Tracks, &p.LastAdded, &p.FetchedAt, &p.RemovedAt)
 	if public.Valid {
 		b := public.Int64 == 1
 		p.Public = &b
@@ -165,7 +176,7 @@ func ListPlaylists(ctx context.Context, q Querier, managedOnly bool, limit int, 
 
 // SetManaged opts a playlist in to (or out of) changes through plans. It
 // reports whether the flag changed. A playlist needs stored items first, so
-// plans and undo have a snapshot to work from.
+// plans have its contents to work from.
 func SetManaged(ctx context.Context, db *DB, id string, managed bool) (bool, error) {
 	var changed bool
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
@@ -192,14 +203,7 @@ func MarkCreated(ctx context.Context, q execer, id string) error {
 	return err
 }
 
-// TagSnapshot records which plan apply produced a stored snapshot.
-func TagSnapshot(ctx context.Context, q execer, playlistID, snapshotID string, planID int64) error {
-	_, err := q.ExecContext(ctx, `UPDATE playlist_snapshots SET plan_id = ? WHERE playlist_id = ? AND snapshot_id = ? AND plan_id IS NULL`,
-		planID, playlistID, snapshotID)
-	return err
-}
-
-// StoredItem is one entry of a stored playlist snapshot.
+// StoredItem is one entry of a playlist's stored contents.
 type StoredItem struct {
 	Position int    `json:"position"`
 	URI      string `json:"uri"`
@@ -210,13 +214,13 @@ type StoredItem struct {
 	IsLocal  bool   `json:"is_local"`
 }
 
-// SnapshotItems returns a stored snapshot's entries in order. Entries
+// PlaylistItems returns a playlist's stored entries in order. Entries
 // without a URI (unavailable items) are skipped.
-func SnapshotItems(ctx context.Context, q Querier, playlistID, snapshotID string) ([]StoredItem, error) {
+func PlaylistItems(ctx context.Context, q Querier, playlistID string) ([]StoredItem, error) {
 	rows, err := q.QueryContext(ctx, `SELECT pi.position, pi.uri, coalesce(pi.track_id, ''), coalesce(t.name, pi.name, ''),
 			coalesce(`+TrackArtistsSQL("pi.track_id")+`, ''), coalesce(pi.added_at, ''), pi.is_local
 		FROM playlist_items pi LEFT JOIN tracks t ON t.id = pi.track_id
-		WHERE pi.playlist_id = ? AND pi.snapshot_id = ? AND pi.uri IS NOT NULL ORDER BY pi.position`, playlistID, snapshotID)
+		WHERE pi.playlist_id = ? AND pi.uri IS NOT NULL ORDER BY pi.position`, playlistID)
 	if err != nil {
 		return nil, err
 	}
@@ -259,89 +263,6 @@ func PlaylistsNamed(ctx context.Context, q Querier, name string) ([]PlaylistInfo
 		out = append(out, p)
 	}
 	return out, rows.Err()
-}
-
-// Snapshot is one stored version of a playlist.
-type Snapshot struct {
-	SnapshotID string `json:"snapshot_id"`
-	CapturedAt string `json:"captured_at"`
-	Source     string `json:"source"`
-	Tracks     int    `json:"tracks"`
-	PlanID     *int64 `json:"plan_id"`
-	Current    bool   `json:"current"`
-}
-
-// PlaylistHistory lists a playlist's stored snapshots, newest first.
-func PlaylistHistory(ctx context.Context, q Querier, id string, limit int, hint string) (List[Snapshot], error) {
-	var total int
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM playlist_snapshots WHERE playlist_id = ?`, id).Scan(&total); err != nil {
-		return List[Snapshot]{}, err
-	}
-	if limit <= 0 {
-		limit = -1
-	}
-	rows, err := q.QueryContext(ctx, `SELECT s.snapshot_id, s.captured_at, s.source,
-			(SELECT count(*) FROM playlist_items i WHERE i.playlist_id = s.playlist_id AND i.snapshot_id = s.snapshot_id),
-			s.plan_id, s.snapshot_id = p.snapshot_id
-		FROM playlist_snapshots s JOIN playlists p ON p.id = s.playlist_id
-		WHERE s.playlist_id = ? ORDER BY s.captured_at DESC, s.rowid DESC LIMIT ?`, id, limit)
-	if err != nil {
-		return List[Snapshot]{}, err
-	}
-	defer rows.Close()
-	var out []Snapshot
-	for rows.Next() {
-		var s Snapshot
-		var plan sql.NullInt64
-		if err := rows.Scan(&s.SnapshotID, &s.CapturedAt, &s.Source, &s.Tracks, &plan, &s.Current); err != nil {
-			return List[Snapshot]{}, err
-		}
-		if plan.Valid {
-			s.PlanID = &plan.Int64
-		}
-		out = append(out, s)
-	}
-	return NewList(out, total, hint), rows.Err()
-}
-
-// FindSnapshot resolves a snapshot ID, or a unique prefix of at least 6
-// characters, among a playlist's stored snapshots.
-func FindSnapshot(ctx context.Context, q Querier, playlistID, ref string) (string, error) {
-	ref = strings.TrimSpace(ref)
-	if exact, err := lookupString(ctx, q, `SELECT snapshot_id FROM playlist_snapshots WHERE playlist_id = ? AND snapshot_id = ?`, playlistID, ref); err != nil || exact != "" {
-		return exact, err
-	}
-	if len(ref) < 6 {
-		return "", &InvalidError{Msg: "give the snapshot ID, or at least 6 characters of it (spindle playlist history <playlist>)"}
-	}
-	rows, err := q.QueryContext(ctx, `SELECT snapshot_id, captured_at FROM playlist_snapshots WHERE playlist_id = ? AND substr(snapshot_id, 1, length(?2)) = ?2
-		ORDER BY captured_at DESC LIMIT ?`, playlistID, ref, maxCandidates)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var cands []Candidate
-	for rows.Next() {
-		var c Candidate
-		if err := rows.Scan(&c.ID, &c.Label); err != nil {
-			return "", err
-		}
-		if c.ID == ref {
-			return ref, nil
-		}
-		c.Label = "captured " + c.Label
-		cands = append(cands, c)
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	switch len(cands) {
-	case 0:
-		return "", &NotFoundError{Kind: "snapshot", Query: ref, ByID: true}
-	case 1:
-		return cands[0].ID, nil
-	}
-	return "", &AmbiguousError{Kind: "snapshot", Query: ref, Candidates: cands}
 }
 
 // Duplicate is a track that appears more than once in a playlist: the same
@@ -494,8 +415,8 @@ func BuildAudit(ctx context.Context, q Querier, staleDays, limit int, hint strin
 	cutoff := time.Now().AddDate(0, 0, -staleDays).UTC().Format(time.RFC3339)
 	rows, err = q.QueryContext(ctx, `SELECT id, name, n, last, managed FROM (
 			SELECT p.id, p.name, p.managed,
-				(SELECT count(*) FROM playlist_items i WHERE i.playlist_id = p.id AND i.snapshot_id = p.snapshot_id) AS n,
-				coalesce((SELECT max(i.added_at) FROM playlist_items i WHERE i.playlist_id = p.id AND i.snapshot_id = p.snapshot_id), '') AS last
+				(SELECT count(*) FROM playlist_items i WHERE i.playlist_id = p.id) AS n,
+				coalesce((SELECT max(i.added_at) FROM playlist_items i WHERE i.playlist_id = p.id), '') AS last
 			FROM playlists p WHERE p.removed_at IS NULL AND p.snapshot_id IS NOT NULL)
 		WHERE n = 0 OR (last <> '' AND last < ?) ORDER BY n = 0 DESC, last, fold(name)`, cutoff)
 	if err != nil {
@@ -522,11 +443,11 @@ func BuildAudit(ctx context.Context, q Querier, staleDays, limit int, hint strin
 	return a, nil
 }
 
-// MissingItems counts a snapshot's entries Spotify returned without an item
-// (unavailable); they hold positions spindle cannot address.
-func MissingItems(ctx context.Context, q Querier, playlistID, snapshotID string) (int, error) {
+// MissingItems counts a playlist's stored entries Spotify returned without
+// an item (unavailable); they hold positions spindle cannot address.
+func MissingItems(ctx context.Context, q Querier, playlistID string) (int, error) {
 	var n int
-	err := q.QueryRowContext(ctx, `SELECT count(*) FROM playlist_items WHERE playlist_id = ? AND snapshot_id = ? AND uri IS NULL`, playlistID, snapshotID).Scan(&n)
+	err := q.QueryRowContext(ctx, `SELECT count(*) FROM playlist_items WHERE playlist_id = ? AND uri IS NULL`, playlistID).Scan(&n)
 	return n, err
 }
 

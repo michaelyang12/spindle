@@ -59,7 +59,7 @@ Never edit spindle's database or config files directly.
   user what to wait for.
 - Spotify's quota is small and shared by every command. These are local and
   free: `profile`, `show`, `find`, `top`, `tag ls`, `sql`, `schema`,
-  `vocab`, `playlist ls|history`, `plan log`, `audit`. These call Spotify:
+  `vocab`, `playlist ls`, `plan log`, `audit`. These call Spotify:
   `sync`, `auth status`, `resolve` (for tracks not in the library),
   `plan check`, `plan apply`, `undo`. `similar` and `discover` call Last.fm
   and cache the answers.
@@ -199,11 +199,13 @@ name only those, or playlists the plan creates.
 ## Undo
 
 `spindle undo <playlist> -o <file>` writes a plan restoring the playlist as
-it was before the latest apply that changed it (or `--to <snapshot>` from
-`spindle playlist history <playlist>`). `spindle undo --plan <apply ID> -o <file>`
-restores every playlist one apply changed; apply IDs come from
-`spindle plan log --applies`. Check the plan, show the user, and apply it
-like any other. Re-added tracks get a new added date, local files cannot be
+it was before the latest apply that changed it, from the track list that
+apply recorded. `spindle undo --plan <apply ID> -o <file>` restores every
+playlist one apply changed; apply IDs come from `spindle plan log --applies`.
+When later applies changed the same playlists, their changes are undone too
+and the output lists them (`later_applies`): tell the user. Only spindle's
+own applies can be undone, not edits made in the Spotify app. Check the
+plan, show the user, and apply it like any other. Re-added tracks get a new added date, local files cannot be
 re-added, and a playlist spindle created is emptied, not deleted.
 
 ## Playbook: tag tracks

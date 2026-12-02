@@ -1,0 +1,50 @@
+# spindle: current-state playlists, plan-log undo, delete
+
+*Status: Draft · 2026-12-02*
+
+## Overview
+spindle stores a full copy of a playlist every time sync sees it change, and links those copies to applies so undo can restore any of them. That is not how spindle is used: changes are reviewed with plan check before apply, and the realistic need is "undo what I just applied", not "restore last week". The version tables grow with every app edit, and their apply links are already unreliable (post-apply versions recorded as source=sync, plan_id shifted by one apply, the result of apply #6 never stored). Redesign: the database holds current state; plan_log is the only record of what spindle changed and the only source for undo. Then add a delete op, then run the library cleanup.
+
+## Goals / Non-Goals
+- **Goal:** playlist_items holds current contents only; storage does not grow with app edits.
+- **Goal:** undo any apply from plan_log alone; default is the latest apply that changed the playlist.
+- **Goal:** a delete op for managed playlists, undoable like any other op.
+- **Non-goal:** restoring states made in the Spotify app; reverting one old apply while keeping later changes; a separate history database.
+- **Unchanged:** plays, catalog (tracks, albums, artists), top captures, judgments, Last.fm data.
+
+## Architecture
+Storage
+- playlist_items keyed by (playlist_id, position), no snapshot dimension. Sync replaces a playlist's rows when Spotify's snapshot_id differs from playlists.snapshot_id.
+- playlists.snapshot_id stays: sync skips unchanged playlists; plan check's stale-read guard (replaced()) uses version IDs from plan_log, not stored items.
+- playlist_snapshots, TagSnapshot, `undo --to` and `playlist history` are removed.
+- plan_log: State.Before gains `items` (ordered track URIs, unavailable entries aside), recorded by plan check and copied into the apply. Applies are kept; a check is deleted once its plan is applied, or after 30 days unapplied (store.PruneChecks, run on every check and apply).
+
+Undo
+- `undo <playlist>`: latest ok apply that changed it -> before -> ops (set items, rename, re-add if deleted). Written as an ordinary plan; check, then apply.
+- `undo --plan <id>`: any apply; lists later applies that changed the same playlists (`later_applies`; their changes are lost too, and the diff shows it). Whether that warns or refuses is laterPolicy in internal/plan/undo.go.
+- Undo is itself an apply, so undoing an undo redoes.
+
+Delete op: `{"op": "delete", "playlist": "<ID or exact name>"}`
+- Managed playlists only; no later op in the plan may name it; a plan cannot delete a playlist it creates.
+- Apply: make private (PUT /playlists/{id}), then DELETE /me/library?uris=spotify:playlist:<id> (max 40 URIs per request). Unfollow (DELETE /playlists/{id}/followers) was removed in Spotify's February 2026 changes.
+- After: playlists.removed_at set; the row stays so tags and notes still resolve.
+- Undo: PUT /me/library, then `set` from before.items if contents differ; fallback creates a new playlist from before.items. Spotify's Recover playlists page (90 days) is the backstop.
+- fakespotify gains /me/library PUT and DELETE for playlists.
+
+Migration 0009
+- Copy each playlist's current snapshot items into the new playlist_items; drop older items and playlist_snapshots.
+- Backfill before.items on existing apply rows from their stored before-snapshot where present, so applies 2-10 stay undoable.
+- Delete check rows whose plan was applied; set compact.pending so the store VACUUMs.
+- Irreversible; the nightly `sync --backup` copy is the rollback.
+
+## Milestones
+- [x] M1: current-state storage, plan-log undo, migration 0009 (syncer, store, plan, undo, CLI, schema docs, AGENTS.md, SKILL.md, README, tests)
+- [ ] M2: delete op (Spotify client, fakespotify, check/apply/undo, docs, tests); live test on `Untitled Playlist`: delete, look for it on Recover playlists, undo
+- [ ] M3: cleanup, after Spotify's back-off clears. Plan A: create `retire me` (136 tracks), `gym` (54), `dance` (95); delete finding-1 playlists (13), dropped memory playlists (8), gym sources (7), dance sources (6). Plan B: delete the 41 playlists of 5 tracks or fewer. 75 deletes total; scope in ~/.local/share/spindle/plans/cleanup-scope-2026-12-02.json.
+
+## Open Questions
+- Does DELETE /me/library on a playlist work with playlist-modify-* alone, or does it need user-library-modify (one more `spindle auth login`)?
+- Does PUT /me/library restore an owned deleted playlist with its tracks? Do API-removed playlists show on Recover playlists?
+- Keep the playlist_current view name as an alias for existing `spindle sql` queries, or drop it?
+- 30-day retention for unapplied check rows: right number?
+- laterPolicy: undo --plan over later applies warns (current) or refuses?

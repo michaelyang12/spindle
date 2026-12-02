@@ -123,17 +123,14 @@ func (db *DB) StoredSnapshot(ctx context.Context, playlistID string) (string, er
 	return s.String, err
 }
 
-// SaveSnapshot stores a complete item list for a snapshot and makes it the
-// playlist's current one, replacing any earlier copy of the same snapshot.
-func SaveSnapshot(ctx context.Context, q execer, playlistID, snapshotID, source string, items []spotify.PlaylistItem) error {
+// SaveItems replaces a playlist's stored items with the complete list Spotify
+// returned for snapshotID, and records that snapshot as the current one.
+// Only the current contents are kept; undo works from plan_log.
+func SaveItems(ctx context.Context, q execer, playlistID, snapshotID string, items []spotify.PlaylistItem) error {
 	if snapshotID == "" {
 		return fmt.Errorf("playlist %s: empty snapshot id", playlistID)
 	}
-	if _, err := q.ExecContext(ctx, `INSERT INTO playlist_snapshots (playlist_id, snapshot_id, captured_at, source) VALUES (?, ?, ?, ?)
-		ON CONFLICT (playlist_id, snapshot_id) DO NOTHING`, playlistID, snapshotID, Now(), source); err != nil {
-		return err
-	}
-	if _, err := q.ExecContext(ctx, `DELETE FROM playlist_items WHERE playlist_id = ? AND snapshot_id = ?`, playlistID, snapshotID); err != nil {
+	if _, err := q.ExecContext(ctx, `DELETE FROM playlist_items WHERE playlist_id = ?`, playlistID); err != nil {
 		return err
 	}
 	for i := range items {
@@ -157,8 +154,8 @@ func SaveSnapshot(ctx context.Context, q execer, playlistID, snapshotID, source 
 			addedBy = it.AddedBy.ID
 		}
 		isLocal := it.IsLocal || (entry != nil && entry.IsLocal)
-		if _, err := q.ExecContext(ctx, `INSERT INTO playlist_items (playlist_id, snapshot_id, position, uri, track_id, name, added_at, added_by, is_local)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, playlistID, snapshotID, i, uri, trackID, name, addedAt, addedBy, boolInt(isLocal)); err != nil {
+		if _, err := q.ExecContext(ctx, `INSERT INTO playlist_items (playlist_id, position, uri, track_id, name, added_at, added_by, is_local)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, playlistID, i, uri, trackID, name, addedAt, addedBy, boolInt(isLocal)); err != nil {
 			return err
 		}
 	}
@@ -167,7 +164,8 @@ func SaveSnapshot(ctx context.Context, q execer, playlistID, snapshotID, source 
 }
 
 // MarkPlaylistsRemoved flags stored playlists that are no longer in the
-// user's library. Their snapshots are kept.
+// user's library. Their rows and last stored items are kept, so tags and
+// notes on them still resolve.
 func MarkPlaylistsRemoved(ctx context.Context, q execer, keep []string) (int, error) {
 	args := make([]any, len(keep)+1)
 	args[0] = Now()

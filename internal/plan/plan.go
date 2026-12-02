@@ -191,11 +191,14 @@ func (p *Plan) Canonical() string {
 	return string(b)
 }
 
-// Before is a playlist as the plan found it.
+// Before is a playlist as the plan found it. Items is its entries in order
+// (unavailable ones aside): what a resumed apply replays from and what undo
+// restores. It is nil only in plans recorded before spindle kept it.
 type Before struct {
-	Snapshot    string `json:"snapshot"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Snapshot    string   `json:"snapshot"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Items       []string `json:"items,omitzero"`
 }
 
 // Request is one Spotify write. Playlist is a playlist ID, or "new:N" for
@@ -356,7 +359,7 @@ func Check(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 		if t.isNew {
 			continue
 		}
-		meta, caughtUp, err := awaitRead(ctx, db, api, t.id, "check", func(s string) bool { return old[t.id][s] })
+		meta, caughtUp, err := awaitRead(ctx, db, api, t.id, func(s string) bool { return old[t.id][s] })
 		if err != nil {
 			return nil, err
 		}
@@ -364,13 +367,17 @@ func Check(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 			return nil, &StateError{Msg: fmt.Sprintf("Spotify still shows %s as it was before plan apply %d after waiting %s (its reads can lag its writes)", meta.Name, latest[t.id], readBackWait()),
 				Fix: "spindle plan check " + store.ShellQuote(file), Note: "wait a minute and check again", Err: ErrStaleRead}
 		}
-		if t.start, err = store.SnapshotItems(ctx, db, t.id, meta.SnapshotID); err != nil {
+		if t.start, err = store.PlaylistItems(ctx, db, t.id); err != nil {
 			return nil, err
 		}
-		if t.missing, err = store.MissingItems(ctx, db, t.id, meta.SnapshotID); err != nil {
+		if t.missing, err = store.MissingItems(ctx, db, t.id); err != nil {
 			return nil, err
 		}
-		t.name, t.before = meta.Name, Before{Snapshot: meta.SnapshotID, Name: meta.Name, Description: meta.Description}
+		items := make([]string, len(t.start))
+		for i, it := range t.start {
+			items[i] = it.URI
+		}
+		t.name, t.before = meta.Name, Before{Snapshot: meta.SnapshotID, Name: meta.Name, Description: meta.Description, Items: items}
 		for ref, i := range t.named {
 			if store.Fold(ref) != store.Fold(meta.Name) {
 				c.problem(i, fmt.Sprintf("%q is now named %q in Spotify (renamed since the last sync); refer to it by ID (%s) or its current name", ref, meta.Name, t.id), "spindle sync --only playlists")
@@ -1016,6 +1023,9 @@ func (c *checker) record(ctx context.Context, file string) (*Checked, error) {
 	}
 	state, err := json.Marshal(st)
 	if err != nil {
+		return nil, err
+	}
+	if err := store.PruneChecks(ctx, c.db); err != nil {
 		return nil, err
 	}
 	out.CheckID, err = store.InsertPlanLog(ctx, c.db, &store.PlanLog{Action: "check", Hash: out.Hash, Plan: c.plan.Canonical(), File: file,

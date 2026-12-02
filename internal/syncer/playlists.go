@@ -11,9 +11,9 @@ import (
 )
 
 // syncPlaylists stores the user's own playlists. A playlist's items are
-// re-read only when its snapshot_id changed (or with Full), and each new
-// snapshot is kept alongside the old ones. A playlist that cannot be read is
-// reported and skipped; the rest still sync.
+// re-read only when its snapshot_id changed (or with Full), and replace the
+// stored ones: only current contents are kept. A playlist that cannot be
+// read is reported and skipped; the rest still sync.
 func (s *Syncer) syncPlaylists(ctx context.Context, st *step) error {
 	me, err := s.me(ctx)
 	if err != nil {
@@ -66,7 +66,7 @@ func (s *Syncer) syncPlaylists(ctx context.Context, st *step) error {
 			return err
 		}
 		err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
-			return store.SaveSnapshot(ctx, tx, p.ID, snapshot, "sync", items)
+			return store.SaveItems(ctx, tx, p.ID, snapshot, items)
 		})
 		if err != nil {
 			return err
@@ -134,10 +134,9 @@ func fetchItems(ctx context.Context, api *spotify.Client, id string) ([]spotify.
 }
 
 // RefreshPlaylist brings one playlist's stored copy up to date: its
-// metadata always, its items when the snapshot changed (stored with source
-// as the snapshot's source). It returns the metadata, with the snapshot the
-// stored items belong to.
-func RefreshPlaylist(ctx context.Context, db *store.DB, api *spotify.Client, id, source string) (*spotify.Playlist, error) {
+// metadata always, its items when the snapshot changed. It returns the
+// metadata, with the snapshot the stored items belong to.
+func RefreshPlaylist(ctx context.Context, db *store.DB, api *spotify.Client, id string) (*spotify.Playlist, error) {
 	meta, err := api.Playlist(ctx, id)
 	if err != nil {
 		return nil, err
@@ -160,7 +159,7 @@ func RefreshPlaylist(ctx context.Context, db *store.DB, api *spotify.Client, id,
 		if snapshot == "" {
 			return nil
 		}
-		return store.SaveSnapshot(ctx, tx, id, snapshot, source, items)
+		return store.SaveItems(ctx, tx, id, snapshot, items)
 	})
 	if snapshot != "" {
 		meta.SnapshotID = snapshot

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -139,10 +140,19 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	if r := e.fail("plan", "apply", path); !strings.Contains(r.stderr, "already applied") {
 		t.Fatalf("second apply: %s", r.stderr)
 	}
-	var hist store.List[store.Snapshot]
-	e.jsonOK(&hist, "playlist", "history", "Sunday Morning")
-	if hist.Total != 2 || !hist.Items[0].Current || hist.Items[0].Source != "plan" || hist.Items[0].PlanID == nil || *hist.Items[0].PlanID != app.PlanID {
-		t.Fatalf("history = %+v", hist)
+	// The apply keeps Sunday's entries from before it, for undo, and the
+	// check it ran is deleted.
+	var row struct {
+		Items []struct {
+			Before string  `json:"before"`
+			Checks float64 `json:"checks"`
+		} `json:"items"`
+	}
+	e.jsonOK(&row, "sql", fmt.Sprintf(`SELECT json_extract(state, '$.before.%s.items') AS before,
+		(SELECT count(*) FROM plan_log c WHERE c.action = 'check' AND c.plan_hash = plan_log.plan_hash) AS checks
+		FROM plan_log WHERE id = %d`, sundayID, app.PlanID))
+	if len(row.Items) != 1 || row.Items[0].Checks != 0 || !strings.Contains(row.Items[0].Before, uri(fakespotify.TrackKerala)) {
+		t.Fatalf("apply row = %+v", row.Items)
 	}
 
 	// Undo writes a plan that restores the playlist; applying it does.
@@ -338,28 +348,17 @@ func TestPlanChunksAndUnavailableEntries(t *testing.T) {
 		t.Fatalf("unavailable entries: %s", r.stderr)
 	}
 
-	var hist store.List[store.Snapshot]
-	e.jsonOK(&hist, "playlist", "history", sundayID)
-	if hist.Total != 2 || hist.Items[1].SnapshotID != "snapA" {
-		t.Fatalf("history = %+v", hist)
-	}
-	// Unavailable entries are not addressable, so both snapshots read the
-	// same and there is nothing to undo; no file is written.
+	// No apply changed the playlist, so there is nothing to undo and no file
+	// is written. Edits made in Spotify are not undoable.
 	u := filepath.Join(t.TempDir(), "u.json")
-	if r := e.fail("undo", sundayID, "--to", "snapA", "-o", u); r.code != exitError || !strings.Contains(r.stderr, "nothing to undo") {
-		t.Fatalf("undo --to = %d %s", r.code, r.stderr)
-	}
-	if r := e.fail("undo", sundayID, "--to", hist.Items[0].SnapshotID[:8], "-o", u); !strings.Contains(r.stderr, "matches snapshot "+hist.Items[0].SnapshotID) {
-		t.Fatalf("undo --to prefix = %s", r.stderr)
+	if r := e.fail("undo", sundayID, "-o", u); r.code != exitError || !strings.Contains(r.stderr, "no plan apply changed Sunday Slow") {
+		t.Fatalf("undo without an apply = %d %s", r.code, r.stderr)
 	}
 	if _, err := os.Stat(u); err == nil {
 		t.Fatal("undo wrote a plan with nothing to undo")
 	}
-	if r := e.fail("undo", sundayID, "--to", "zzzzzzzz", "-o", u); r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle playlist history "+sundayID) {
-		t.Fatalf("unknown snapshot: %d %s", r.code, r.stderr)
-	}
-	if r := e.fail("undo", sundayID, "--to", "zz", "-o", "x.json"); r.code != exitUsage {
-		t.Fatalf("short prefix: %s", r.stderr)
+	if r := e.fail("undo", sundayID, "--to", "snapA", "-o", u); r.code != exitUsage {
+		t.Fatalf("undo --to is gone: %d %s", r.code, r.stderr)
 	}
 }
 
@@ -634,8 +633,9 @@ func TestPlanApplyEdgeCases(t *testing.T) {
 		t.Fatalf("shifted positions: %s", r.stderr)
 	}
 
-	// Undo to a snapshot with fewer copies of a local file keeps the extra
-	// copies: removing one would remove them all, and none can be re-added.
+	// Undo to before an apply, when the playlist has since gained a copy of a
+	// local file, keeps the extra copy: removing one would remove them all,
+	// and none can be re-added.
 	e = newCLI(t)
 	e.login()
 	e.seedLibrary()
@@ -650,13 +650,18 @@ func TestPlanApplyEdgeCases(t *testing.T) {
 		p.Snapshot = e.fake.NewSnapshot()
 		return p.Snapshot
 	}
-	snapA := set(fakespotify.LocalURI, uri(fakespotify.TrackMaria))
+	set(fakespotify.LocalURI, uri(fakespotify.TrackMaria))
 	e.ok("sync")
 	e.ok("playlist", "manage", sundayID)
+	first := e.writePlan("first.json", map[string]any{"ops": []map[string]any{
+		{"op": "add", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackKerala)}, "position": 0},
+	}})
+	e.ok("plan", "check", first)
+	e.ok("plan", "apply", first)
 	set(uri(fakespotify.TrackKerala), fakespotify.LocalURI, uri(fakespotify.TrackMaria), fakespotify.LocalURI)
 	undo := filepath.Join(t.TempDir(), "u.json")
 	var undone undoJSON
-	e.jsonOK(&undone, "undo", sundayID, "--to", snapA, "-o", undo)
+	e.jsonOK(&undone, "undo", sundayID, "-o", undo)
 	if u := undone.Playlists[0]; !slices.Equal(u.KeptCopies, []string{fakespotify.LocalURI}) || u.Removes != 1 {
 		t.Fatalf("undo with extra local copies = %+v", u)
 	}
@@ -736,22 +741,14 @@ func TestPlanApplyWaitsForStaleRead(t *testing.T) {
 			if len(e.sleeps) != tc.waits {
 				t.Fatalf("waited %v", e.sleeps)
 			}
-			var hist store.List[store.Snapshot]
-			e.jsonOK(&hist, "playlist", "history", sundayID)
-			tagged := 0
-			for _, h := range hist.Items {
-				if h.PlanID != nil {
-					tagged++
-				}
-			}
 			if tc.caughtUp {
-				if len(app.Warnings) != 0 || app.Playlists[0].Tracks != 4 || tagged != 1 || hist.Items[0].PlanID == nil {
-					t.Fatalf("apply = %+v, history = %+v", app, hist.Items)
+				if len(app.Warnings) != 0 || app.Playlists[0].Tracks != 4 {
+					t.Fatalf("apply = %+v", app)
 				}
 				return
 			}
-			if len(app.Warnings) != 1 || !strings.Contains(app.Warnings[0], "still shows Sunday Slow as it was before this apply after waiting 59s") || tagged != 0 {
-				t.Fatalf("apply = %+v, history = %+v", app, hist.Items)
+			if len(app.Warnings) != 1 || !strings.Contains(app.Warnings[0], "still shows Sunday Slow as it was before this apply after waiting 59s") {
+				t.Fatalf("apply = %+v", app)
 			}
 		})
 	}
@@ -809,4 +806,40 @@ func TestPlanCheckWaitsForStaleRead(t *testing.T) {
 			t.Fatalf("waited %v, check = %+v", e.sleeps, chk.Playlists)
 		}
 	})
+}
+
+// Undoing an older apply restores the playlist to before it, so later
+// applies' changes to it go too; the undo lists them.
+func TestUndoPlanListsLaterApplies(t *testing.T) {
+	e := managedSunday(t)
+	start, _, _ := e.fakeItems(sundayID)
+	apply := func(name, track string) int64 {
+		path := e.writePlan(name, map[string]any{"ops": []map[string]any{
+			{"op": "add", "playlist": sundayID, "tracks": []string{uri(track)}},
+		}})
+		e.ok("plan", "check", path)
+		var app plan.Applied
+		e.jsonOK(&app, "plan", "apply", path)
+		return app.PlanID
+	}
+	first := apply("first.json", fakespotify.TrackFriday)
+	second := apply("second.json", fakespotify.TrackBreak)
+
+	out := filepath.Join(t.TempDir(), "undo-first.json")
+	var undone undoJSON
+	e.jsonOK(&undone, "undo", "--plan", strconv.FormatInt(first, 10), "-o", out)
+	u := undone.Playlists[0]
+	if u.FromPlan != first || !slices.Equal(u.Later, []int64{second}) || u.Removes != 2 ||
+		!slices.Equal(undone.Plan.Ops[0].Tracks, start) {
+		t.Fatalf("undo --plan %d = %+v, ops %+v", first, u, undone.Plan.Ops)
+	}
+	if text := e.ok("undo", "--plan", strconv.FormatInt(first, 10), "-o", out); !strings.Contains(text, "also undoes what later applies changed: "+strconv.FormatInt(second, 10)) {
+		t.Fatalf("undo output does not list the later apply:\n%s", text)
+	}
+
+	// Undoing the playlist picks its latest apply, which nothing came after.
+	e.jsonOK(&undone, "undo", sundayID, "-o", out)
+	if u := undone.Playlists[0]; u.FromPlan != second || len(u.Later) != 0 || u.Removes != 1 {
+		t.Fatalf("undo %s = %+v", sundayID, u)
+	}
 }

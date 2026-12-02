@@ -55,8 +55,9 @@ func (e *ApplyError) Unwrap() error { return e.Err }
 // confirming each playlist still has the content the check saw. An apply
 // that stopped part way resumes where it stopped, after working out from
 // the playlists' content whether the request it stopped on was made.
-// Afterwards every changed playlist is read back, stored as a snapshot
-// tagged with the apply, and compared with the expected result.
+// Afterwards every changed playlist is read back, stored as its current
+// contents, and compared with the expected result. The apply's plan_log row
+// keeps each playlist's contents from before it, for undo.
 // ApplyOptions adjusts Apply. ResendCreate sends again a create whose
 // outcome is unknown when no playlist it may have made can be found.
 type ApplyOptions struct {
@@ -174,7 +175,7 @@ func (a *applier) stop(ctx context.Context, err error) error {
 		err = errors.Join(err, syncer.RecordRateLimit(a.bg, a.db, rl))
 	case ctx.Err() == nil:
 		for _, id := range a.touched() {
-			syncer.RefreshPlaylist(ctx, a.db, a.api, id, "plan")
+			syncer.RefreshPlaylist(ctx, a.db, a.api, id)
 		}
 	}
 	return a.fail(err)
@@ -205,16 +206,14 @@ func (a *applier) snapshot(id string) string {
 
 // replay returns a playlist's entries after the first upto requests, from
 // its entries before the plan.
-func (a *applier) replay(ctx context.Context, id string, upto int) ([]string, error) {
+func (a *applier) replay(id string, upto int) ([]string, error) {
 	items := []string{}
 	if b, ok := a.st.Before[id]; ok {
-		stored, err := store.SnapshotItems(ctx, a.db, id, b.Snapshot)
-		if err != nil {
-			return nil, err
+		if b.Items == nil {
+			return nil, &StateError{Msg: fmt.Sprintf("this plan's check recorded no track list for %s (it predates spindle keeping one)", b.Name),
+				Fix: "spindle plan check " + store.ShellQuote(a.file), Note: "check the plan again"}
 		}
-		for _, it := range stored {
-			items = append(items, it.URI)
-		}
+		items = append(items, b.Items...)
 	}
 	for _, r := range a.st.Requests[:upto] {
 		if a.id(r.Playlist) != id {
@@ -275,11 +274,11 @@ func (a *applier) verify(ctx context.Context) error {
 // still what the apply expects at this point, or what the request it
 // stopped on would have made them.
 func (a *applier) reconcile(ctx context.Context, id, name string) error {
-	meta, err := syncer.RefreshPlaylist(ctx, a.db, a.api, id, "check")
+	meta, err := syncer.RefreshPlaylist(ctx, a.db, a.api, id)
 	if err != nil {
 		return err
 	}
-	stored, err := store.SnapshotItems(ctx, a.db, id, meta.SnapshotID)
+	stored, err := store.PlaylistItems(ctx, a.db, id)
 	if err != nil {
 		return err
 	}
@@ -289,11 +288,11 @@ func (a *applier) reconcile(ctx context.Context, id, name string) error {
 	}
 	// Unavailable entries are not in live but hold positions, so a change
 	// in their number moves everything positioned requests address.
-	missing, err := store.MissingItems(ctx, a.db, id, meta.SnapshotID)
+	missing, err := store.MissingItems(ctx, a.db, id)
 	if err != nil {
 		return err
 	}
-	want, err := a.replay(ctx, id, a.done)
+	want, err := a.replay(id, a.done)
 	if err != nil {
 		return err
 	}
@@ -302,13 +301,15 @@ func (a *applier) reconcile(ctx context.Context, id, name string) error {
 	case slices.Equal(live, want):
 		a.st.Current[id] = meta.SnapshotID
 		if !a.resumed {
-			a.st.Before[id] = Before{Snapshot: meta.SnapshotID, Name: meta.Name, Description: meta.Description}
+			// The snapshot moved but the entries did not (a name or
+			// description edit, say): the plan still fits, from here.
+			a.st.Before[id] = Before{Snapshot: meta.SnapshotID, Name: meta.Name, Description: meta.Description, Items: live}
 		}
 		return nil
 	case a.resumed && a.done < len(a.st.Requests):
 		r := a.st.Requests[a.done]
 		if a.id(r.Playlist) == id && r.Kind != "details" && r.Kind != "create" {
-			after, err := a.replay(ctx, id, a.done+1)
+			after, err := a.replay(id, a.done+1)
 			if err != nil {
 				return err
 			}
@@ -469,13 +470,7 @@ func (a *applier) created(key string, pl *spotify.Playlist) error {
 		if pl.SnapshotID == "" {
 			return nil
 		}
-		if err := store.SaveSnapshot(a.bg, tx, pl.ID, pl.SnapshotID, "plan", nil); err != nil {
-			return err
-		}
-		if a.planID == 0 {
-			return nil
-		}
-		return store.TagSnapshot(a.bg, tx, pl.ID, pl.SnapshotID, a.planID)
+		return store.SaveItems(a.bg, tx, pl.ID, pl.SnapshotID, nil)
 	})
 }
 
@@ -530,15 +525,15 @@ func readBackWait() time.Duration {
 // false when it never did; meta is then the stale playlist.
 func (a *applier) readBack(ctx context.Context, pid string) (*spotify.Playlist, bool, error) {
 	want := a.st.Current[pid]
-	return awaitRead(ctx, a.db, a.api, pid, "plan", func(s string) bool { return want != "" && s != want })
+	return awaitRead(ctx, a.db, a.api, pid, func(s string) bool { return want != "" && s != want })
 }
 
 // awaitRead refreshes a playlist's stored copy, reading it again while stale
 // says Spotify still serves an outdated snapshot. caughtUp is false when it
 // never moved on; meta is then the stale playlist.
-func awaitRead(ctx context.Context, db *store.DB, api *spotify.Client, pid, source string, stale func(string) bool) (meta *spotify.Playlist, caughtUp bool, err error) {
+func awaitRead(ctx context.Context, db *store.DB, api *spotify.Client, pid string, stale func(string) bool) (meta *spotify.Playlist, caughtUp bool, err error) {
 	for i := 0; ; i++ {
-		meta, err = syncer.RefreshPlaylist(ctx, db, api, pid, source)
+		meta, err = syncer.RefreshPlaylist(ctx, db, api, pid)
 		if err != nil || !stale(meta.SnapshotID) {
 			return meta, true, err
 		}
@@ -625,10 +620,7 @@ func (a *applier) finish(ctx context.Context, hash string) (*Applied, error) {
 			out.Playlists = append(out.Playlists, ap)
 			continue
 		}
-		if err := store.TagSnapshot(a.bg, a.db, pid, meta.SnapshotID, a.planID); err != nil {
-			return nil, err
-		}
-		items, err := store.SnapshotItems(ctx, a.db, pid, meta.SnapshotID)
+		items, err := store.PlaylistItems(ctx, a.db, pid)
 		if err != nil {
 			return nil, err
 		}
@@ -648,6 +640,11 @@ func (a *applier) finish(ctx context.Context, hash string) (*Applied, error) {
 	}
 	if err := a.save("ok", ""); err != nil {
 		return nil, err
+	}
+	// The apply is done and recorded; failing to tidy old checks must not
+	// report it as failed (rerunning would say it was already applied).
+	if err := store.PruneChecks(a.bg, a.db); err != nil {
+		out.Warnings = append(out.Warnings, "could not delete old plan checks (the next check or apply retries): "+err.Error())
 	}
 	return out, nil
 }

@@ -217,7 +217,6 @@ type PlaylistDetail struct {
 	Managed          bool                `json:"managed"`
 	CreatedBySpindle bool                `json:"created_by_spindle"`
 	SnapshotID       string              `json:"snapshot_id"`
-	Snapshots        int                 `json:"snapshots"`
 	FetchedAt        string              `json:"fetched_at,omitempty"`
 	RemovedAt        string              `json:"removed_at,omitempty"`
 	Tags             []CurrentTag        `json:"tags"`
@@ -234,10 +233,9 @@ func GetPlaylist(ctx context.Context, q Querier, id string, limit int, hint stri
 	var collab, managed, created, total int
 	err := q.QueryRowContext(ctx, `SELECT id, name, description, owner_id, public, collaborative, managed, created_by_spindle,
 			snapshot_id, fetched_at, removed_at,
-			(SELECT count(*) FROM playlist_snapshots s WHERE s.playlist_id = p.id),
-			(SELECT count(*) FROM playlist_items i WHERE i.playlist_id = p.id AND i.snapshot_id = p.snapshot_id)
+			(SELECT count(*) FROM playlist_items i WHERE i.playlist_id = p.id)
 		FROM playlists p WHERE id = ?`, id).Scan(&p.ID, &p.Name, &p.Description, &p.OwnerID, &public, &collab, &managed, &created,
-		&snap, &fetched, &removed, &p.Snapshots, &total)
+		&snap, &fetched, &removed, &total)
 	if err != nil {
 		return nil, err
 	}
@@ -258,8 +256,8 @@ func GetPlaylist(ctx context.Context, q Querier, id string, limit int, hint stri
 			coalesce(`+TrackArtistsSQL("pi.track_id")+`, ''), pi.added_at
 		FROM playlist_items pi
 		LEFT JOIN tracks t ON t.id = pi.track_id
-		WHERE pi.playlist_id = ? AND pi.snapshot_id = ?
-		ORDER BY pi.position LIMIT ?`, id, p.SnapshotID, limit)
+		WHERE pi.playlist_id = ?
+		ORDER BY pi.position LIMIT ?`, id, limit)
 	if err != nil {
 		return nil, err
 	}
