@@ -98,10 +98,48 @@ func (s *TokenStore) ForceRefresh(ctx context.Context, stale string) (string, er
 	return t.AccessToken, nil
 }
 
-func (s *TokenStore) refresh(ctx context.Context, stale string) (*Token, error) {
-	unlock, err := fsutil.Lock(s.Path+".lock", 30*time.Second)
+// tokenLockWait outlasts one refresh request (30s HTTP timeout), so a process
+// waiting on another's slow refresh does not give up first.
+const tokenLockWait = 90 * time.Second
+
+func lockToken(ctx context.Context, path string) (func(), error) {
+	unlock, err := fsutil.Lock(ctx, path+".lock", tokenLockWait)
 	if err != nil {
 		return nil, fmt.Errorf("waiting for the token lock: %w", err)
+	}
+	return unlock, nil
+}
+
+// StoreToken saves a new login under the token lock, so an in-flight refresh
+// in another process cannot overwrite it.
+func StoreToken(ctx context.Context, path string, t *Token) error {
+	unlock, err := lockToken(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return SaveToken(path, t)
+}
+
+// RemoveToken deletes the saved login under the token lock. It reports
+// whether a token existed.
+func RemoveToken(ctx context.Context, path string) (bool, error) {
+	unlock, err := lockToken(ctx, path)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	err = os.Remove(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *TokenStore) refresh(ctx context.Context, stale string) (*Token, error) {
+	unlock, err := lockToken(ctx, s.Path)
+	if err != nil {
+		return nil, err
 	}
 	defer unlock()
 	t, err := LoadToken(s.Path)

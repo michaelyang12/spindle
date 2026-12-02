@@ -1,10 +1,12 @@
 package fsutil
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestWriteFileAtomicPerm(t *testing.T) {
@@ -34,17 +36,31 @@ func TestWriteFileAtomicPerm(t *testing.T) {
 
 func TestLockExcludes(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "x.lock")
-	unlock, err := Lock(p, 0)
+	unlock, err := Lock(context.Background(), p, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Lock(p, 0); !errors.Is(err, ErrLocked) {
+	if _, err := Lock(context.Background(), p, 0); !errors.Is(err, ErrLocked) {
 		t.Fatalf("second lock err = %v", err)
 	}
 	unlock()
-	unlock2, err := Lock(p, 0)
+	unlock2, err := Lock(context.Background(), p, 0)
 	if err != nil {
 		t.Fatalf("relock: %v", err)
 	}
 	unlock2()
+}
+
+func TestLockHonoursContext(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.lock")
+	unlock, err := Lock(context.Background(), p, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Lock(ctx, p, time.Minute); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
 }

@@ -23,46 +23,41 @@ func addLimitFlag(cmd *cobra.Command, p *int) {
 	cmd.Flags().IntVar(p, "limit", defaultLimit, "maximum rows to show (0 for all)")
 }
 
+// writeJSON prints one compact JSON document per command.
 func (a *app) writeJSON(v any) error {
 	enc := json.NewEncoder(a.stdout)
-	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
 	return enc.Encode(v)
 }
 
-// listJSON is the JSON shape of every list command.
-type listJSON struct {
-	Items any    `json:"items"`
-	Total int    `json:"total"`
-	Shown int    `json:"shown"`
-	Hint  string `json:"hint,omitempty"`
-}
-
-// printList prints rows as a table (or items as JSON). total is the number of
-// rows that exist before limiting; when more exist than shown, a hint says
-// how to narrow the search.
-func (a *app) printList(cols []string, rows [][]string, items any, total int, hint string) error {
+// printList prints rows as a table, or the list envelope as JSON. total is
+// how many rows exist before limiting; when more exist than are shown, the
+// hint says how to narrow the search.
+func printList[T any](a *app, cols []string, rows [][]string, items []T, total int, hint string) error {
 	if hint == "" {
 		hint = narrowHint
 	}
 	if a.jsonOut {
-		out := listJSON{Items: items, Total: total, Shown: len(rows)}
-		if total > len(rows) {
-			out.Hint = hint
-		}
-		return a.writeJSON(out)
+		return a.writeJSON(store.NewList(items, total, hint))
 	}
+	a.printRows(cols, rows, total, hint)
+	return nil
+}
+
+// printRows prints a table and, when rows were cut, the narrowing footer.
+func (a *app) printRows(cols []string, rows [][]string, total int, hint string) {
 	if len(rows) == 0 {
 		fmt.Fprintln(a.stdout, "(no results)")
-		return nil
+		return
 	}
 	a.printTable(cols, rows)
 	if total > len(rows) {
 		fmt.Fprintf(a.stdout, "-- %d of %d shown. %s\n", len(rows), total, hint)
 	}
-	return nil
 }
 
+// printTable prints aligned columns. Long names are clipped, but never a
+// column whose header ends in ID or URI, since those get copied verbatim.
 func (a *app) printTable(cols []string, rows [][]string) {
 	tw := tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
 	if len(cols) > 0 {
@@ -71,7 +66,11 @@ func (a *app) printTable(cols []string, rows [][]string) {
 	for _, r := range rows {
 		cells := make([]string, len(r))
 		for i, c := range r {
-			cells[i] = clip(c, 48)
+			if i < len(cols) && (strings.HasSuffix(cols[i], "ID") || strings.HasSuffix(cols[i], "URI")) {
+				cells[i] = oneLine(c)
+			} else {
+				cells[i] = clip(c, 48)
+			}
 		}
 		fmt.Fprintln(tw, strings.Join(cells, "\t"))
 	}
@@ -103,13 +102,6 @@ func clip(s string, n int) string {
 	return string(r[:n-3]) + "..."
 }
 
-func limitRows[T any](items []T, limit int) []T {
-	if limit > 0 && len(items) > limit {
-		return items[:limit]
-	}
-	return items
-}
-
 func duration(ms int) string {
 	d := time.Duration(ms) * time.Millisecond
 	return fmt.Sprintf("%d:%02d", int(d.Minutes()), int(d.Seconds())%60)
@@ -122,87 +114,128 @@ func yesNo(b bool) string {
 	return "no"
 }
 
-// fixError attaches the command that resolves an error.
-type fixError struct {
-	err error
-	fix string
+// Exit codes, so a caller can tell what kind of action a failure needs.
+const (
+	exitError     = 1  // anything else
+	exitUsage     = 2  // bad arguments or flags; see --help
+	exitNotFound  = 3  // nothing (or more than one thing) matched
+	exitAuth      = 4  // configuration or login needed, or account not allowed
+	exitRateLimit = 75 // Spotify asked us to wait (EX_TEMPFAIL)
+)
+
+// cliError attaches the command that resolves an error, an optional note
+// explaining it, and the exit code.
+type cliError struct {
+	err  error
+	fix  string
+	note string
+	code int
 }
 
-func (e *fixError) Error() string { return e.err.Error() }
-func (e *fixError) Unwrap() error { return e.err }
+func (e *cliError) Error() string { return e.err.Error() }
+func (e *cliError) Unwrap() error { return e.err }
 
-func withFix(err error, fix string) error {
+func withFix(err error, fix, note string) error {
 	if err == nil {
 		return nil
 	}
-	return &fixError{err: err, fix: fix}
+	return &cliError{err: err, fix: fix, note: note}
 }
 
-// usageError is a bad invocation; the fix is the command's help.
-func usageError(cmd *cobra.Command, format string, args ...any) error {
-	return withFix(fmt.Errorf(format, args...), cmd.CommandPath()+" --help")
+// usageError marks a bad invocation; the fix is the command's help.
+func usageError(cmd *cobra.Command, err error) error {
+	return &cliError{err: err, fix: cmd.CommandPath() + " --help", code: exitUsage}
 }
 
 type errorJSON struct {
 	Error      string            `json:"error"`
 	Fix        string            `json:"fix,omitempty"`
+	Note       string            `json:"note,omitempty"`
 	Candidates []store.Candidate `json:"candidates,omitempty"`
+	Code       int               `json:"exit_code"`
 }
 
-// explain maps an error to its fix command and any candidates to choose from.
-// cmdPath is the failing command, e.g. "spindle show track".
+// explain maps an error to the command that fixes it, a note, candidates to
+// choose from, and an exit code. cmdPath is the failing command, e.g.
+// "spindle show track".
 func explain(err error, cmdPath string) errorJSON {
-	out := errorJSON{Error: err.Error()}
-	var fe *fixError
+	out := errorJSON{Error: err.Error(), Code: exitError}
+	var ce *cliError
 	var amb *store.AmbiguousError
 	var nf *store.NotFoundError
 	var rl *spotify.RateLimitError
 	var ae *spotify.APIError
 	switch {
-	case errors.As(err, &fe):
-		out.Fix = fe.fix
+	case errors.As(err, &ce):
+		out.Fix, out.Note = ce.fix, ce.note
+		if ce.code != 0 {
+			out.Code = ce.code
+		}
+		if errors.As(ce.err, &rl) {
+			out.Code = exitRateLimit
+		}
 	case errors.Is(err, spotify.ErrNoClientID):
 		out.Fix = "spindle config set client_id <client ID of your Spotify app>"
-	case errors.Is(err, spotify.ErrNotLoggedIn), errors.Is(err, spotify.ErrReauth):
+		out.Note = "create an app at https://developer.spotify.com/dashboard; see the README"
+		out.Code = exitAuth
+	case errors.Is(err, spotify.ErrNotLoggedIn), errors.Is(err, spotify.ErrReauth),
+		errors.As(err, &ae) && ae.Status == 401:
 		out.Fix = "spindle auth login"
+		out.Code = exitAuth
 	case errors.Is(err, store.ErrNoDatabase):
 		out.Fix = "spindle sync"
+		out.Code = exitNotFound
 	case errors.As(err, &amb):
 		out.Candidates = amb.Candidates
-		out.Fix = fmt.Sprintf("%s <one of the IDs above>", cmdPath)
+		out.Fix = cmdPath + " <one of the candidate IDs>"
+		out.Code = exitNotFound
 	case errors.As(err, &nf):
-		out.Fix = "spindle sync   (if it was added since the last sync)"
+		out.Fix = "spindle sync"
+		out.Note = "only your library and your own playlists are stored; sync if it was added since the last sync"
+		out.Code = exitNotFound
 	case errors.As(err, &rl):
-		out.Fix = "wait " + rl.RetryAfter.Round(time.Second).String() + ", then rerun; see spindle sync status"
-		if rl.RetryAfter == 0 {
-			out.Fix = "wait a while, then rerun; see spindle sync status"
-		}
+		out.Fix = "spindle sync"
+		out.Note = rateLimitNote(rl)
+		out.Code = exitRateLimit
 	case errors.As(err, &ae) && ae.Status == 403:
-		out.Fix = "spindle auth login   (to grant missing scopes)"
+		out.Fix = "spindle auth status"
+		out.Note = "Spotify refused access: in development mode your account must be listed under User Management in the app's dashboard, and the app owner needs Premium; missing scopes also cause this"
+		out.Code = exitAuth
 	}
 	return out
 }
 
-func (a *app) printError(err error, cmdPath string) {
+func rateLimitNote(rl *spotify.RateLimitError) string {
+	what := "Spotify rate limit hit"
+	if rl.Quota {
+		what = "the Spotify developer account's quota is used up"
+	}
+	if rl.RetryAfter > 0 {
+		return fmt.Sprintf("%s; rerun after %s", what, time.Now().Add(rl.RetryAfter).Format(time.Kitchen))
+	}
+	if rl.Quota {
+		return what + "; wait a few hours before rerunning"
+	}
+	return what + "; wait a minute before rerunning"
+}
+
+func (a *app) printError(err error, cmdPath string) int {
 	e := explain(err, cmdPath)
 	if a.jsonOut {
 		enc := json.NewEncoder(a.stderr)
 		enc.SetEscapeHTML(false)
 		enc.Encode(e)
-		return
+		return e.Code
 	}
 	fmt.Fprintf(a.stderr, "error: %s\n", e.Error)
 	for _, c := range e.Candidates {
 		fmt.Fprintf(a.stderr, "  %s  %s\n", c.ID, c.Label)
 	}
+	if e.Note != "" {
+		fmt.Fprintf(a.stderr, "note: %s\n", e.Note)
+	}
 	if e.Fix != "" {
 		fmt.Fprintf(a.stderr, "fix: %s\n", e.Fix)
 	}
-}
-
-func shellQuote(s string) string {
-	if s != "" && !strings.ContainsAny(s, " \t\n'\"\\$`!*?&;|<>()[]{}#~") {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return e.Code
 }

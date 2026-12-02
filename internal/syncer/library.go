@@ -3,6 +3,7 @@ package syncer
 import (
 	"context"
 	"database/sql"
+	"strconv"
 
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
@@ -16,6 +17,7 @@ type savedEntry struct {
 
 type savedPage struct {
 	entries []savedEntry
+	raw     int // items on the page, including skipped ones
 	total   int
 	more    bool
 }
@@ -26,8 +28,8 @@ type savedSource struct {
 	fetch func(ctx context.Context, offset int) (savedPage, error)
 }
 
-func (s *Syncer) syncSavedTracks(ctx context.Context, counts map[string]int) error {
-	return s.syncSaved(ctx, counts, savedSource{
+func (s *Syncer) syncSavedTracks(ctx context.Context, st *step) error {
+	return s.syncSaved(ctx, st, savedSource{
 		name: "tracks",
 		kind: store.SavedTracksKind,
 		fetch: func(ctx context.Context, offset int) (savedPage, error) {
@@ -35,7 +37,7 @@ func (s *Syncer) syncSavedTracks(ctx context.Context, counts map[string]int) err
 			if err != nil {
 				return savedPage{}, err
 			}
-			out := savedPage{total: p.Total, more: p.Next != ""}
+			out := savedPage{raw: len(p.Items), total: p.Total, more: p.Next != ""}
 			for i := range p.Items {
 				it := &p.Items[i]
 				if !it.Track.IsCatalogTrack() {
@@ -52,8 +54,8 @@ func (s *Syncer) syncSavedTracks(ctx context.Context, counts map[string]int) err
 	})
 }
 
-func (s *Syncer) syncSavedAlbums(ctx context.Context, counts map[string]int) error {
-	return s.syncSaved(ctx, counts, savedSource{
+func (s *Syncer) syncSavedAlbums(ctx context.Context, st *step) error {
+	return s.syncSaved(ctx, st, savedSource{
 		name: "albums",
 		kind: store.SavedAlbumsKind,
 		fetch: func(ctx context.Context, offset int) (savedPage, error) {
@@ -61,7 +63,7 @@ func (s *Syncer) syncSavedAlbums(ctx context.Context, counts map[string]int) err
 			if err != nil {
 				return savedPage{}, err
 			}
-			out := savedPage{total: p.Total, more: p.Next != ""}
+			out := savedPage{raw: len(p.Items), total: p.Total, more: p.Next != ""}
 			for i := range p.Items {
 				it := &p.Items[i]
 				if it.Album.ID == "" {
@@ -78,71 +80,124 @@ func (s *Syncer) syncSavedAlbums(ctx context.Context, counts map[string]int) err
 	})
 }
 
-// syncSaved mirrors a saved-items list. Spotify returns it newest first, so
-// an incremental pass reads pages until it meets an item already stored with
-// the same added_at. Removals cannot be seen that way, so if the local count
-// then differs from Spotify's total it falls back to a full pass, which
-// deletes whatever Spotify no longer lists.
-func (s *Syncer) syncSaved(ctx context.Context, counts map[string]int, src savedSource) error {
-	local, err := s.DB.CountSaved(ctx, src.kind)
-	if err != nil {
-		return err
-	}
-	if !s.Full && local > 0 {
-		total, err := s.savedPass(ctx, counts, src, true, nil)
+type passResult struct {
+	firstTotal int
+	lastTotal  int
+	added      int // catalog entries newly stored or with a new added_at
+	skipped    int // entries without a usable catalog object
+}
+
+// syncSaved mirrors a saved-items list, which Spotify returns newest first.
+//
+// An incremental pass reads pages until it meets an item already stored with
+// the same added_at. Removals are invisible to it, so it compares Spotify's
+// total with the total remembered from the last full pass plus what it just
+// added; any difference means something was removed (or re-saved) and a full
+// pass follows. Comparing totals rather than local row counts keeps entries
+// that cannot be stored (null or local items) from forcing a full pass on
+// every run.
+//
+// A full pass deletes local rows Spotify no longer lists, but only if the
+// read was consistent: the total did not move while paging and every entry
+// was seen exactly once. Otherwise it retries once and then leaves deletions
+// for a later run.
+func (s *Syncer) syncSaved(ctx context.Context, st *step, src savedSource) error {
+	totalKey := "saved." + src.name + ".total"
+	if !s.Full {
+		storedTotal, ok, err := s.intState(ctx, totalKey)
 		if err != nil {
 			return err
 		}
-		if local, err = s.DB.CountSaved(ctx, src.kind); err != nil {
+		if ok {
+			pass, err := s.savedPass(ctx, st, src, false, nil)
+			if err != nil {
+				return err
+			}
+			if pass.firstTotal == pass.lastTotal && pass.firstTotal == storedTotal+pass.added {
+				if err := store.SetState(ctx, s.DB, totalKey, strconv.Itoa(pass.firstTotal)); err != nil {
+					return err
+				}
+				return s.countSaved(ctx, st, src)
+			}
+		}
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		seen := map[string]bool{}
+		pass, err := s.savedPass(ctx, st, src, true, seen)
+		if err != nil {
 			return err
 		}
-		if local == total {
-			counts[src.name] = local
-			return nil
+		if pass.firstTotal != pass.lastTotal || len(seen)+pass.skipped != pass.firstTotal {
+			continue
 		}
+		ids, err := s.DB.SavedIDs(ctx, src.kind)
+		if err != nil {
+			return err
+		}
+		var gone []string
+		for _, id := range ids {
+			if !seen[id] {
+				gone = append(gone, id)
+			}
+		}
+		err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
+			if err := store.DeleteSaved(ctx, tx, src.kind, gone); err != nil {
+				return err
+			}
+			return store.SetState(ctx, tx, totalKey, strconv.Itoa(pass.firstTotal))
+		})
+		if err != nil {
+			return err
+		}
+		st.counts[src.name+"_removed"] += len(gone)
+		return s.countSaved(ctx, st, src)
 	}
-	seen := map[string]bool{}
-	if _, err := s.savedPass(ctx, counts, src, false, seen); err != nil {
-		return err
+	st.warn("saved %s changed while syncing; removals will be checked next run", src.name)
+	return s.countSaved(ctx, st, src)
+}
+
+func (s *Syncer) countSaved(ctx context.Context, st *step, src savedSource) error {
+	n, err := s.DB.CountSaved(ctx, src.kind)
+	st.counts[src.name] = n
+	return err
+}
+
+func (s *Syncer) intState(ctx context.Context, key string) (int, bool, error) {
+	v, err := s.DB.GetState(ctx, key)
+	if err != nil || v == "" {
+		return 0, false, err
 	}
-	ids, err := s.DB.SavedIDs(ctx, src.kind)
+	n, err := strconv.Atoi(v)
 	if err != nil {
-		return err
+		return 0, false, nil
 	}
-	var gone []string
-	for _, id := range ids {
-		if !seen[id] {
-			gone = append(gone, id)
-		}
-	}
-	if len(gone) > 0 {
-		if err := s.DB.Tx(ctx, func(tx *sql.Tx) error { return store.DeleteSaved(ctx, tx, src.kind, gone) }); err != nil {
-			return err
-		}
-	}
-	counts[src.name+"_removed"] += len(gone)
-	counts[src.name] = len(ids) - len(gone)
-	return nil
+	return n, true, nil
 }
 
 // savedPass reads pages from the newest item, storing each page in one
-// transaction. With stopAtKnown it ends at the first already-stored item.
-// It returns Spotify's reported total.
-func (s *Syncer) savedPass(ctx context.Context, counts map[string]int, src savedSource, stopAtKnown bool, seen map[string]bool) (int, error) {
-	offset := 0
-	for {
+// transaction. A full pass (full=true) reads everything and, with Syncer.Full
+// or on the fallback pass, rewrites known rows too since they were fetched
+// anyway; otherwise the pass stops at the first already-stored item.
+func (s *Syncer) savedPass(ctx context.Context, st *step, src savedSource, full bool, seen map[string]bool) (passResult, error) {
+	var res passResult
+	for offset := 0; ; {
 		page, err := src.fetch(ctx, offset)
 		if err != nil {
-			return 0, err
+			return res, err
 		}
-		var fresh []savedEntry
+		if offset == 0 {
+			res.firstTotal = page.total
+		}
+		res.lastTotal = page.total
+		res.skipped += page.raw - len(page.entries)
+		var writes []savedEntry
 		stop := false
 		for _, e := range page.entries {
 			known, err := s.DB.HasSaved(ctx, src.kind, e.id, e.addedAt)
 			if err != nil {
-				return 0, err
+				return res, err
 			}
-			if known && stopAtKnown {
+			if known && !full {
 				stop = true
 				break
 			}
@@ -150,12 +205,13 @@ func (s *Syncer) savedPass(ctx context.Context, counts map[string]int, src saved
 				seen[e.id] = true
 			}
 			if !known {
-				fresh = append(fresh, e)
+				res.added++
 			}
+			writes = append(writes, e)
 		}
-		if len(fresh) > 0 {
+		if len(writes) > 0 {
 			err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
-				for _, e := range fresh {
+				for _, e := range writes {
 					if err := e.write(ctx, tx); err != nil {
 						return err
 					}
@@ -166,25 +222,33 @@ func (s *Syncer) savedPass(ctx context.Context, counts map[string]int, src saved
 				return nil
 			})
 			if err != nil {
-				return 0, err
+				return res, err
 			}
 		}
-		counts[src.name+"_added"] += len(fresh)
-		if stop || !page.more || len(page.entries) == 0 {
-			return page.total, nil
+		if stop || !page.more || page.raw == 0 {
+			st.counts[src.name+"_added"] += res.added
+			return res, nil
 		}
-		offset += len(page.entries)
+		offset += page.raw
 	}
 }
 
-func (s *Syncer) syncFollowed(ctx context.Context, counts map[string]int) error {
+// syncFollowed mirrors followed artists (cursor paging, full objects). Like
+// syncSaved, it deletes only after a consistent read.
+func (s *Syncer) syncFollowed(ctx context.Context, st *step) error {
 	seen := map[string]bool{}
 	after := ""
+	raw, firstTotal, lastTotal := 0, -1, 0
 	for {
 		page, err := s.API.FollowedArtists(ctx, after)
 		if err != nil {
 			return err
 		}
+		if firstTotal < 0 {
+			firstTotal = page.Total
+		}
+		lastTotal = page.Total
+		raw += len(page.Items)
 		err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
 			for i := range page.Items {
 				a := &page.Items[i]
@@ -209,6 +273,11 @@ func (s *Syncer) syncFollowed(ctx context.Context, counts map[string]int) error 
 		}
 		after = page.Cursors.After
 	}
+	st.counts["followed"] = len(seen)
+	if firstTotal != lastTotal || raw != lastTotal {
+		st.warn("followed artists changed while syncing; unfollows will be checked next run")
+		return nil
+	}
 	ids, err := s.DB.FollowedIDs(ctx)
 	if err != nil {
 		return err
@@ -224,8 +293,7 @@ func (s *Syncer) syncFollowed(ctx context.Context, counts map[string]int) error 
 			return err
 		}
 	}
-	counts["followed"] = len(seen)
-	counts["followed_removed"] = len(gone)
+	st.counts["followed_removed"] = len(gone)
 	return nil
 }
 

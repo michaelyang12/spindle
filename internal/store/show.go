@@ -6,6 +6,27 @@ import (
 	"encoding/json"
 )
 
+// List is the JSON shape of every list that can be cut short: the items
+// shown, how many exist, and a hint when some were left out.
+type List[T any] struct {
+	Items []T    `json:"items"`
+	Total int    `json:"total"`
+	Shown int    `json:"shown"`
+	Hint  string `json:"hint,omitempty"`
+}
+
+// NewList wraps items; hint is kept only when total exceeds what is shown.
+func NewList[T any](items []T, total int, hint string) List[T] {
+	if items == nil {
+		items = []T{}
+	}
+	l := List[T]{Items: items, Total: total, Shown: len(items)}
+	if total > len(items) {
+		l.Hint = hint
+	}
+	return l
+}
+
 type Ref struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -83,31 +104,30 @@ func GetTrack(ctx context.Context, q Querier, id string) (*TrackDetail, error) {
 }
 
 type ArtistDetail struct {
-	ID          string   `json:"id"`
-	URI         string   `json:"uri"`
-	Name        string   `json:"name"`
-	Genres      []string `json:"genres"`
-	Followed    bool     `json:"followed"`
-	FetchedAt   string   `json:"fetched_at,omitempty"`
-	SavedTracks int      `json:"saved_tracks"`
-	SavedAlbums int      `json:"saved_albums"`
-	Tracks      []Ref    `json:"tracks"`
-	TrackCount  int      `json:"track_count"`
+	ID          string    `json:"id"`
+	URI         string    `json:"uri"`
+	Name        string    `json:"name"`
+	Genres      []string  `json:"genres"`
+	Followed    bool      `json:"followed"`
+	FetchedAt   string    `json:"fetched_at,omitempty"`
+	SavedTracks int       `json:"saved_tracks"`
+	SavedAlbums int       `json:"saved_albums"`
+	Tracks      List[Ref] `json:"tracks"`
 }
 
 // GetArtist returns an artist with up to limit of their tracks in the
-// library (saved first, then by name).
-func GetArtist(ctx context.Context, q Querier, id string, limit int) (*ArtistDetail, error) {
+// library (saved first, then by name; limit <= 0 for all).
+func GetArtist(ctx context.Context, q Querier, id string, limit int, hint string) (*ArtistDetail, error) {
 	var a ArtistDetail
 	var genres string
 	var fetched sql.NullString
-	var followed int
+	var followed, trackCount int
 	err := q.QueryRowContext(ctx, `SELECT a.id, a.name, a.genres, a.fetched_at,
 			EXISTS (SELECT 1 FROM followed_artists f WHERE f.artist_id = a.id),
 			(SELECT count(*) FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id WHERE ta.artist_id = a.id),
 			(SELECT count(*) FROM saved_albums s JOIN album_artists aa ON aa.album_id = s.album_id WHERE aa.artist_id = a.id),
 			(SELECT count(DISTINCT ta.track_id) FROM track_artists ta WHERE ta.artist_id = a.id)
-		FROM artists a WHERE a.id = ?`, id).Scan(&a.ID, &a.Name, &genres, &fetched, &followed, &a.SavedTracks, &a.SavedAlbums, &a.TrackCount)
+		FROM artists a WHERE a.id = ?`, id).Scan(&a.ID, &a.Name, &genres, &fetched, &followed, &a.SavedTracks, &a.SavedAlbums, &trackCount)
 	if err != nil {
 		return nil, err
 	}
@@ -117,53 +137,56 @@ func GetArtist(ctx context.Context, q Querier, id string, limit int) (*ArtistDet
 	if err := json.Unmarshal([]byte(genres), &a.Genres); err != nil {
 		return nil, err
 	}
-	a.Tracks, err = refs(q.QueryContext(ctx, `SELECT DISTINCT t.id, t.name FROM track_artists ta
+	if limit <= 0 {
+		limit = -1
+	}
+	tracks, err := refs(q.QueryContext(ctx, `SELECT DISTINCT t.id, t.name FROM track_artists ta
 		JOIN tracks t ON t.id = ta.track_id
 		LEFT JOIN saved_tracks s ON s.track_id = t.id
 		WHERE ta.artist_id = ? ORDER BY s.added_at IS NULL, s.added_at DESC, t.name LIMIT ?`, id, limit))
+	a.Tracks = NewList(tracks, trackCount, hint)
 	return &a, err
 }
 
 type PlaylistEntry struct {
-	Position int    `json:"position"`
-	URI      string `json:"uri"`
-	TrackID  string `json:"track_id,omitempty"`
-	Name     string `json:"name"`
-	Artists  string `json:"artists"`
-	AddedAt  string `json:"added_at,omitempty"`
+	Position    int    `json:"position"`
+	URI         string `json:"uri"`
+	TrackID     string `json:"track_id,omitempty"`
+	Name        string `json:"name"`
+	ArtistNames string `json:"artist_names"`
+	AddedAt     string `json:"added_at,omitempty"`
 }
 
 type PlaylistDetail struct {
-	ID               string          `json:"id"`
-	URI              string          `json:"uri"`
-	Name             string          `json:"name"`
-	Description      string          `json:"description"`
-	OwnerID          string          `json:"owner_id"`
-	Public           *bool           `json:"public"`
-	Collaborative    bool            `json:"collaborative"`
-	Managed          bool            `json:"managed"`
-	CreatedBySpindle bool            `json:"created_by_spindle"`
-	SnapshotID       string          `json:"snapshot_id"`
-	Snapshots        int             `json:"snapshots"`
-	Total            int             `json:"total"`
-	FetchedAt        string          `json:"fetched_at,omitempty"`
-	RemovedAt        string          `json:"removed_at,omitempty"`
-	Items            []PlaylistEntry `json:"items"`
+	ID               string              `json:"id"`
+	URI              string              `json:"uri"`
+	Name             string              `json:"name"`
+	Description      string              `json:"description"`
+	OwnerID          string              `json:"owner_id"`
+	Public           *bool               `json:"public"`
+	Collaborative    bool                `json:"collaborative"`
+	Managed          bool                `json:"managed"`
+	CreatedBySpindle bool                `json:"created_by_spindle"`
+	SnapshotID       string              `json:"snapshot_id"`
+	Snapshots        int                 `json:"snapshots"`
+	FetchedAt        string              `json:"fetched_at,omitempty"`
+	RemovedAt        string              `json:"removed_at,omitempty"`
+	Tracks           List[PlaylistEntry] `json:"tracks"`
 }
 
 // GetPlaylist returns a playlist and its first limit current items
 // (limit <= 0 returns all).
-func GetPlaylist(ctx context.Context, q Querier, id string, limit int) (*PlaylistDetail, error) {
+func GetPlaylist(ctx context.Context, q Querier, id string, limit int, hint string) (*PlaylistDetail, error) {
 	var p PlaylistDetail
 	var public sql.NullInt64
 	var snap, fetched, removed sql.NullString
-	var collab, managed, created int
+	var collab, managed, created, total int
 	err := q.QueryRowContext(ctx, `SELECT id, name, description, owner_id, public, collaborative, managed, created_by_spindle,
 			snapshot_id, fetched_at, removed_at,
 			(SELECT count(*) FROM playlist_snapshots s WHERE s.playlist_id = p.id),
 			(SELECT count(*) FROM playlist_items i WHERE i.playlist_id = p.id AND i.snapshot_id = p.snapshot_id)
 		FROM playlists p WHERE id = ?`, id).Scan(&p.ID, &p.Name, &p.Description, &p.OwnerID, &public, &collab, &managed, &created,
-		&snap, &fetched, &removed, &p.Snapshots, &p.Total)
+		&snap, &fetched, &removed, &p.Snapshots, &total)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +200,7 @@ func GetPlaylist(ctx context.Context, q Querier, id string, limit int) (*Playlis
 	if limit <= 0 {
 		limit = -1
 	}
-	rows, err := q.QueryContext(ctx, `SELECT pi.position, pi.uri, pi.track_id, coalesce(t.name, ''),
+	rows, err := q.QueryContext(ctx, `SELECT pi.position, coalesce(pi.uri, ''), pi.track_id, coalesce(t.name, pi.name, ''),
 			coalesce(`+TrackArtistsSQL("pi.track_id")+`, ''), pi.added_at
 		FROM playlist_items pi
 		LEFT JOIN tracks t ON t.id = pi.track_id
@@ -187,15 +210,16 @@ func GetPlaylist(ctx context.Context, q Querier, id string, limit int) (*Playlis
 		return nil, err
 	}
 	defer rows.Close()
-	p.Items = []PlaylistEntry{}
+	var entries []PlaylistEntry
 	for rows.Next() {
 		var e PlaylistEntry
 		var trackID, added sql.NullString
-		if err := rows.Scan(&e.Position, &e.URI, &trackID, &e.Name, &e.Artists, &added); err != nil {
+		if err := rows.Scan(&e.Position, &e.URI, &trackID, &e.Name, &e.ArtistNames, &added); err != nil {
 			return nil, err
 		}
 		e.TrackID, e.AddedAt = trackID.String, added.String
-		p.Items = append(p.Items, e)
+		entries = append(entries, e)
 	}
+	p.Tracks = NewList(entries, total, hint)
 	return &p, rows.Err()
 }

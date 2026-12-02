@@ -84,7 +84,7 @@ func (a *app) showArtistCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ar, err := store.GetArtist(ctx, db, id, limitOrAll(limit))
+			ar, err := store.GetArtist(ctx, db, id, limit, limitHint)
 			if err != nil {
 				return err
 			}
@@ -103,13 +103,13 @@ func (a *app) showArtistCmd() *cobra.Command {
 				"saved tracks", strconv.Itoa(ar.SavedTracks),
 				"saved albums", strconv.Itoa(ar.SavedAlbums),
 			)
-			if len(ar.Tracks) > 0 {
+			if ar.Tracks.Total > 0 {
 				fmt.Fprintln(a.stdout)
-				rows := make([][]string, len(ar.Tracks))
-				for i, t := range ar.Tracks {
+				rows := make([][]string, len(ar.Tracks.Items))
+				for i, t := range ar.Tracks.Items {
 					rows[i] = []string{t.ID, t.Name}
 				}
-				return a.printList([]string{"TRACK_ID", "NAME"}, rows, ar.Tracks, ar.TrackCount, "Pass --limit N (0 for all).")
+				a.printRows([]string{"TRACK_ID", "NAME"}, rows, ar.Tracks.Total, limitHint)
 			}
 			return nil
 		},
@@ -118,12 +118,7 @@ func (a *app) showArtistCmd() *cobra.Command {
 	return cmd
 }
 
-func limitOrAll(limit int) int {
-	if limit <= 0 {
-		return -1
-	}
-	return limit
-}
+const limitHint = "Pass --limit N (0 for all)."
 
 func (a *app) showPlaylistCmd() *cobra.Command {
 	var limit int
@@ -141,7 +136,7 @@ func (a *app) showPlaylistCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			p, err := store.GetPlaylist(ctx, db, id, limit)
+			p, err := store.GetPlaylist(ctx, db, id, limit, limitHint)
 			if err != nil {
 				return err
 			}
@@ -171,15 +166,12 @@ func (a *app) showPlaylistCmd() *cobra.Command {
 				"removed", p.RemovedAt,
 			)
 			fmt.Fprintln(a.stdout)
-			rows := make([][]string, len(p.Items))
-			for i, e := range p.Items {
-				id := e.TrackID
-				if id == "" {
-					id = e.URI
-				}
-				rows[i] = []string{strconv.Itoa(e.Position + 1), id, e.Name, e.Artists}
+			rows := make([][]string, len(p.Tracks.Items))
+			for i, e := range p.Tracks.Items {
+				rows[i] = []string{strconv.Itoa(e.Position + 1), e.URI, e.Name, e.ArtistNames}
 			}
-			return a.printList([]string{"#", "TRACK_ID", "NAME", "ARTISTS"}, rows, p.Items, p.Total, "Pass --limit N (0 for all).")
+			a.printRows([]string{"#", "URI", "NAME", "ARTISTS"}, rows, p.Tracks.Total, limitHint)
+			return nil
 		},
 	}
 	addLimitFlag(cmd, &limit)

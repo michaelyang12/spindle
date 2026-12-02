@@ -113,7 +113,7 @@ func (a *app) updateConfig(cmd *cobra.Command, key, value string) error {
 		return err
 	}
 	if err := c.Set(key, value); err != nil {
-		return withFix(err, "spindle config")
+		return usageError(cmd, err)
 	}
 	if err := config.Save(a.paths, c); err != nil {
 		return err

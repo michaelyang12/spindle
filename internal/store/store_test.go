@@ -199,9 +199,17 @@ func TestResolveTrack(t *testing.T) {
 		"Promises - Movement 1":        fakespotify.TrackPromises,
 		"Khruangbin - Maria":           fakespotify.TrackMaria,
 		"Floating Points - Movement 1": fakespotify.TrackPromises,
+		"MARIA TAMBIÉN":                fakespotify.TrackMaria,
+		"khruangbin - maría":           "",
 	}
 	for ref, want := range cases {
 		got, err := store.ResolveTrack(ctx, db, ref)
+		if want == "" {
+			if err == nil {
+				t.Errorf("ResolveTrack(%q) = %q, want no match", ref, got)
+			}
+			continue
+		}
 		if err != nil || got != want {
 			t.Errorf("ResolveTrack(%q) = %q, %v; want %q", ref, got, err, want)
 		}
@@ -235,11 +243,11 @@ func TestGetTrackAndArtist(t *testing.T) {
 	if len(tr.Artists) != 2 || tr.Artists[0].Name != "Khruangbin" || tr.Artists[1].Name != "Leon Bridges" || tr.SavedAt == "" {
 		t.Fatalf("track = %+v", tr)
 	}
-	ar, err := store.GetArtist(ctx, db, fakespotify.ArtistKhruangbin, 10)
+	ar, err := store.GetArtist(ctx, db, fakespotify.ArtistKhruangbin, 10, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ar.TrackCount != 4 || ar.SavedTracks != 1 || len(ar.Tracks) != 4 || ar.Tracks[0].ID != fakespotify.TrackTexasSun {
+	if ar.Tracks.Total != 4 || ar.SavedTracks != 1 || len(ar.Tracks.Items) != 4 || ar.Tracks.Items[0].ID != fakespotify.TrackTexasSun {
 		t.Fatalf("artist = %+v", ar)
 	}
 	if len(ar.Genres) != 0 {

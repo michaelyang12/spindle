@@ -4,8 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -59,13 +58,30 @@ refreshed automatically.`,
 			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
 			defer cancel()
 			tok, err := a.auth(cfg).Login(ctx, port, open, a.stderr)
-			if err != nil {
-				return withFix(err, fmt.Sprintf("check that %s is a redirect URI of your Spotify app, then rerun spindle auth login", spotify.RedirectURI(port)))
+			var opErr *net.OpError
+			switch {
+			case errors.As(err, &opErr) && opErr.Op == "listen":
+				return withFix(err, "spindle auth login --port <free port>",
+					"the port must also be registered as http://127.0.0.1:<port>/callback in your Spotify app")
+			case err != nil:
+				return withFix(err, "spindle auth login",
+					fmt.Sprintf("%s must be a redirect URI of your Spotify app (exactly, with 127.0.0.1)", spotify.RedirectURI(port)))
 			}
-			if err := spotify.SaveToken(a.paths.TokenFile(), tok); err != nil {
+			if err := spotify.StoreToken(cmd.Context(), a.paths.TokenFile(), tok); err != nil {
 				return err
 			}
-			return a.printAuthStatus(cmd.Context(), "Logged in")
+			if err := a.printAuthStatus(cmd.Context(), "Logged in"); err != nil {
+				// The token is saved; checking it is advisory.
+				e := explain(err, "spindle auth login")
+				fmt.Fprintf(a.stderr, "warning: logged in, but checking the account failed: %s\n", e.Error)
+				if e.Note != "" {
+					fmt.Fprintf(a.stderr, "note: %s\n", e.Note)
+				}
+				if a.jsonOut {
+					return a.writeJSON(map[string]any{"logged_in": true, "token_file": a.paths.TokenFile(), "warning": e.Error})
+				}
+			}
+			return nil
 		},
 	}
 	cmd.Flags().IntVar(&port, "port", 0, "callback port (default: config redirect_port, else 8765)")
@@ -134,9 +150,8 @@ func (a *app) authLogoutCmd() *cobra.Command {
 		Short: "Delete the saved token",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			err := os.Remove(a.paths.TokenFile())
-			removed := err == nil
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			removed, err := spotify.RemoveToken(cmd.Context(), a.paths.TokenFile())
+			if err != nil {
 				return err
 			}
 			if a.jsonOut {

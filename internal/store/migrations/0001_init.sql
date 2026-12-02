@@ -1,10 +1,11 @@
 -- Spotify catalog objects. raw holds the JSON object exactly as Spotify sent it.
 CREATE TABLE artists (
-    id         TEXT PRIMARY KEY,
-    name       TEXT NOT NULL,
-    genres     TEXT NOT NULL DEFAULT '[]',
-    raw        TEXT,
-    fetched_at TEXT
+    id               TEXT PRIMARY KEY,
+    name             TEXT NOT NULL,
+    genres           TEXT NOT NULL DEFAULT '[]',
+    raw              TEXT,
+    fetched_at       TEXT,
+    lookup_failed_at TEXT
 );
 
 CREATE TABLE albums (
@@ -96,8 +97,9 @@ CREATE TABLE playlist_items (
     playlist_id TEXT NOT NULL,
     snapshot_id TEXT NOT NULL,
     position    INTEGER NOT NULL,
-    uri         TEXT NOT NULL,
+    uri         TEXT,
     track_id    TEXT REFERENCES tracks (id),
+    name        TEXT,
     added_at    TEXT,
     added_by    TEXT,
     is_local    INTEGER NOT NULL DEFAULT 0,
@@ -114,7 +116,7 @@ CREATE TABLE sync_state (
 
 CREATE VIEW playlist_current AS
 SELECT pi.playlist_id, p.name AS playlist_name, pi.snapshot_id, pi.position, pi.uri, pi.track_id,
-       pi.added_at, pi.added_by, pi.is_local
+       pi.name, pi.added_at, pi.added_by, pi.is_local
 FROM playlists p
 JOIN playlist_items pi ON pi.playlist_id = p.id AND pi.snapshot_id = p.snapshot_id
 WHERE p.removed_at IS NULL;

@@ -10,7 +10,7 @@ import (
 )
 
 // schemaNotes explain derived values that a column list cannot.
-var schemaNotes []string
+var schemaNotes = []string{}
 
 func (a *app) schemaCmd() *cobra.Command {
 	var showSQL bool
@@ -35,7 +35,7 @@ func (a *app) schemaCmd() *cobra.Command {
 					}
 				}
 				if len(match) == 0 {
-					return withFix(fmt.Errorf("no table or view named %q", args[0]), "spindle schema")
+					return &cliError{err: fmt.Errorf("no table or view named %q", args[0]), fix: "spindle schema", code: exitNotFound}
 				}
 				tables, showSQL = match, true
 			}

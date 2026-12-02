@@ -3,12 +3,16 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
+	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -58,7 +62,9 @@ func Execute() int {
 		os.Stderr.WriteString("error: " + err.Error() + "\n")
 		return 1
 	}
-	return a.run(context.Background(), os.Args[1:])
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return a.run(ctx, os.Args[1:])
 }
 
 func (a *app) run(ctx context.Context, args []string) int {
@@ -68,15 +74,43 @@ func (a *app) run(ctx context.Context, args []string) int {
 	root.SetErr(a.stderr)
 	cmd, err := root.ExecuteContextC(ctx)
 	a.close()
-	if err != nil {
-		path := "spindle"
-		if cmd != nil {
-			path = cmd.CommandPath()
-		}
-		a.printError(err, path)
-		return 1
+	if err == nil {
+		return 0
 	}
-	return 0
+	if cmd == nil {
+		cmd = root
+	}
+	if strings.HasPrefix(err.Error(), "unknown command") {
+		err = usageError(cmd, err)
+	}
+	return a.printError(err, cmd.CommandPath())
+}
+
+// guardUsage makes every argument and flag error name the help command, and
+// gives command groups an error for unknown subcommands (cobra would print
+// help and exit 0).
+func guardUsage(cmd *cobra.Command) {
+	cmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error { return usageError(c, err) })
+	if cmd.Args != nil {
+		validate := cmd.Args
+		cmd.Args = func(c *cobra.Command, args []string) error {
+			if err := validate(c, args); err != nil {
+				return usageError(c, err)
+			}
+			return nil
+		}
+	}
+	if cmd.HasSubCommands() && cmd.RunE == nil && cmd.Run == nil && cmd.HasParent() {
+		cmd.RunE = func(c *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return usageError(c, fmt.Errorf("unknown command %q for %q", args[0], c.CommandPath()))
+			}
+			return c.Help()
+		}
+	}
+	for _, sub := range cmd.Commands() {
+		guardUsage(sub)
+	}
 }
 
 func (a *app) rootCmd() *cobra.Command {
@@ -101,6 +135,7 @@ Start with: spindle config set client_id <id>, spindle auth login, spindle sync.
 		a.sqlCmd(),
 		a.showCmd(),
 	)
+	guardUsage(root)
 	return root
 }
 

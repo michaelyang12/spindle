@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"errors"
 	"fmt"
@@ -21,6 +22,20 @@ import (
 
 //go:embed migrations/*.sql
 var migrationFS embed.FS
+
+func init() {
+	// fold lower-cases with Unicode rules (SQLite's lower and LIKE only fold
+	// ASCII), so name lookups match "BJÖRK" to "Björk".
+	sqlite.MustRegisterDeterministicScalarFunction("fold", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		switch v := args[0].(type) {
+		case string:
+			return strings.ToLower(v), nil
+		case []byte:
+			return strings.ToLower(string(v)), nil
+		}
+		return args[0], nil
+	})
+}
 
 // ErrNoDatabase means nothing has been synced yet.
 var ErrNoDatabase = errors.New("no spindle database yet")
@@ -144,38 +159,72 @@ func migrate(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	return migrateWith(context.Background(), db, ms)
+}
+
+func migrateWith(ctx context.Context, db *sql.DB, ms []migration) error {
 	var current int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&current); err != nil {
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&current); err != nil {
 		return err
 	}
 	if current > len(ms) {
 		return fmt.Errorf("database schema version %d is newer than this spindle (%d); upgrade spindle", current, len(ms))
 	}
 	for _, m := range ms[current:] {
-		if err := applyMigration(db, m); err != nil {
+		if err := applyMigration(ctx, db, m); err != nil {
 			return fmt.Errorf("migration %s: %w", m.name, err)
 		}
 	}
 	return nil
 }
 
-func applyMigration(db *sql.DB, m migration) error {
-	tx, err := db.Begin()
+// applyMigration runs one migration with foreign keys off, as SQLite requires
+// for table rebuilds (otherwise dropping the old table cascades into its
+// children), and checks the keys before committing. foreign_keys cannot change
+// inside a transaction, so it is switched on a dedicated connection.
+func applyMigration(ctx context.Context, db *sql.DB, m migration) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	if err := runMigration(ctx, conn, m); err != nil {
+		conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+		return err
+	}
+	_, err = conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+	return err
+}
+
+func runMigration(ctx context.Context, conn *sql.Conn, m migration) error {
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var v int
-	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil {
 		return err
 	}
 	if v >= m.version {
 		return nil
 	}
-	if _, err := tx.Exec(m.sql); err != nil {
+	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, m.version)); err != nil {
+	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return err
+	}
+	bad := rows.Next()
+	rows.Close()
+	if bad {
+		return errors.New("foreign key check failed")
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, m.version)); err != nil {
 		return err
 	}
 	return tx.Commit()

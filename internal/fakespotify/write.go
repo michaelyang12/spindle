@@ -167,7 +167,7 @@ func (s *Server) createPlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 	s.changed(p)
 	s.Playlists = append([]*Playlist{p}, s.Playlists...)
-	writeJSON(w, 201, s.playlistMeta(p, r.Host, true))
+	writeJSON(w, 201, s.playlistMeta(p, r.Host))
 }
 
 func (s *Server) changeDetails(w http.ResponseWriter, r *http.Request, id string) {

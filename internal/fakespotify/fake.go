@@ -77,6 +77,7 @@ type Playlist struct {
 	OwnerID       string
 	Public        bool
 	Collaborative bool
+	Collaborators []string
 	Snapshot      string
 	Items         []Item
 }
@@ -119,9 +120,15 @@ type Server struct {
 	AccessToken  string
 	RefreshToken string
 	Refreshes    int
-	Requests     []string
-	queued       map[string][]Response
-	snapCounter  int
+	// RotateRefresh makes each refresh issue a new refresh token and revoke
+	// the old one, as Spotify may do for PKCE clients.
+	RotateRefresh bool
+	Requests      []string
+	// OnRequest, if set, runs (with the lock held) after each request is
+	// logged and before it is answered; tests use it to change state mid-sync.
+	OnRequest   func(method, path string)
+	queued      map[string][]Response
+	snapCounter int
 }
 
 // New starts a fake seeded with the fixture catalog and an empty library.
@@ -221,6 +228,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Requests = append(s.Requests, r.Method+" "+r.URL.RequestURI())
+	if s.OnRequest != nil {
+		s.OnRequest(r.Method, r.URL.Path)
+	}
 	key := r.Method + " " + r.URL.Path
 	if q := s.queued[key]; len(q) > 0 {
 		s.queued[key] = q[1:]
@@ -270,6 +280,9 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.Refreshes++
+		if s.RotateRefresh {
+			s.RefreshToken = fmt.Sprintf("refresh-%d", s.Refreshes)
+		}
 	default:
 		writeJSON(w, 400, map[string]string{"error": "unsupported_grant_type"})
 		return
@@ -445,7 +458,7 @@ func (s *Server) artist(w http.ResponseWriter, id string) {
 	w.Write(s.artistObject(id))
 }
 
-func (s *Server) playlistMeta(p *Playlist, host string, full bool) map[string]any {
+func (s *Server) playlistMeta(p *Playlist, host string) map[string]any {
 	m := map[string]any{
 		"collaborative": p.Collaborative,
 		"description":   p.Description,
@@ -463,19 +476,22 @@ func (s *Server) playlistMeta(p *Playlist, host string, full bool) map[string]an
 		"type":        "playlist",
 		"uri":         "spotify:playlist:" + p.ID,
 	}
-	if full && !s.canRead(p) {
+	// Only playlists the user owns or collaborates on carry items.
+	if !s.canRead(p) {
 		return m
 	}
 	m["items"] = map[string]any{"href": "http://" + host + "/v1/playlists/" + p.ID + "/items", "total": len(p.Items)}
 	return m
 }
 
-func (s *Server) canRead(p *Playlist) bool { return p.OwnerID == s.MeUserID || p.Collaborative }
+func (s *Server) canRead(p *Playlist) bool {
+	return p.OwnerID == s.MeUserID || (p.Collaborative && slices.Contains(p.Collaborators, s.MeUserID))
+}
 
 func (s *Server) myPlaylists(w http.ResponseWriter, r *http.Request) {
 	items := make([]any, len(s.Playlists))
 	for i, p := range s.Playlists {
-		items[i] = s.playlistMeta(p, r.Host, false)
+		items[i] = s.playlistMeta(p, r.Host)
 	}
 	page, ok := s.page(w, r, items, 20, 50)
 	if ok {
@@ -489,7 +505,7 @@ func (s *Server) getPlaylist(w http.ResponseWriter, id string) {
 		apiError(w, 404, "Resource not found")
 		return
 	}
-	writeJSON(w, 200, s.playlistMeta(p, s.Listener.Addr().String(), true))
+	writeJSON(w, 200, s.playlistMeta(p, s.Listener.Addr().String()))
 }
 
 func (s *Server) itemObject(uri string) json.RawMessage {

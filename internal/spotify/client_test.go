@@ -171,6 +171,7 @@ func TestUnauthorizedRefreshesOnce(t *testing.T) {
 	h := newHarness(t)
 	h.fake.Lock()
 	h.fake.AccessToken = "rotated-elsewhere"
+	h.fake.RotateRefresh = true
 	h.fake.Unlock()
 	// The saved token is "fresh" but the server rejects it: expect one refresh.
 	_, err := h.client.Me(context.Background())
@@ -184,7 +185,7 @@ func TestUnauthorizedRefreshesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.AccessToken != "access-2" || saved.RefreshToken != "refresh-0" {
+	if saved.AccessToken != "access-2" || saved.RefreshToken != "refresh-1" {
 		t.Fatalf("saved token = %+v", saved)
 	}
 }
@@ -292,14 +293,40 @@ func TestLoginPKCE(t *testing.T) {
 	}
 }
 
-func TestLoginRejectsWrongState(t *testing.T) {
+func TestLoginRejectsForgedStateAndTimesOut(t *testing.T) {
 	fake := fakespotify.New()
 	defer fake.Close()
 	auth := &spotify.Auth{ClientID: "client", AccountsURL: fake.AccountsURL()}
+	got := make(chan int, 1)
 	open := func(u string) error {
 		au, _ := url.Parse(u)
 		go func() {
 			resp, err := http.Get(au.Query().Get("redirect_uri") + "?code=abc&state=forged")
+			if err == nil {
+				got <- resp.StatusCode
+				resp.Body.Close()
+			}
+		}()
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := auth.Login(ctx, 0, open, io.Discard); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+	if code := <-got; code != http.StatusBadRequest {
+		t.Fatalf("forged callback got %d", code)
+	}
+}
+
+func TestUserDeniedConsentEndsLogin(t *testing.T) {
+	fake := fakespotify.New()
+	defer fake.Close()
+	auth := &spotify.Auth{ClientID: "client", AccountsURL: fake.AccountsURL()}
+	open := func(u string) error {
+		q, _ := url.Parse(u)
+		go func() {
+			resp, err := http.Get(q.Query().Get("redirect_uri") + "?error=access_denied&state=" + url.QueryEscape(q.Query().Get("state")))
 			if err == nil {
 				resp.Body.Close()
 			}
@@ -308,7 +335,7 @@ func TestLoginRejectsWrongState(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := auth.Login(ctx, 0, open, io.Discard); err == nil || !strings.Contains(err.Error(), "state") {
+	if _, err := auth.Login(ctx, 0, open, io.Discard); err == nil || !strings.Contains(err.Error(), "access_denied") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -320,5 +347,91 @@ func TestParseURI(t *testing.T) {
 	}
 	if _, _, ok := spotify.ParseURI("spotify:local:a:b:c:1"); ok {
 		t.Fatal("local URI parsed as catalog URI")
+	}
+}
+
+func TestForceRefreshUsesTokenRotatedElsewhere(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.store.AccessToken(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Another process refreshed: the file and the server have a new token,
+	// while this store still holds the old one in memory.
+	other := &spotify.Token{AccessToken: "access-other", RefreshToken: "refresh-0", ExpiresAt: time.Now().Add(time.Hour)}
+	if err := spotify.SaveToken(h.store.Path, other); err != nil {
+		t.Fatal(err)
+	}
+	h.fake.Lock()
+	h.fake.AccessToken = "access-other"
+	h.fake.Unlock()
+	if _, err := h.client.Me(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if h.fake.Refreshes != 0 {
+		t.Fatalf("refreshed %d times; should have reused the rotated token", h.fake.Refreshes)
+	}
+}
+
+func TestQuotaWithoutRetryAfterHasNoWait(t *testing.T) {
+	h := newHarness(t)
+	h.fake.Queue("GET", "/v1/me", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json"))})
+	_, err := h.client.Me(context.Background())
+	var rl *spotify.RateLimitError
+	if !errors.As(err, &rl) || !rl.Quota || rl.RetryAfter != 0 {
+		t.Fatalf("err = %#v", err)
+	}
+}
+
+func TestWritesAreNotRetriedOnServerError(t *testing.T) {
+	h := newHarness(t)
+	h.fake.Playlists = []*fakespotify.Playlist{{ID: "pl1", OwnerID: fakespotify.MeID, Snapshot: "s"}}
+	h.fake.Queue("POST", "/v1/playlists/pl1/items", fakespotify.Response{Status: 502, Body: `{"error":{"status":502,"message":"Bad gateway"}}`})
+	err := h.client.Do(context.Background(), "POST", "/playlists/pl1/items", nil, map[string]any{"uris": []string{spotify.TrackURI(fakespotify.TrackKerala)}}, nil)
+	var ae *spotify.APIError
+	if !errors.As(err, &ae) || ae.Status != 502 {
+		t.Fatalf("err = %v", err)
+	}
+	if n := h.fake.CountRequests("POST /v1/playlists/pl1/items"); n != 1 {
+		t.Fatalf("POST sent %d times", n)
+	}
+	if len(h.fake.Playlist("pl1").Items) != 0 {
+		t.Fatal("retry added items")
+	}
+}
+
+func TestWaitsAreReported(t *testing.T) {
+	h := newHarness(t)
+	var reasons []string
+	h.client.OnWait = func(d time.Duration, reason string) { reasons = append(reasons, reason) }
+	h.fake.Queue("GET", "/v1/me", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429.json")), Header: map[string]string{"Retry-After": "3"}})
+	if _, err := h.client.Me(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(reasons) != 1 || reasons[0] != "rate limited" {
+		t.Fatalf("reasons = %v", reasons)
+	}
+}
+
+func TestLoginIgnoresStrayCallbacks(t *testing.T) {
+	fake := fakespotify.New()
+	defer fake.Close()
+	auth := &spotify.Auth{ClientID: "client", AccountsURL: fake.AccountsURL()}
+	open := func(u string) error {
+		au, _ := url.Parse(u)
+		q := au.Query()
+		go func() {
+			for _, state := range []string{"stale", q.Get("state")} {
+				resp, err := http.Get(q.Get("redirect_uri") + "?code=abc&state=" + url.QueryEscape(state))
+				if err == nil {
+					resp.Body.Close()
+				}
+			}
+		}()
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := auth.Login(ctx, 0, open, io.Discard); err != nil {
+		t.Fatal(err)
 	}
 }

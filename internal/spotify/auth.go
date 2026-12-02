@@ -109,10 +109,13 @@ func (a *Auth) Login(ctx context.Context, port int, open func(string) error, w i
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(rw http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		if q.Get("state") != state {
+			// A stale tab or stray request: refuse it but keep waiting.
+			http.Error(rw, "spindle: this login link is stale; use the most recent one", http.StatusBadRequest)
+			return
+		}
 		var res result
 		switch {
-		case q.Get("state") != state:
-			res.err = errors.New("login callback had the wrong state parameter")
 		case q.Get("error") != "":
 			res.err = fmt.Errorf("spotify refused the login: %s", q.Get("error"))
 		case q.Get("code") == "":

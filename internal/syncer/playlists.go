@@ -3,6 +3,8 @@ package syncer
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
@@ -10,18 +12,25 @@ import (
 
 // syncPlaylists stores the user's own playlists. A playlist's items are
 // re-read only when its snapshot_id changed (or with Full), and each new
-// snapshot is kept alongside the old ones.
-func (s *Syncer) syncPlaylists(ctx context.Context, counts map[string]int) error {
+// snapshot is kept alongside the old ones. A playlist that cannot be read is
+// reported and skipped; the rest still sync.
+func (s *Syncer) syncPlaylists(ctx context.Context, st *step) error {
 	me, err := s.me(ctx)
 	if err != nil {
 		return err
 	}
 	var owned []spotify.Playlist
+	firstTotal, lastTotal, listed := -1, 0, 0
 	for offset := 0; ; {
 		page, err := s.API.MyPlaylists(ctx, offset)
 		if err != nil {
 			return err
 		}
+		if firstTotal < 0 {
+			firstTotal = page.Total
+		}
+		lastTotal = page.Total
+		listed += len(page.Items)
 		for _, p := range page.Items {
 			if p.ID != "" && p.Owner.ID == me.ID {
 				owned = append(owned, p)
@@ -47,29 +56,69 @@ func (s *Syncer) syncPlaylists(ctx context.Context, counts map[string]int) error
 		if !s.Full && stored != "" && stored == p.SnapshotID {
 			continue
 		}
-		items, err := FetchPlaylistItems(ctx, s.API, p.ID)
+		snapshot, items, err := FetchSnapshot(ctx, s.API, p.ID, p.SnapshotID)
+		if skippable(err) || errors.Is(err, ErrUnstable) {
+			st.counts["playlist_errors"]++
+			st.warn("playlist %s (%s): %v", p.Name, p.ID, err)
+			continue
+		}
 		if err != nil {
 			return err
 		}
 		err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
-			return store.SaveSnapshot(ctx, tx, p.ID, p.SnapshotID, "sync", items)
+			return store.SaveSnapshot(ctx, tx, p.ID, snapshot, "sync", items)
 		})
 		if err != nil {
 			return err
 		}
-		counts["playlists_updated"]++
+		st.counts["playlists_updated"]++
+	}
+	st.counts["playlists"] = len(owned)
+	if firstTotal != lastTotal || listed != lastTotal {
+		st.warn("playlist list changed while syncing; removed playlists will be checked next run")
+		return nil
 	}
 	removed, err := store.MarkPlaylistsRemoved(ctx, s.DB, keep)
 	if err != nil {
 		return err
 	}
-	counts["playlists"] = len(owned)
-	counts["playlists_removed"] = removed
+	st.counts["playlists_removed"] = removed
 	return nil
 }
 
-// FetchPlaylistItems reads every entry of a playlist, in order.
-func FetchPlaylistItems(ctx context.Context, api *spotify.Client, id string) ([]spotify.PlaylistItem, error) {
+// FetchSnapshot reads every entry of a playlist and returns them with the
+// snapshot they belong to. expected is the snapshot the caller last saw
+// ("" if unknown). Paging is not atomic, so after reading it re-checks the
+// playlist's snapshot_id and reads again if the playlist changed meanwhile.
+func FetchSnapshot(ctx context.Context, api *spotify.Client, id, expected string) (string, []spotify.PlaylistItem, error) {
+	if expected == "" {
+		pl, err := api.Playlist(ctx, id)
+		if err != nil {
+			return "", nil, err
+		}
+		expected = pl.SnapshotID
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		items, err := fetchItems(ctx, api, id)
+		if err != nil {
+			return "", nil, err
+		}
+		pl, err := api.Playlist(ctx, id)
+		if err != nil {
+			return "", nil, err
+		}
+		if pl.SnapshotID == expected {
+			return expected, items, nil
+		}
+		expected = pl.SnapshotID
+	}
+	return "", nil, fmt.Errorf("playlist %s: %w", id, ErrUnstable)
+}
+
+// ErrUnstable means a playlist changed on every attempt to read it.
+var ErrUnstable = errors.New("playlist kept changing while it was read; try again later")
+
+func fetchItems(ctx context.Context, api *spotify.Client, id string) ([]spotify.PlaylistItem, error) {
 	var items []spotify.PlaylistItem
 	for offset := 0; ; {
 		page, err := api.PlaylistItems(ctx, id, offset)

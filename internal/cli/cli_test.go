@@ -164,7 +164,7 @@ func TestConfigSetShowUnset(t *testing.T) {
 		t.Fatalf("env override not shown: %+v", view.Keys[0])
 	}
 	r := e.fail("config", "set", "nope", "x")
-	if !strings.Contains(r.stderr, "unknown config key") || !strings.Contains(r.stderr, "fix: spindle config") {
+	if !strings.Contains(r.stderr, "unknown config key") || !strings.Contains(r.stderr, "fix: spindle config set --help") || r.code != exitUsage {
 		t.Fatalf("stderr = %s", r.stderr)
 	}
 	r = e.fail("config", "set", "redirect_port", "http")
@@ -181,22 +181,43 @@ func TestConfigSetShowUnset(t *testing.T) {
 func TestErrorsNameTheFix(t *testing.T) {
 	e := newCLI(t)
 	r := e.fail("sync")
-	if !strings.Contains(r.stderr, "fix: spindle config set client_id") {
-		t.Fatalf("no client id: %s", r.stderr)
+	if !strings.Contains(r.stderr, "fix: spindle config set client_id") || r.code != exitAuth {
+		t.Fatalf("no client id: %d %s", r.code, r.stderr)
 	}
 	e.ok("config", "set", "client_id", "c")
 	r = e.fail("sync")
-	if !strings.Contains(r.stderr, "not logged in") || !strings.Contains(r.stderr, "fix: spindle auth login") {
+	if !strings.Contains(r.stderr, "not logged in") || !strings.Contains(r.stderr, "fix: spindle auth login") || r.code != exitAuth {
 		t.Fatalf("not logged in: %s", r.stderr)
 	}
 	r = e.fail("show", "track", "kerala")
-	if !strings.Contains(r.stderr, "fix: spindle sync") {
+	if !strings.Contains(r.stderr, "fix: spindle sync") || r.code != exitNotFound {
 		t.Fatalf("no db: %s", r.stderr)
 	}
 	r = e.fail("sync", "--only", "bogus", "--json")
 	var ej errorJSON
-	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || ej.Fix == "" || !strings.Contains(ej.Error, "bogus") {
+	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || ej.Fix != "spindle sync --help" || ej.Code != exitUsage || !strings.Contains(ej.Error, "bogus") {
 		t.Fatalf("json error = %q (%v)", r.stderr, err)
+	}
+}
+
+func TestUsageErrorsNameHelp(t *testing.T) {
+	e := newCLI(t)
+	cases := map[string][]string{
+		"spindle show track --help": {"show", "track"},
+		"spindle sql --help":        {"sql", "SELECT 1", "--bogus"},
+		"spindle sync --help":       {"sync", "extra"},
+		"spindle show --help":       {"show", "bogus"},
+		"spindle --help":            {"bogus"},
+		"spindle auth --help":       {"auth", "nope"},
+	}
+	for fix, args := range cases {
+		r := e.fail(args...)
+		if r.code != exitUsage || !strings.Contains(r.stderr, "fix: "+fix) {
+			t.Errorf("%v: exit %d\n%s", args, r.code, r.stderr)
+		}
+	}
+	if out := e.ok("show"); !strings.Contains(out, "Usage:") {
+		t.Errorf("bare group should print help:\n%s", out)
 	}
 }
 
@@ -220,7 +241,9 @@ func TestAuthLoginStatusLogout(t *testing.T) {
 	if st.UserID != fakespotify.MeID || len(st.MissingScopes) != 0 {
 		t.Fatalf("status = %+v", st)
 	}
-	e.ok("auth", "logout")
+	if out := e.ok("auth", "logout", "--json"); strings.TrimSpace(out) != `{"removed":true}` {
+		t.Fatalf("logout json = %s", out)
+	}
 	r = e.fail("auth", "status")
 	if !strings.Contains(r.stderr, "fix: spindle auth login") {
 		t.Fatalf("status after logout: %s", r.stderr)
@@ -265,13 +288,32 @@ func TestSyncShowSQLSchema(t *testing.T) {
 	if !strings.Contains(out, "Maria") || strings.Contains(out, "Crate") || !strings.Contains(out, "2 of 3 shown") {
 		t.Fatalf("show playlist:\n%s", out)
 	}
+	out = e.ok("show", "playlist", "sunday", "--limit", "0")
+	if !strings.Contains(out, "Crate Digging, Episode 12") || !strings.Contains(out, fakespotify.EpisodeURI) {
+		t.Fatalf("episode name or URI missing:\n%s", out)
+	}
+	var pl struct {
+		Tracks struct {
+			Items []struct {
+				URI         string `json:"uri"`
+				ArtistNames string `json:"artist_names"`
+			} `json:"items"`
+			Total int    `json:"total"`
+			Shown int    `json:"shown"`
+			Hint  string `json:"hint"`
+		} `json:"tracks"`
+	}
+	e.jsonOK(&pl, "show", "playlist", "sunday", "--limit", "1")
+	if pl.Tracks.Total != 3 || pl.Tracks.Shown != 1 || pl.Tracks.Hint == "" || pl.Tracks.Items[0].ArtistNames != "Khruangbin" {
+		t.Fatalf("playlist json = %+v", pl)
+	}
 	r := e.fail("show", "playlist", "Today's Top Hits")
 	if !strings.Contains(r.stderr, "no playlist") {
 		t.Fatalf("followed playlist should not be stored: %s", r.stderr)
 	}
 
 	r = e.fail("show", "track", "Khruangbin - ")
-	if !strings.Contains(r.stderr, fakespotify.TrackMaria) || !strings.Contains(r.stderr, "spindle show track <one of the IDs above>") {
+	if !strings.Contains(r.stderr, fakespotify.TrackMaria) || !strings.Contains(r.stderr, "fix: spindle show track <one of the candidate IDs>") || r.code != exitNotFound {
 		t.Fatalf("ambiguous: %s", r.stderr)
 	}
 
@@ -291,9 +333,30 @@ func TestSyncShowSQLSchema(t *testing.T) {
 	if len(q.Columns) != 2 || q.Columns[0] != "n" || q.Items[0]["n"].(float64) != 4 {
 		t.Fatalf("sql json = %+v", q)
 	}
-	r = e.fail("sql", "DELETE FROM saved_tracks")
-	if !strings.Contains(r.stderr, "readonly") && !strings.Contains(r.stderr, "read-only") && !strings.Contains(r.stderr, "query_only") {
+	for _, q := range []string{
+		"DELETE FROM saved_tracks",
+		"VACUUM INTO '" + filepath.Join(t.TempDir(), "copy.db") + "'",
+		"ATTACH '" + filepath.Join(t.TempDir(), "x.db") + "' AS x",
+		"SELECT 1; DELETE FROM saved_tracks",
+		"/* hi */ PRAGMA writable_schema = 1",
+	} {
+		r = e.fail("sql", q)
+		if r.code != exitUsage {
+			t.Errorf("%q not rejected up front: %d %s", q, r.code, r.stderr)
+		}
+	}
+	e.ok("sql", "SELECT ';' AS semi; -- trailing comment")
+	r = e.fail("sql", "WITH x AS (SELECT 1) DELETE FROM saved_tracks")
+	if !strings.Contains(r.stderr, "readonly") && !strings.Contains(r.stderr, "read-only") {
 		t.Fatalf("write not rejected: %s", r.stderr)
+	}
+	var dup struct {
+		Columns []string         `json:"columns"`
+		Items   []map[string]any `json:"items"`
+	}
+	e.jsonOK(&dup, "sql", "SELECT 1 AS name, 2 AS name")
+	if len(dup.Columns) != 2 || dup.Columns[1] != "name_2" || dup.Items[0]["name_2"].(float64) != 2 {
+		t.Fatalf("duplicate columns = %+v", dup)
 	}
 	if n := e.ok("sql", "SELECT count(*) FROM saved_tracks"); !strings.Contains(n, "4") {
 		t.Fatalf("rows deleted? %s", n)
@@ -314,7 +377,7 @@ func TestSyncShowSQLSchema(t *testing.T) {
 func TestSyncLockPreventsOverlap(t *testing.T) {
 	e := newCLI(t)
 	e.login()
-	unlock, err := fsutil.Lock(e.paths.SyncLock(), 0)
+	unlock, err := fsutil.Lock(context.Background(), e.paths.SyncLock(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,5 +385,71 @@ func TestSyncLockPreventsOverlap(t *testing.T) {
 	r := e.fail("sync")
 	if !strings.Contains(r.stderr, "another spindle sync is running") {
 		t.Fatalf("stderr = %s", r.stderr)
+	}
+}
+
+func TestRateLimitIsRespectedUntilForced(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: map[string]string{"Retry-After": "7200"}})
+	r := e.fail("sync")
+	if r.code != exitRateLimit || !strings.Contains(r.stderr, "quota") {
+		t.Fatalf("first sync: %d %s", r.code, r.stderr)
+	}
+	before := len(e.fake.RequestLog())
+	r = e.fail("sync")
+	if r.code != exitRateLimit || !strings.Contains(r.stderr, "fix: spindle sync --force") {
+		t.Fatalf("second sync: %d %s", r.code, r.stderr)
+	}
+	if len(e.fake.RequestLog()) != before {
+		t.Fatal("sync called Spotify during the back-off")
+	}
+	e.ok("sync", "--force")
+}
+
+func TestForbiddenPointsAtAccountSetup(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 403, Body: string(fakespotify.Fixture("error_403_playlist.json"))})
+	r := e.fail("sync", "--only", "library")
+	if r.code != exitAuth || !strings.Contains(r.stderr, "fix: spindle auth status") || !strings.Contains(r.stderr, "User Management") {
+		t.Fatalf("403: %d %s", r.code, r.stderr)
+	}
+}
+
+func TestLoginKeepsTokenWhenAccountCheckFails(t *testing.T) {
+	e := newCLI(t)
+	e.ok("config", "set", "client_id", "test-client")
+	e.fake.Queue("GET", "/v1/me", fakespotify.Response{Status: 403, Body: string(fakespotify.Fixture("error_403_playlist.json"))})
+	r := e.run("auth", "login", "--port", strconv.Itoa(freePort(t)))
+	if r.code != 0 || !strings.Contains(r.stderr, "warning: logged in") {
+		t.Fatalf("login: %d %s", r.code, r.stderr)
+	}
+	if _, err := spotify.LoadToken(e.paths.TokenFile()); err != nil {
+		t.Fatal("token not saved")
+	}
+}
+
+func TestJSONIsCompact(t *testing.T) {
+	e := newCLI(t)
+	out := e.ok("config", "--json")
+	if strings.Count(out, "\n") != 1 {
+		t.Fatalf("json spans lines:\n%s", out)
+	}
+}
+
+func TestCheckReadOnlyQuery(t *testing.T) {
+	ok := []string{"SELECT 1", " select 1 ;", "(SELECT 1)", "WITH a AS (SELECT 1) SELECT * FROM a", "VALUES (1)", "EXPLAIN SELECT 1", "SELECT 'a;b'", "SELECT 1 -- ; trailing"}
+	for _, q := range ok {
+		if err := checkReadOnlyQuery(q); err != nil {
+			t.Errorf("%q rejected: %v", q, err)
+		}
+	}
+	bad := []string{"", ";", "SELECT 1; SELECT 2", "PRAGMA foo", "ATTACH 'x' AS y", "VACUUM", "SELECT 'unterminated", "/* x", "INSERT INTO t VALUES (1)"}
+	for _, q := range bad {
+		if err := checkReadOnlyQuery(q); err == nil {
+			t.Errorf("%q accepted", q)
+		}
 	}
 }

@@ -26,9 +26,11 @@ type Client struct {
 	BaseURL string
 	HTTP    *http.Client
 	Tokens  TokenSource
-	// MaxWait caps how long a single rate-limit backoff may sleep. A longer
-	// Retry-After is returned to the caller as a *RateLimitError.
+	// MaxWait caps how long a single rate-limit backoff may sleep (default
+	// 30s). A longer Retry-After is returned as a *RateLimitError.
 	MaxWait time.Duration
+	// OnWait, if set, is told about each backoff before sleeping.
+	OnWait func(d time.Duration, reason string)
 	// Sleep is replaceable in tests.
 	Sleep func(ctx context.Context, d time.Duration) error
 
@@ -54,7 +56,8 @@ func IsNotFound(err error) bool {
 
 // RateLimitError means Spotify asked us to stop for longer than we are
 // willing to wait, or the developer account's quota is used up
-// (Quota is true when the 429 carried QUOTA_EXCEEDED).
+// (Quota is true when the 429 carried QUOTA_EXCEEDED). RetryAfter is zero
+// when Spotify did not say how long to wait.
 type RateLimitError struct {
 	RetryAfter time.Duration
 	Quota      bool
@@ -106,14 +109,24 @@ func (c *Client) maxWait() time.Duration {
 	if c.MaxWait > 0 {
 		return c.MaxWait
 	}
-	return 2 * time.Minute
+	return 30 * time.Second
+}
+
+func (c *Client) wait(ctx context.Context, d time.Duration, reason string) error {
+	if c.OnWait != nil {
+		c.OnWait(d, reason)
+	}
+	return c.sleep(ctx, d)
 }
 
 const maxAttempts = 6
 
-// Do sends one API request, retrying 429s (honouring Retry-After), 5xx
-// responses and a single 401 (after refreshing the token). body, if non-nil,
-// is sent as JSON; out, if non-nil, receives the decoded JSON response.
+// Do sends one API request. It retries 429s (honouring Retry-After) and a
+// single 401 (after refreshing the token) for every method, since Spotify did
+// not act on those. Network errors and 5xx responses are retried only for
+// GET: a write may have been applied before the failure, and repeating it
+// could, for example, add tracks twice. body, if non-nil, is sent as JSON;
+// out, if non-nil, receives the decoded JSON response.
 func (c *Client) Do(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	var payload []byte
 	if body != nil {
@@ -149,10 +162,10 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		c.requests.Add(1)
 		resp, err := c.httpClient().Do(req)
 		if err != nil {
-			if ctx.Err() != nil || attempt >= maxAttempts {
+			if ctx.Err() != nil || attempt >= maxAttempts || method != http.MethodGet {
 				return fmt.Errorf("spotify %s %s: %w", method, path, err)
 			}
-			if err := c.sleep(ctx, backoff); err != nil {
+			if err := c.wait(ctx, backoff, "network error"); err != nil {
 				return err
 			}
 			backoff *= 2
@@ -181,21 +194,25 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 			continue
 
 		case resp.StatusCode == http.StatusTooManyRequests:
-			wait := retryAfter(resp.Header.Get("Retry-After"), backoff)
+			header := retryAfter(resp.Header.Get("Retry-After"))
 			if bytes.Contains(data, []byte("QUOTA_EXCEEDED")) {
-				return &RateLimitError{RetryAfter: wait, Quota: true, Message: errorMessage(data)}
+				return &RateLimitError{RetryAfter: header, Quota: true, Message: errorMessage(data)}
+			}
+			wait := header
+			if wait == 0 {
+				wait = backoff
 			}
 			if wait > c.maxWait() || attempt >= maxAttempts {
-				return &RateLimitError{RetryAfter: wait, Message: errorMessage(data)}
+				return &RateLimitError{RetryAfter: header, Message: errorMessage(data)}
 			}
-			if err := c.sleep(ctx, wait); err != nil {
+			if err := c.wait(ctx, wait, "rate limited"); err != nil {
 				return err
 			}
 			backoff *= 2
 			continue
 
-		case resp.StatusCode >= 500 && attempt < maxAttempts:
-			if err := c.sleep(ctx, backoff); err != nil {
+		case resp.StatusCode >= 500 && attempt < maxAttempts && method == http.MethodGet:
+			if err := c.wait(ctx, backoff, fmt.Sprintf("server error %d", resp.StatusCode)); err != nil {
 				return err
 			}
 			backoff *= 2
@@ -205,11 +222,12 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 	}
 }
 
-func retryAfter(h string, fallback time.Duration) time.Duration {
+// retryAfter parses a Retry-After header in seconds; zero means absent.
+func retryAfter(h string) time.Duration {
 	if secs, err := strconv.Atoi(strings.TrimSpace(h)); err == nil && secs > 0 {
 		return time.Duration(secs) * time.Second
 	}
-	return fallback
+	return 0
 }
 
 func errorMessage(body []byte) string {

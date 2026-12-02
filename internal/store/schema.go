@@ -8,7 +8,7 @@ import (
 
 // tableDocs describes each table and view for `spindle schema`.
 var tableDocs = map[string]string{
-	"artists":            "Every artist seen. genres is a JSON array from Spotify (often empty in development mode; Last.fm tags are the better genre source). raw/fetched_at are set once the full artist object has been looked up.",
+	"artists":            "Every artist seen. genres is a JSON array from Spotify (may be empty in development mode; Last.fm tags are the better genre source). raw/fetched_at are set once the full artist object has been stored; lookup_failed_at marks a failed per-artist lookup.",
 	"albums":             "Every album seen. is_full=1 when raw holds a full album object (saved albums) rather than the simplified one embedded in tracks.",
 	"album_artists":      "Album credits, in order.",
 	"tracks":             "Every catalog track seen in your library, playlists, plays or top items. raw is the Spotify track JSON.",
@@ -18,9 +18,9 @@ var tableDocs = map[string]string{
 	"followed_artists":   "Artists you follow.",
 	"playlists":          "Playlists you own (followed playlists are not synced). snapshot_id is the snapshot whose items are current. managed=1 means spindle may edit it through plan apply. removed_at is set once it leaves your library.",
 	"playlist_snapshots": "Every stored snapshot of a playlist, for undo. source is sync or apply.",
-	"playlist_items":     "Playlist contents per snapshot. track_id is NULL for episodes and local files; uri is always set.",
+	"playlist_items":     "Playlist contents per snapshot. track_id is NULL for episodes, local files and unavailable items; name is stored for all of them; uri is NULL only when Spotify returned no item.",
 	"playlist_current":   "View: the items of each playlist at its current snapshot.",
-	"sync_state":         "Sync cursors and bookkeeping (me.id, per-step results).",
+	"sync_state":         "Sync cursors and bookkeeping (me.id, per-step results, ratelimit.until).",
 }
 
 type ColumnInfo struct {

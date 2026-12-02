@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -13,12 +16,16 @@ func (a *app) sqlCmd() *cobra.Command {
 	var limit int
 	cmd := &cobra.Command{
 		Use:   `sql "<query>"`,
-		Short: "Run a read-only SQL query against the database",
-		Long: `Runs one query on a read-only connection; writes are rejected by SQLite.
-See the tables with: spindle schema`,
+		Short: "Run one read-only SQL query against the database",
+		Long: `Runs a single SELECT, WITH, VALUES or EXPLAIN statement on a read-only
+connection. See the tables with: spindle schema`,
 		Example: `  spindle sql "SELECT name FROM tracks ORDER BY fetched_at DESC LIMIT 5"`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			query := args[0]
+			if err := checkReadOnlyQuery(query); err != nil {
+				return usageError(cmd, err)
+			}
 			if _, err := a.existingDB(); err != nil {
 				return err
 			}
@@ -28,17 +35,18 @@ See the tables with: spindle schema`,
 				return err
 			}
 			defer db.Close()
-			rows, err := db.QueryContext(cmd.Context(), args[0])
+			rows, err := db.QueryContext(cmd.Context(), query)
 			if err != nil {
-				return withFix(err, "spindle schema   (to check table and column names)")
+				return withFix(err, "spindle schema", "check table and column names")
 			}
 			defer rows.Close()
 			cols, err := rows.Columns()
 			if err != nil {
 				return err
 			}
+			keys := uniqueNames(cols)
 			var table [][]string
-			var items []map[string]any
+			items := []map[string]any{}
 			total := 0
 			for rows.Next() {
 				vals := make([]any, len(cols))
@@ -59,7 +67,7 @@ See the tables with: spindle schema`,
 					if b, ok := v.([]byte); ok {
 						v = string(b)
 					}
-					item[cols[i]] = v
+					item[keys[i]] = v
 					row[i] = cell(v)
 				}
 				table = append(table, row)
@@ -68,25 +76,108 @@ See the tables with: spindle schema`,
 			if err := rows.Err(); err != nil {
 				return err
 			}
-			if items == nil {
-				items = []map[string]any{}
-			}
 			const hint = "Add WHERE or LIMIT to the query, or pass --limit N (0 for all)."
 			if a.jsonOut {
-				out := struct {
+				return a.writeJSON(struct {
 					Columns []string `json:"columns"`
-					listJSON
-				}{cols, listJSON{Items: items, Total: total, Shown: len(items)}}
-				if total > len(items) {
-					out.Hint = hint
-				}
-				return a.writeJSON(out)
+					store.List[map[string]any]
+				}{keys, store.NewList(items, total, hint)})
 			}
-			return a.printList(cols, table, items, total, hint)
+			a.printRows(cols, table, total, hint)
+			return nil
 		},
 	}
 	addLimitFlag(cmd, &limit)
 	return cmd
+}
+
+// checkReadOnlyQuery allows exactly one statement that starts with SELECT,
+// WITH, VALUES or EXPLAIN. The connection is read-only, but VACUUM INTO and
+// ATTACH can still create files, and spindle may run without prompts.
+func checkReadOnlyQuery(q string) error {
+	body, rest, err := splitStatement(q)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(rest) != "" {
+		return errors.New("sql runs one statement; remove everything after the first ';'")
+	}
+	word := strings.ToUpper(firstWord(body))
+	switch word {
+	case "SELECT", "WITH", "VALUES", "EXPLAIN":
+		return nil
+	case "":
+		return errors.New("empty query")
+	}
+	return fmt.Errorf("sql only runs SELECT, WITH, VALUES or EXPLAIN queries, not %s", word)
+}
+
+// splitStatement returns the first statement with comments blanked out, and
+// whatever follows its terminating semicolon (comments and whitespace only
+// are allowed there).
+func splitStatement(q string) (string, string, error) {
+	var b strings.Builder
+	for i := 0; i < len(q); i++ {
+		c := q[i]
+		switch {
+		case c == '\'' || c == '"' || c == '`' || c == '[':
+			end := c
+			if c == '[' {
+				end = ']'
+			}
+			j := i + 1
+			for j < len(q) && q[j] != end {
+				j++
+			}
+			if j >= len(q) {
+				return "", "", errors.New("unterminated quote in query")
+			}
+			b.WriteString(q[i : j+1])
+			i = j
+		case c == '-' && i+1 < len(q) && q[i+1] == '-':
+			for i < len(q) && q[i] != '\n' {
+				i++
+			}
+			b.WriteByte(' ')
+		case c == '/' && i+1 < len(q) && q[i+1] == '*':
+			end := strings.Index(q[i+2:], "*/")
+			if end < 0 {
+				return "", "", errors.New("unterminated comment in query")
+			}
+			i += end + 3
+			b.WriteByte(' ')
+		case c == ';':
+			rest, _, err := splitStatement(q[i+1:])
+			return b.String(), rest, err
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), "", nil
+}
+
+func firstWord(s string) string {
+	s = strings.TrimLeftFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == '(' })
+	end := strings.IndexFunc(s, func(r rune) bool { return !unicode.IsLetter(r) })
+	if end < 0 {
+		return s
+	}
+	return s[:end]
+}
+
+// uniqueNames suffixes repeated column names (name, name_2) so JSON objects
+// keep every column.
+func uniqueNames(cols []string) []string {
+	seen := map[string]int{}
+	out := make([]string, len(cols))
+	for i, c := range cols {
+		seen[c]++
+		out[i] = c
+		if n := seen[c]; n > 1 {
+			out[i] = fmt.Sprintf("%s_%d", c, n)
+		}
+	}
+	return out
 }
 
 func cell(v any) string {

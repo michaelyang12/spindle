@@ -144,11 +144,11 @@ func ResolveTrack(ctx context.Context, q Querier, ref string) (string, error) {
 
 func resolveTrack(ctx context.Context, q Querier, ref, artist, title string) (string, error) {
 	return resolve(ctx, q, "track", "tracks", ref, func(exact bool) (*sql.Rows, error) {
-		cmp, tv, av := `lower(t.name) = lower(?)`, title, artist
-		acmp := `lower(a.name) = lower(?)`
+		cmp, tv, av := `fold(t.name) = fold(?)`, title, artist
+		acmp := `fold(a.name) = fold(?)`
 		if !exact {
-			cmp, tv, av = `t.name LIKE ? ESCAPE '\'`, likePattern(title), likePattern(artist)
-			acmp = `a.name LIKE ? ESCAPE '\'`
+			cmp, tv, av = `fold(t.name) LIKE fold(?) ESCAPE '\'`, likePattern(title), likePattern(artist)
+			acmp = `fold(a.name) LIKE fold(?) ESCAPE '\'`
 		}
 		where, args := cmp, []any{tv}
 		if artist != "" {
@@ -165,9 +165,9 @@ func resolveTrack(ctx context.Context, q Querier, ref, artist, title string) (st
 func ResolveArtist(ctx context.Context, q Querier, ref string) (string, error) {
 	return resolve(ctx, q, "artist", "artists", ref, func(exact bool) (*sql.Rows, error) {
 		if exact {
-			return q.QueryContext(ctx, `SELECT id, name FROM artists WHERE lower(name) = lower(?) ORDER BY name LIMIT ?`, ref, maxCandidates)
+			return q.QueryContext(ctx, `SELECT id, name FROM artists WHERE fold(name) = fold(?) ORDER BY name LIMIT ?`, ref, maxCandidates)
 		}
-		return q.QueryContext(ctx, `SELECT id, name FROM artists WHERE name LIKE ? ESCAPE '\' ORDER BY name LIMIT ?`, likePattern(ref), maxCandidates)
+		return q.QueryContext(ctx, `SELECT id, name FROM artists WHERE fold(name) LIKE fold(?) ESCAPE '\' ORDER BY name LIMIT ?`, likePattern(ref), maxCandidates)
 	})
 }
 
@@ -175,8 +175,8 @@ func ResolveArtist(ctx context.Context, q Querier, ref string) (string, error) {
 func ResolvePlaylist(ctx context.Context, q Querier, ref string) (string, error) {
 	return resolve(ctx, q, "playlist", "playlists", ref, func(exact bool) (*sql.Rows, error) {
 		if exact {
-			return q.QueryContext(ctx, `SELECT id, name FROM playlists WHERE removed_at IS NULL AND lower(name) = lower(?) ORDER BY name LIMIT ?`, ref, maxCandidates)
+			return q.QueryContext(ctx, `SELECT id, name FROM playlists WHERE removed_at IS NULL AND fold(name) = fold(?) ORDER BY name LIMIT ?`, ref, maxCandidates)
 		}
-		return q.QueryContext(ctx, `SELECT id, name FROM playlists WHERE removed_at IS NULL AND name LIKE ? ESCAPE '\' ORDER BY name LIMIT ?`, likePattern(ref), maxCandidates)
+		return q.QueryContext(ctx, `SELECT id, name FROM playlists WHERE removed_at IS NULL AND fold(name) LIKE fold(?) ESCAPE '\' ORDER BY name LIMIT ?`, likePattern(ref), maxCandidates)
 	})
 }

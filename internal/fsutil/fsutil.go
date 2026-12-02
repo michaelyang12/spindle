@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -41,9 +42,10 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 
 var ErrLocked = errors.New("lock is held by another process")
 
-// Lock takes an exclusive advisory lock on path, retrying until timeout.
-// A zero timeout tries once and returns ErrLocked if the lock is busy.
-func Lock(path string, timeout time.Duration) (unlock func(), err error) {
+// Lock takes an exclusive advisory lock on path, retrying until timeout or
+// ctx is done. A zero timeout tries once and returns ErrLocked if the lock is
+// busy.
+func Lock(ctx context.Context, path string, timeout time.Duration) (unlock func(), err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -65,6 +67,11 @@ func Lock(path string, timeout time.Duration) (unlock func(), err error) {
 			f.Close()
 			return nil, ErrLocked
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }

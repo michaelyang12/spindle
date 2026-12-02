@@ -134,13 +134,21 @@ func UpsertTrack(ctx context.Context, q execer, t *spotify.Track) error {
 	return nil
 }
 
-// ArtistsToFetch returns artists never looked up individually, those on the
-// most tracks first.
+// MarkLookupFailed sends an artist whose lookup failed to the back of the queue.
+func MarkLookupFailed(ctx context.Context, q execer, id string) error {
+	_, err := q.ExecContext(ctx, `UPDATE artists SET lookup_failed_at = ? WHERE id = ?`, Now(), id)
+	return err
+}
+
+// ArtistsToFetch returns artists never looked up individually: never-failed
+// ones first, those on the most tracks first, then earlier failures.
 func (db *DB) ArtistsToFetch(ctx context.Context, limit int) ([]string, error) {
 	rows, err := db.QueryContext(ctx, `SELECT a.id FROM artists a
 		LEFT JOIN track_artists ta ON ta.artist_id = a.id
 		WHERE a.fetched_at IS NULL
-		GROUP BY a.id ORDER BY count(ta.track_id) DESC, a.id LIMIT ?`, limit)
+		GROUP BY a.id
+		ORDER BY a.lookup_failed_at IS NOT NULL, a.lookup_failed_at, count(ta.track_id) DESC, a.id
+		LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -151,4 +159,15 @@ func (db *DB) CountArtistsToFetch(ctx context.Context) (int, error) {
 	var n int
 	err := db.QueryRowContext(ctx, `SELECT count(*) FROM artists WHERE fetched_at IS NULL`).Scan(&n)
 	return n, err
+}
+
+// GenresLookEmpty reports whether enough full artist objects have been stored
+// to tell that Spotify returns no genres at all (as development mode may).
+// Per-artist lookups then buy nothing but images.
+func (db *DB) GenresLookEmpty(ctx context.Context) (bool, error) {
+	const sample = 25
+	var full, withGenres int
+	err := db.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE genres <> '[]')
+		FROM artists WHERE raw IS NOT NULL`).Scan(&full, &withGenres)
+	return full >= sample && withGenres == 0, err
 }

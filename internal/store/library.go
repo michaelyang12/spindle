@@ -139,10 +139,9 @@ func SaveSnapshot(ctx context.Context, q execer, playlistID, snapshotID, source 
 	for i := range items {
 		it := &items[i]
 		entry := it.Entry()
-		var uri string
-		var trackID any
+		var uri, trackID, name any
 		if entry != nil {
-			uri = entry.URI
+			uri, name = nullString(entry.URI), nullString(entry.Name)
 			if entry.IsCatalogTrack() {
 				if err := UpsertTrack(ctx, q, entry); err != nil {
 					return err
@@ -158,8 +157,8 @@ func SaveSnapshot(ctx context.Context, q execer, playlistID, snapshotID, source 
 			addedBy = it.AddedBy.ID
 		}
 		isLocal := it.IsLocal || (entry != nil && entry.IsLocal)
-		if _, err := q.ExecContext(ctx, `INSERT INTO playlist_items (playlist_id, snapshot_id, position, uri, track_id, added_at, added_by, is_local)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, playlistID, snapshotID, i, uri, trackID, addedAt, addedBy, boolInt(isLocal)); err != nil {
+		if _, err := q.ExecContext(ctx, `INSERT INTO playlist_items (playlist_id, snapshot_id, position, uri, track_id, name, added_at, added_by, is_local)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, playlistID, snapshotID, i, uri, trackID, name, addedAt, addedBy, boolInt(isLocal)); err != nil {
 			return err
 		}
 	}

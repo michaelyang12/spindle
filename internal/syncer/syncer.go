@@ -18,29 +18,52 @@ import (
 // Steps lists the sync steps in the order they run.
 var Steps = []string{"library", "playlists"}
 
-const DefaultArtistLookups = 300
+// stepKeys lists every count a step reports, so its JSON always has them.
+var stepKeys = map[string][]string{
+	"library": {"tracks", "tracks_added", "tracks_removed", "albums", "albums_added", "albums_removed",
+		"followed", "followed_removed", "artist_lookups", "artists_pending"},
+	"playlists": {"playlists", "playlists_updated", "playlists_removed", "playlist_errors", "artist_lookups", "artists_pending"},
+}
+
+const DefaultArtistLookups = 100
 
 type Syncer struct {
 	DB  *store.DB
 	API *spotify.Client
 	// Log receives one progress line per step; may be nil.
 	Log io.Writer
-	// Full ignores incremental shortcuts and re-reads everything.
+	// Full ignores incremental shortcuts, re-reads everything and rewrites
+	// every stored row from what Spotify returns.
 	Full bool
 	// ArtistLookups caps GET /artists/{id} calls per run (0 disables them),
 	// since development mode has no batch lookup and quota is per developer
 	// account. Artists left over are looked up on later runs.
 	ArtistLookups int
+	// ForceArtistLookups keeps looking artists up even when Spotify appears
+	// to return no genres at all.
+	ForceArtistLookups bool
 
 	lookupsDone int
 }
 
 type StepResult struct {
-	Step     string         `json:"step"`
-	Counts   map[string]int `json:"counts"`
-	Requests int64          `json:"requests"`
-	Duration string         `json:"duration"`
-	Error    string         `json:"error,omitempty"`
+	Step       string         `json:"step"`
+	Counts     map[string]int `json:"counts"`
+	Warnings   []string       `json:"warnings,omitempty"`
+	Requests   int64          `json:"requests"`
+	Duration   string         `json:"duration"`
+	FinishedAt string         `json:"finished_at"`
+	Error      string         `json:"error,omitempty"`
+}
+
+// step collects one step's counts and warnings.
+type step struct {
+	counts   map[string]int
+	warnings []string
+}
+
+func (st *step) warn(format string, args ...any) {
+	st.warnings = append(st.warnings, fmt.Sprintf(format, args...))
 }
 
 func ValidateSteps(only []string) ([]string, error) {
@@ -73,33 +96,45 @@ func (s *Syncer) logf(format string, args ...any) {
 }
 
 // Run executes the given steps. A failing step is recorded and the next one
-// still runs, except after a rate-limit or quota error, which stops the run.
+// still runs, except after a rate-limit, quota or login error, which stops
+// the run (and, for rate limits, records when Spotify may be called again).
 func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) {
 	var results []StepResult
 	var errs []error
 	s.lookupsDone = 0
-	for _, step := range steps {
+	for _, name := range steps {
 		start := time.Now()
 		before := s.API.Requests()
-		counts := map[string]int{}
-		err := s.runStep(ctx, step, counts)
+		st := &step{counts: map[string]int{}}
+		for _, k := range stepKeys[name] {
+			st.counts[k] = 0
+		}
+		err := s.runStep(ctx, name, st)
 		res := StepResult{
-			Step:     step,
-			Counts:   counts,
-			Requests: s.API.Requests() - before,
-			Duration: time.Since(start).Round(time.Millisecond).String(),
+			Step:       name,
+			Counts:     st.counts,
+			Warnings:   st.warnings,
+			Requests:   s.API.Requests() - before,
+			Duration:   time.Since(start).Round(time.Millisecond).String(),
+			FinishedAt: store.Now(),
 		}
 		if err != nil {
 			res.Error = err.Error()
-			errs = append(errs, fmt.Errorf("%s: %w", step, err))
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
 		if serr := s.recordStep(ctx, res); serr != nil {
 			errs = append(errs, serr)
 		}
 		results = append(results, res)
-		s.logf("%-10s %s", step, summarize(res))
+		s.logf("%-10s %s", name, summarize(res))
 		var rl *spotify.RateLimitError
-		if errors.As(err, &rl) || errors.Is(err, spotify.ErrNotLoggedIn) || errors.Is(err, spotify.ErrReauth) || ctx.Err() != nil {
+		if errors.As(err, &rl) {
+			if serr := s.recordRateLimit(ctx, rl); serr != nil {
+				errs = append(errs, serr)
+			}
+			break
+		}
+		if errors.Is(err, spotify.ErrNotLoggedIn) || errors.Is(err, spotify.ErrReauth) || ctx.Err() != nil {
 			break
 		}
 	}
@@ -108,8 +143,10 @@ func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) 
 
 func summarize(r StepResult) string {
 	keys := make([]string, 0, len(r.Counts))
-	for k := range r.Counts {
-		keys = append(keys, k)
+	for k, v := range r.Counts {
+		if v != 0 {
+			keys = append(keys, k)
+		}
 	}
 	slices.Sort(keys)
 	parts := make([]string, 0, len(keys)+2)
@@ -117,32 +154,35 @@ func summarize(r StepResult) string {
 		parts = append(parts, fmt.Sprintf("%s=%d", k, r.Counts[k]))
 	}
 	parts = append(parts, fmt.Sprintf("requests=%d", r.Requests), r.Duration)
+	for _, w := range r.Warnings {
+		parts = append(parts, "warning: "+w)
+	}
 	if r.Error != "" {
 		parts = append(parts, "error: "+r.Error)
 	}
 	return strings.Join(parts, " ")
 }
 
-func (s *Syncer) runStep(ctx context.Context, step string, counts map[string]int) error {
-	switch step {
+func (s *Syncer) runStep(ctx context.Context, name string, st *step) error {
+	switch name {
 	case "library":
-		if err := s.syncSavedTracks(ctx, counts); err != nil {
+		if err := s.syncSavedTracks(ctx, st); err != nil {
 			return err
 		}
-		if err := s.syncSavedAlbums(ctx, counts); err != nil {
+		if err := s.syncSavedAlbums(ctx, st); err != nil {
 			return err
 		}
-		if err := s.syncFollowed(ctx, counts); err != nil {
+		if err := s.syncFollowed(ctx, st); err != nil {
 			return err
 		}
-		return s.lookupArtists(ctx, counts)
+		return s.lookupArtists(ctx, st)
 	case "playlists":
-		if err := s.syncPlaylists(ctx, counts); err != nil {
+		if err := s.syncPlaylists(ctx, st); err != nil {
 			return err
 		}
-		return s.lookupArtists(ctx, counts)
+		return s.lookupArtists(ctx, st)
 	}
-	return fmt.Errorf("unknown step %q", step)
+	return fmt.Errorf("unknown step %q", name)
 }
 
 func (s *Syncer) recordStep(ctx context.Context, r StepResult) error {
@@ -151,55 +191,103 @@ func (s *Syncer) recordStep(ctx context.Context, r StepResult) error {
 		return err
 	}
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		now := store.Now()
 		if err := store.SetState(ctx, tx, "step."+r.Step+".last_run", string(data)); err != nil {
 			return err
 		}
 		if r.Error == "" {
-			return store.SetState(ctx, tx, "step."+r.Step+".ok_at", now)
+			return store.SetState(ctx, tx, "step."+r.Step+".ok_at", r.FinishedAt)
 		}
 		return nil
 	})
 }
 
+// recordRateLimit remembers when Spotify may be called again, so the next
+// run (scheduled or not) does not spend quota during a lockout. Without a
+// Retry-After, quota lockouts wait an hour and rate limits a minute.
+func (s *Syncer) recordRateLimit(ctx context.Context, rl *spotify.RateLimitError) error {
+	wait := rl.RetryAfter
+	if wait == 0 {
+		wait = time.Minute
+		if rl.Quota {
+			wait = time.Hour
+		}
+	}
+	until := time.Now().Add(wait).UTC().Format(time.RFC3339)
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := store.SetState(ctx, tx, "ratelimit.until", until); err != nil {
+			return err
+		}
+		return store.SetState(ctx, tx, "ratelimit.reason", rl.Error())
+	})
+}
+
+// RateLimitedUntil returns the time before which Spotify asked not to be
+// called, if that time is still in the future.
+func RateLimitedUntil(ctx context.Context, db *store.DB) (time.Time, string, error) {
+	v, err := db.GetState(ctx, "ratelimit.until")
+	if err != nil || v == "" {
+		return time.Time{}, "", err
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil || !t.After(time.Now()) {
+		return time.Time{}, "", nil
+	}
+	reason, err := db.GetState(ctx, "ratelimit.reason")
+	return t, reason, err
+}
+
+// skippable reports whether err concerns a single item (bad ID, gone,
+// forbidden), so the step can record it and move on.
+func skippable(err error) bool {
+	var ae *spotify.APIError
+	return errors.As(err, &ae) && (ae.Status == 400 || ae.Status == 403 || ae.Status == 404)
+}
+
 // lookupArtists fetches full artist objects (genres, images) for artists
 // seen only in simplified form, one request each.
-func (s *Syncer) lookupArtists(ctx context.Context, counts map[string]int) error {
-	if remaining := s.ArtistLookups - s.lookupsDone; remaining > 0 {
-		ids, err := s.DB.ArtistsToFetch(ctx, remaining)
+func (s *Syncer) lookupArtists(ctx context.Context, st *step) error {
+	defer func() {
+		if left, err := s.DB.CountArtistsToFetch(ctx); err == nil {
+			st.counts["artists_pending"] = left
+		}
+	}()
+	remaining := s.ArtistLookups - s.lookupsDone
+	if remaining <= 0 {
+		return nil
+	}
+	if !s.ForceArtistLookups {
+		empty, err := s.DB.GenresLookEmpty(ctx)
 		if err != nil {
 			return err
 		}
-		if err := s.fetchArtists(ctx, ids, counts); err != nil {
-			return err
+		if empty {
+			st.counts["artist_lookups_skipped"] = 1
+			return nil
 		}
 	}
-	left, err := s.DB.CountArtistsToFetch(ctx)
+	ids, err := s.DB.ArtistsToFetch(ctx, remaining)
 	if err != nil {
 		return err
 	}
-	counts["artists_pending"] = left
-	return nil
-}
-
-func (s *Syncer) fetchArtists(ctx context.Context, ids []string, counts map[string]int) error {
 	for _, id := range ids {
 		a, err := s.API.Artist(ctx, id)
 		s.lookupsDone++
-		counts["artist_lookups"]++
-		if spotify.IsNotFound(err) {
-			if err := store.MarkArtistMissing(ctx, s.DB, id); err != nil {
-				return err
+		st.counts["artist_lookups"]++
+		switch {
+		case spotify.IsNotFound(err):
+			err = store.MarkArtistMissing(ctx, s.DB, id)
+		case skippable(err):
+			st.warn("artist %s: %v", id, err)
+			err = store.MarkLookupFailed(ctx, s.DB, id)
+		case err != nil:
+			return err
+		default:
+			if a.ID == "" {
+				a.ID = id
 			}
-			continue
+			err = store.UpsertArtist(ctx, s.DB, a)
 		}
 		if err != nil {
-			return err
-		}
-		if a.ID == "" {
-			a.ID = id
-		}
-		if err := store.UpsertArtist(ctx, s.DB, a); err != nil {
 			return err
 		}
 	}

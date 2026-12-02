@@ -40,7 +40,7 @@ func newEnv(t *testing.T) *env {
 		Tokens:  &spotify.TokenStore{Path: tokPath, Auth: &spotify.Auth{ClientID: "c", AccountsURL: fake.AccountsURL()}},
 		Sleep:   func(context.Context, time.Duration) error { return nil },
 	}
-	return &env{fake: fake, db: db, s: &syncer.Syncer{DB: db, API: client, ArtistLookups: 100}}
+	return &env{fake: fake, db: db, s: &syncer.Syncer{DB: db, API: client, ArtistLookups: 100, ForceArtistLookups: true}}
 }
 
 func (e *env) run(t *testing.T, steps ...string) []syncer.StepResult {
@@ -331,5 +331,233 @@ func TestValidateSteps(t *testing.T) {
 	}
 	if _, err := syncer.ValidateSteps([]string{"bogus"}); err == nil {
 		t.Fatal("bogus step accepted")
+	}
+}
+
+func (e *env) savedSet(t *testing.T) map[string]bool {
+	t.Helper()
+	rows, err := e.db.Query(`SELECT track_id FROM saved_tracks`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		rows.Scan(&id)
+		out[id] = true
+	}
+	return out
+}
+
+func (e *env) requestsSince(n int, prefix string) []string {
+	var out []string
+	for _, r := range e.fake.RequestLog()[n:] {
+		if strings.HasPrefix(r, prefix) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func TestNullSavedEntriesDoNotForceFullPasses(t *testing.T) {
+	e := newEnv(t)
+	ids := e.fake.AddSynthTracks(120)
+	for i, id := range ids {
+		e.fake.SavedTracks = append(e.fake.SavedTracks, fakespotify.Saved{ID: id, AddedAt: savedAt(i + 2)})
+	}
+	// A saved entry whose track Spotify returns as null, at the top.
+	e.fake.SavedTracks = append([]fakespotify.Saved{{ID: "0000000000000000000000", AddedAt: savedAt(1)}}, e.fake.SavedTracks...)
+	e.run(t, "library")
+	got := e.requestsSince(0, "GET /v1/me/tracks")
+	want := []string{"offset=0", "offset=50", "offset=100"}
+	if len(got) != 3 {
+		t.Fatalf("requests = %v", got)
+	}
+	for i, w := range want {
+		if !strings.Contains(got[i], w) {
+			t.Fatalf("page %d = %s, want %s", i, got[i], w)
+		}
+	}
+	for range 2 {
+		before := len(e.fake.RequestLog())
+		res := e.run(t, "library")
+		if n := len(e.requestsSince(before, "GET /v1/me/tracks")); n != 1 {
+			t.Fatalf("unchanged run read %d pages: %v", n, res[0].Counts)
+		}
+	}
+	if n := len(e.savedSet(t)); n != 120 {
+		t.Fatalf("saved = %d", n)
+	}
+}
+
+func TestFullPageOfNullEntriesKeepsTheRest(t *testing.T) {
+	e := newEnv(t)
+	ids := e.fake.AddSynthTracks(60)
+	for i := range 50 {
+		e.fake.SavedTracks = append(e.fake.SavedTracks, fakespotify.Saved{ID: fmt.Sprintf("gone%018d", i), AddedAt: savedAt(i + 1)})
+	}
+	for i, id := range ids {
+		e.fake.SavedTracks = append(e.fake.SavedTracks, fakespotify.Saved{ID: id, AddedAt: savedAt(i + 100)})
+	}
+	e.run(t, "library")
+	if n := len(e.savedSet(t)); n != 60 {
+		t.Fatalf("saved = %d, want 60", n)
+	}
+}
+
+func TestUnsaveDuringFullPassDoesNotDropOtherTracks(t *testing.T) {
+	e := newEnv(t)
+	ids := e.fake.AddSynthTracks(120)
+	for i, id := range ids {
+		e.fake.SavedTracks = append(e.fake.SavedTracks, fakespotify.Saved{ID: id, AddedAt: savedAt(i + 1)})
+	}
+	e.run(t, "library")
+	// During a --full run, after the first page is served, the user unsaves
+	// an item from that page: every later item shifts up by one.
+	fired := false
+	e.fake.Lock()
+	e.fake.OnRequest = func(method, path string) {
+		if path == "/v1/me/tracks" && !fired && len(e.fake.Requests) > 0 && strings.Contains(e.fake.Requests[len(e.fake.Requests)-1], "offset=50") {
+			fired = true
+			e.fake.SavedTracks = append(e.fake.SavedTracks[:10:10], e.fake.SavedTracks[11:]...)
+		}
+	}
+	e.fake.Unlock()
+	e.s.Full = true
+	before := len(e.fake.RequestLog())
+	e.run(t, "library")
+	e.s.Full = false
+	if !fired {
+		t.Fatal("hook never fired")
+	}
+	if n := len(e.requestsSince(before, "GET /v1/me/tracks")); n != 6 {
+		t.Fatalf("pages = %d; want an inconsistent pass and a retry (3+3)", n)
+	}
+	want := map[string]bool{}
+	e.fake.Lock()
+	for _, sv := range e.fake.SavedTracks {
+		want[sv.ID] = true
+	}
+	e.fake.Unlock()
+	got := e.savedSet(t)
+	if len(got) != len(want) {
+		t.Fatalf("saved = %d, want %d", len(got), len(want))
+	}
+	for id := range want {
+		if !got[id] {
+			t.Fatalf("still-saved track %s was deleted", id)
+		}
+	}
+}
+
+func TestFullRewritesKnownRows(t *testing.T) {
+	e := newEnv(t)
+	e.fake.SavedTracks = []fakespotify.Saved{{ID: fakespotify.TrackKerala, AddedAt: savedAt(1)}}
+	e.run(t, "library")
+	e.fake.Lock()
+	e.fake.Tracks[fakespotify.TrackKerala] = []byte(strings.Replace(string(e.fake.Tracks[fakespotify.TrackKerala]), `"name": "Kerala"`, `"name": "Kerala (Remastered)"`, 1))
+	e.fake.Unlock()
+	e.run(t, "library")
+	if n := e.count(t, `SELECT count(*) FROM tracks WHERE name = 'Kerala (Remastered)'`); n != 0 {
+		t.Fatal("incremental run should not rewrite known rows")
+	}
+	e.s.Full = true
+	e.run(t, "library")
+	if n := e.count(t, `SELECT count(*) FROM tracks WHERE name = 'Kerala (Remastered)'`); n != 1 {
+		t.Fatal("--full did not refresh the track")
+	}
+}
+
+func TestPlaylistEditedDuringFetchIsStoredUnderTheRightSnapshot(t *testing.T) {
+	e := newEnv(t)
+	e.fake.Playlists = playlistsFixture()
+	fired := false
+	e.fake.OnRequest = func(method, path string) {
+		if path == "/v1/playlists/6aWdjOr3Bf3yLeNhHnXmV1/items" && !fired {
+			fired = true
+			p := e.fake.Playlist("6aWdjOr3Bf3yLeNhHnXmV1")
+			p.Items = p.Items[:1]
+			p.Snapshot = "snapEdited"
+		}
+	}
+	e.run(t, "playlists")
+	if !fired {
+		t.Fatal("hook never fired")
+	}
+	if n := e.count(t, `SELECT count(*) FROM playlist_items WHERE snapshot_id = 'snapA'`); n != 0 {
+		t.Fatalf("edited content stored under the stale snapshot (%d rows)", n)
+	}
+	if n := e.count(t, `SELECT count(*) FROM playlist_current WHERE snapshot_id = 'snapEdited'`); n != 1 {
+		t.Fatalf("current items = %d", n)
+	}
+}
+
+func TestUnreadablePlaylistIsSkipped(t *testing.T) {
+	e := newEnv(t)
+	e.fake.Playlists = append(playlistsFixture()[:1], &fakespotify.Playlist{ID: "2bOther0000000000000000", Name: "Other", OwnerID: fakespotify.MeID, Snapshot: "o1",
+		Items: []fakespotify.Item{{URI: spotify.TrackURI(fakespotify.TrackComing)}}})
+	e.fake.Queue("GET", "/v1/playlists/6aWdjOr3Bf3yLeNhHnXmV1/items", fakespotify.Response{Status: 404, Body: string(fakespotify.Fixture("error_404.json"))})
+	res := e.run(t, "playlists")
+	if c := res[0].Counts; c["playlist_errors"] != 1 || c["playlists_updated"] != 1 || len(res[0].Warnings) != 1 {
+		t.Fatalf("result = %+v", res[0])
+	}
+	if n := e.count(t, `SELECT count(*) FROM playlist_current WHERE playlist_id = '2bOther0000000000000000'`); n != 1 {
+		t.Fatal("later playlist not synced")
+	}
+	// Next run retries the one that failed.
+	res = e.run(t, "playlists")
+	if c := res[0].Counts; c["playlist_errors"] != 0 || c["playlists_updated"] != 1 {
+		t.Fatalf("retry counts = %v", c)
+	}
+}
+
+func TestFailingArtistLookupGoesToTheBack(t *testing.T) {
+	e := newEnv(t)
+	e.fake.SavedTracks = []fakespotify.Saved{
+		{ID: fakespotify.TrackKerala, AddedAt: savedAt(1)},
+		{ID: fakespotify.TrackComing, AddedAt: savedAt(2)},
+	}
+	e.fake.Queue("GET", "/v1/artists/"+fakespotify.ArtistBonobo, fakespotify.Response{Status: 400, Body: `{"error":{"status":400,"message":"invalid id"}}`})
+	res := e.run(t, "library")
+	if c := res[0].Counts; c["artist_lookups"] != 2 || c["artists_pending"] != 1 || len(res[0].Warnings) != 1 {
+		t.Fatalf("result = %+v", res[0])
+	}
+	res = e.run(t, "library")
+	if c := res[0].Counts; c["artist_lookups"] != 1 || c["artists_pending"] != 0 {
+		t.Fatalf("retry counts = %v", c)
+	}
+}
+
+func TestEmptyGenresStopLookupsUnlessForced(t *testing.T) {
+	e := newEnv(t)
+	ids := e.fake.AddSynthTracks(30)
+	for i, id := range ids {
+		e.fake.Followed = append(e.fake.Followed, fakespotify.SynthArtistID(id))
+		_ = i
+	}
+	e.fake.SavedTracks = []fakespotify.Saved{{ID: fakespotify.TrackKerala, AddedAt: savedAt(1)}}
+	e.fake.ArtistGenresEmpty = true
+	e.s.ForceArtistLookups = false
+	res := e.run(t, "library")
+	if c := res[0].Counts; c["artist_lookups"] != 0 || c["artist_lookups_skipped"] != 1 || c["artists_pending"] != 1 {
+		t.Fatalf("counts = %v", c)
+	}
+	e.s.ForceArtistLookups = true
+	res = e.run(t, "library")
+	if c := res[0].Counts; c["artist_lookups"] != 1 {
+		t.Fatalf("forced counts = %v", c)
+	}
+}
+
+func TestRateLimitIsRemembered(t *testing.T) {
+	e := newEnv(t)
+	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json"))})
+	if _, err := e.s.Run(context.Background(), []string{"library"}); err == nil {
+		t.Fatal("expected error")
+	}
+	until, reason, err := syncer.RateLimitedUntil(context.Background(), e.db)
+	if err != nil || until.Before(time.Now().Add(50*time.Minute)) || !strings.Contains(reason, "quota") {
+		t.Fatalf("until=%v reason=%q err=%v", until, reason, err)
 	}
 }
