@@ -418,6 +418,9 @@ func TestSyncShowSQLSchema(t *testing.T) {
 func TestSyncLockPreventsOverlap(t *testing.T) {
 	e := newCLI(t)
 	e.login()
+	old := lockWait
+	lockWait = 0
+	t.Cleanup(func() { lockWait = old })
 	unlock, err := fsutil.Lock(context.Background(), e.paths.SyncLock(), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -701,11 +704,12 @@ func TestScheduleInstallStatusUninstall(t *testing.T) {
 func TestScheduleNeedsMacOS(t *testing.T) {
 	e := newCLI(t)
 	e.goos = "linux"
+	e.exe = writeExe(t, filepath.Join(e.home, "50%", "spindle"))
 	t.Setenv("XDG_DATA_HOME", "/data dir")
 	r := e.fail("schedule", "install")
-	want := `0 * * * * XDG_DATA_HOME='/data dir' /opt/homebrew/Cellar/spindle/1.0.0/bin/spindle sync --quiet --backup >> ` + e.paths.LogFile() + ` 2>&1`
-	if r.code != exitUnsupported || !strings.Contains(r.stderr, "only works on macOS") || !strings.Contains(r.stderr, want) ||
-		!strings.Contains(r.stderr, "fix: (crontab -l 2>/dev/null; echo '0 * * * * XDG_DATA_HOME='\\''/data dir'\\'' /opt/homebrew/Cellar/spindle/1.0.0/bin/spindle") {
+	want := `0 * * * * XDG_DATA_HOME='/data dir' '` + filepath.Join(e.home, `50\%`, "spindle") + `' sync --quiet --backup >> ` + e.paths.LogFile() + ` 2>&1`
+	fix := `fix: (crontab -l 2>/dev/null | grep -vF ' sync --quiet --backup'; echo '0 * * * * XDG_DATA_HOME='\''/data dir'\'' '\''`
+	if r.code != exitUnsupported || !strings.Contains(r.stderr, "only works on macOS") || !strings.Contains(r.stderr, want) || !strings.Contains(r.stderr, fix) {
 		t.Fatalf("linux: %s", r.stderr)
 	}
 	var st struct {
@@ -715,6 +719,14 @@ func TestScheduleNeedsMacOS(t *testing.T) {
 	e.jsonOK(&st, "schedule", "status")
 	if st.Supported || st.CronLine != want {
 		t.Fatalf("linux status = %+v", st)
+	}
+	r = e.fail("schedule", "uninstall")
+	if r.code != exitUnsupported || !strings.Contains(r.stderr, "fix: crontab -l | grep -vF ' sync --quiet --backup' | crontab -") || strings.Contains(r.stderr, "echo") {
+		t.Fatalf("linux uninstall: %s", r.stderr)
+	}
+	e.exe = writeExe(t, filepath.Join(e.home, "go-build1", "exe", "spindle"))
+	if r := e.fail("schedule", "install"); r.code != exitUsage || !strings.Contains(r.stderr, "temporary build") {
+		t.Fatalf("linux go run: %s", r.stderr)
 	}
 }
 
@@ -1172,5 +1184,66 @@ func TestResolveReadsStdin(t *testing.T) {
 	e.stdin = "\n"
 	if r := e.fail("resolve", "-"); r.code != exitUsage || !strings.Contains(r.stderr, "no queries") {
 		t.Fatalf("empty stdin: %d %s", r.code, r.stderr)
+	}
+}
+
+func TestFindPunctuationOnly(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	var res struct {
+		Total int `json:"total"`
+	}
+	e.jsonOK(&res, "find", "!!!")
+	if res.Total != 0 {
+		t.Fatalf("punctuation-only query matched %d items", res.Total)
+	}
+}
+
+func TestQuietErrorsStampEveryLine(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429.json")), Header: map[string]string{"Retry-After": "600"}})
+	r := e.run("sync", "--quiet", "--full")
+	for _, l := range strings.Split(strings.TrimSpace(r.stderr), "\n") {
+		if _, err := time.Parse(time.RFC3339, strings.Fields(l)[0]); err != nil {
+			t.Fatalf("unstamped line %q in:\n%s", l, r.stderr)
+		}
+	}
+}
+
+func TestProfileAndTopTagsEdgeData(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	e.exec(`UPDATE saved_tracks SET added_at = ''`)
+	e.exec(`INSERT INTO playlists (id, name, owner_id, snapshot_id, public, collaborative, managed) SELECT 'empty00000000000000000', 'Empty', owner_id, 's', 0, 0, 0 FROM playlists LIMIT 1`)
+	e.ok("profile")
+	var p struct {
+		Playlists struct {
+			Items []struct {
+				Name  string `json:"name"`
+				Count *int   `json:"count"`
+			} `json:"items"`
+		} `json:"playlists_by_size"`
+	}
+	e.jsonOK(&p, "profile")
+	for _, it := range p.Playlists.Items {
+		if it.Name == "Empty" && (it.Count == nil || *it.Count != 0) {
+			t.Fatalf("empty playlist count = %v", it.Count)
+		}
+	}
+	e.exec(`INSERT INTO top_captures (kind, range, captured_at, size) VALUES ('artist', 'medium_term', '2099-01-01T00:00:00.000Z', 0)`)
+	var tags struct {
+		Note    string `json:"note"`
+		Artists int    `json:"top_artists"`
+	}
+	e.jsonOK(&tags, "top", "tags")
+	if tags.Artists != 0 || !strings.Contains(tags.Note, "Spotify returned no top artists") {
+		t.Fatalf("empty capture = %+v", tags)
 	}
 }

@@ -193,7 +193,7 @@ func TestProfileOnEmptyAndSeededLibrary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.SavedTracks != 1 || p.Plays != 1 || p.Plays7d != 1 || len(p.OnRepeat.Items) != 1 || p.OnRepeat.Items[0].Count != 1 || len(p.Affinity.Items) == 0 || p.Affinity.Items[0].Score <= 0 || len(p.Decades.Items) == 0 {
+	if p.SavedTracks != 1 || p.Plays != 1 || p.Plays7d != 1 || len(p.OnRepeat.Items) != 1 || *p.OnRepeat.Items[0].Count != 1 || len(p.Affinity.Items) == 0 || p.Affinity.Items[0].Score <= 0 || len(p.Decades.Items) == 0 {
 		t.Fatalf("profile = %+v", p)
 	}
 }

@@ -8,13 +8,14 @@ import (
 )
 
 // ProfileItem is one entry of a profile section. Rank is set for top items,
-// Count for counted sections, Score for affinity, SavedAt for recent saves.
+// Count for counted sections (zero included), Score for affinity and tags,
+// SavedAt for recent saves.
 type ProfileItem struct {
 	ID      string  `json:"id,omitempty"`
 	Name    string  `json:"name"`
 	Detail  string  `json:"detail,omitempty"`
 	Rank    int     `json:"rank,omitempty"`
-	Count   int     `json:"count,omitempty"`
+	Count   *int    `json:"count,omitempty"`
 	Score   float64 `json:"score,omitempty"`
 	SavedAt string  `json:"saved_at,omitempty"`
 }
@@ -87,7 +88,8 @@ func section(ctx context.Context, q Querier, kind valueKind, countQuery, listQue
 		case asRank:
 			it.Rank = int(toFloat(value))
 		case asCount:
-			it.Count = int(toFloat(value))
+			n := int(toFloat(value))
+			it.Count = &n
 		case asScore:
 			it.Score = toFloat(value)
 		case asSavedAt:

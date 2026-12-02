@@ -310,6 +310,16 @@ func (a *app) syncStatusCmd() *cobra.Command {
 	}
 }
 
+// localDate renders the local date of an RFC 3339 timestamp, or s itself
+// when it does not parse.
+func localDate(s string) string {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return s
+	}
+	return t.Local().Format("2006-01-02")
+}
+
 // localTime renders an RFC 3339 timestamp in local time, or "" for "".
 func localTime(s string) string {
 	t, err := time.Parse(time.RFC3339Nano, s)

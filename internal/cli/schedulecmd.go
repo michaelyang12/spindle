@@ -27,13 +27,19 @@ func (a *app) scheduleCmd() *cobra.Command {
 	return cmd
 }
 
+// cronMarker identifies spindle's line in a crontab.
+var cronMarker = " " + strings.Join(scheduledArgs, " ")
+
 func (a *app) requireLaunchd() (*schedule.Launchd, error) {
 	if a.goos != "darwin" {
-		line := a.cronLine()
+		line, err := a.cronLine()
+		if err != nil {
+			return nil, err
+		}
 		return nil, &cliError{
 			err:  fmt.Errorf("spindle schedule uses launchd and only works on macOS (this is %s)", a.goos),
-			fix:  "(crontab -l 2>/dev/null; echo " + shellQuote(line) + ") | crontab -",
-			note: "the fix adds an hourly cron job instead: " + line,
+			fix:  "(crontab -l 2>/dev/null | grep -vF " + shellQuote(cronMarker) + "; echo " + shellQuote(line) + ") | crontab -",
+			note: "the fix adds an hourly cron job instead (replacing any earlier spindle line): " + line,
 			code: exitUnsupported,
 		}
 	}
@@ -42,11 +48,15 @@ func (a *app) requireLaunchd() (*schedule.Launchd, error) {
 
 // cronLine is the crontab entry equivalent to the launchd job. cron runs
 // with a minimal PATH and environment, so the binary path is absolute and
-// the XDG variables in effect are passed on.
-func (a *app) cronLine() string {
-	program := "spindle"
-	if exe, err := a.executable(); err == nil {
-		program = schedule.ResolveProgram(exe)
+// the XDG variables in effect are passed on; cron reads % as a newline.
+func (a *app) cronLine() (string, error) {
+	exe, err := a.executable()
+	if err != nil {
+		return "", err
+	}
+	program, err := checkProgram(schedule.ResolveProgram(exe))
+	if err != nil {
+		return "", err
 	}
 	parts := []string{"0 * * * *"}
 	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
@@ -57,7 +67,7 @@ func (a *app) cronLine() string {
 	parts = append(parts, shellQuote(program))
 	parts = append(parts, scheduledArgs...)
 	parts = append(parts, ">>", shellQuote(a.paths.LogFile()), "2>&1")
-	return strings.Join(parts, " ")
+	return strings.ReplaceAll(strings.Join(parts, " "), "%", `\%`), nil
 }
 
 // checkProgram makes sure launchd can start program: an absolute path to an
@@ -174,7 +184,15 @@ func (a *app) scheduleUninstallCmd() *cobra.Command {
 		Short: "Stop and remove the launchd job",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			l, err := a.requireLaunchd()
+			if a.goos != "darwin" {
+				return &cliError{
+					err:  fmt.Errorf("spindle schedule uses launchd, which %s does not have, so there is no job to uninstall", a.goos),
+					fix:  "crontab -l | grep -vF " + shellQuote(cronMarker) + " | crontab -",
+					note: "the fix removes a spindle cron line, if you added one",
+					code: exitUnsupported,
+				}
+			}
+			l, err := a.launchd()
 			if err != nil {
 				return err
 			}
@@ -202,12 +220,16 @@ func (a *app) scheduleStatusCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if a.goos != "darwin" {
+				line, err := a.cronLine()
+				if err != nil {
+					return err
+				}
 				if a.jsonOut {
-					return a.writeJSON(map[string]any{"supported": false, "schedule": nil, "cron_line": a.cronLine(), "log": a.paths.LogFile()})
+					return a.writeJSON(map[string]any{"supported": false, "schedule": nil, "cron_line": line, "log": a.paths.LogFile()})
 				}
 				a.printFields(
 					"schedule", "not supported on "+a.goos+" (launchd is macOS only)",
-					"cron line", a.cronLine(),
+					"cron line", line,
 					"log", a.paths.LogFile(),
 				)
 				return nil

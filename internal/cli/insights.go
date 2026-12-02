@@ -63,7 +63,7 @@ func writeProfile(w io.Writer, p *store.Profile) {
 	fmt.Fprintf(w, "- %d liked songs, %d saved albums, %d followed artists\n", p.SavedTracks, p.SavedAlbums, p.Followed)
 	fmt.Fprintf(w, "- %d playlists you own (%d managed by spindle)\n", p.Playlists, p.Managed)
 	if p.Plays > 0 {
-		fmt.Fprintf(w, "- %d plays recorded since %s, %d in the last 7 days\n", p.Plays, localTime(p.FirstPlay)[:10], p.Plays7d)
+		fmt.Fprintf(w, "- %d plays recorded since %s, %d in the last 7 days\n", p.Plays, localDate(p.FirstPlay), p.Plays7d)
 	}
 	for _, r := range store.TopRanges {
 		section(w, "Top artists, "+rangeLabels[r], p.TopArtists[r], func(it store.ProfileItem) string {
@@ -79,28 +79,28 @@ func writeProfile(w io.Writer, p *store.Profile) {
 		}
 	}
 	section(w, "On repeat (plays, last 30 days)", p.OnRepeat, func(it store.ProfileItem) string {
-		return fmt.Sprintf("- %s - %s (%d)", it.Detail, it.Name, it.Count)
+		return fmt.Sprintf("- %s - %s (%d)", it.Detail, it.Name, *it.Count)
 	})
 	section(w, "Most-liked artists (liked songs)", p.MostLiked, func(it store.ProfileItem) string {
-		return withDetail(fmt.Sprintf("- %s (%d)", it.Name, it.Count), it.Detail)
+		return withDetail(fmt.Sprintf("- %s (%d)", it.Name, *it.Count), it.Detail)
 	})
 	section(w, "Last.fm tags (liked songs, weighted)", p.Tags, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s (%.1f)", it.Name, it.Score)
 	})
 	section(w, "Spotify genres (liked songs)", p.Genres, func(it store.ProfileItem) string {
-		return fmt.Sprintf("- %s (%d)", it.Name, it.Count)
+		return fmt.Sprintf("- %s (%d)", it.Name, *it.Count)
 	})
 	section(w, "Decades (liked songs)", p.Decades, func(it store.ProfileItem) string {
-		return fmt.Sprintf("- %s: %d", it.Name, it.Count)
+		return fmt.Sprintf("- %s: %d", it.Name, *it.Count)
 	})
 	section(w, "Highest affinity tracks", p.Affinity, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s - %s (%.2f)", it.Detail, it.Name, it.Score)
 	})
 	section(w, "Recently liked", p.RecentSaves, func(it store.ProfileItem) string {
-		return fmt.Sprintf("- %s - %s (%s)", it.Detail, it.Name, localTime(it.SavedAt)[:10])
+		return fmt.Sprintf("- %s - %s (%s)", it.Detail, it.Name, localDate(it.SavedAt))
 	})
 	section(w, "Playlists by size", p.PlaylistSizes, func(it store.ProfileItem) string {
-		return withDetail(fmt.Sprintf("- %s (%d items)", it.Name, it.Count), it.Detail)
+		return withDetail(fmt.Sprintf("- %s (%d items)", it.Name, *it.Count), it.Detail)
 	})
 	if len(p.Gaps) > 0 {
 		fmt.Fprintf(w, "\n## Missing data\n\n")
@@ -224,7 +224,10 @@ previous capture: +3 means up three places, new means not in it.`,
 			if tags.CapturedAt == "" {
 				return neverCaptured("artist", r)
 			}
-			if tags.Total == 0 {
+			switch {
+			case tags.Artists == 0:
+				tags.Note = fmt.Sprintf("Spotify returned no top artists for the %s (checked %s)", rangeLabels[r], localTime(tags.CapturedAt))
+			case tags.Total == 0:
 				tags.Note = "your top artists have no Last.fm tags or Spotify genres stored: run spindle sync --only tags (needs lastfm_api_key); Spotify may return no genres in development mode"
 			}
 			if a.jsonOut {

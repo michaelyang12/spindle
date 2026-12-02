@@ -242,15 +242,20 @@ func (a *app) printError(err error, cmdPath string) int {
 		enc.Encode(e)
 		return e.Code
 	}
-	fmt.Fprintf(a.stderr, "%serror: %s\n", a.logStamp, e.Error)
+	line := func(format string, args ...any) {
+		for _, l := range strings.Split(fmt.Sprintf(format, args...), "\n") {
+			fmt.Fprintf(a.stderr, "%s%s\n", a.logStamp, l)
+		}
+	}
+	line("error: %s", e.Error)
 	for _, c := range e.Candidates {
-		fmt.Fprintf(a.stderr, "  %s  %s\n", c.ID, c.Label)
+		line("  %s  %s", c.ID, c.Label)
 	}
 	if e.Note != "" {
-		fmt.Fprintf(a.stderr, "note: %s\n", e.Note)
+		line("note: %s", e.Note)
 	}
 	if e.Fix != "" {
-		fmt.Fprintf(a.stderr, "fix: %s\n", e.Fix)
+		line("fix: %s", e.Fix)
 	}
 	return e.Code
 }

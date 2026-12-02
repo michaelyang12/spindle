@@ -85,7 +85,9 @@ type TagList struct {
 	Range string `json:"range"`
 	// CapturedAt is the top-artists capture the tags are computed from.
 	CapturedAt string `json:"captured_at,omitempty"`
-	Note       string `json:"note,omitempty"`
+	// Artists is how many top artists that capture holds.
+	Artists int    `json:"top_artists"`
+	Note    string `json:"note,omitempty"`
 	List[TagScore]
 }
 
@@ -112,6 +114,10 @@ func TopTags(ctx context.Context, q Querier, rng string, limit int, hint string)
 		return nil, err
 	}
 	out.CapturedAt = latest.String
+	if err := q.QueryRowContext(ctx, `SELECT coalesce(max(size), 0) FROM top_captures WHERE kind = 'artist' AND range = ? AND captured_at = ?`,
+		rng, latest.String).Scan(&out.Artists); err != nil {
+		return nil, err
+	}
 	list, err := topTags(ctx, q, rng, limit, hint)
 	out.List = list
 	return out, err
@@ -194,9 +200,13 @@ func creditMatch(table, key, idExpr string) string {
 // by saved tracks, albums saved first, playlists managed first. When more
 // matches exist than limit, the shown rows are shared fairly across types.
 func Find(ctx context.Context, q Querier, words, types []string, limit int, hint string) (List[FindResult], error) {
-	words = slices.DeleteFunc(slices.Clone(words), func(w string) bool {
+	// Punctuation-only words such as the "-" in "artist - title" match
+	// nothing useful, unless the whole query is punctuation (the band !!!).
+	if real := slices.DeleteFunc(slices.Clone(words), func(w string) bool {
 		return !strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) })
-	})
+	}); len(real) > 0 {
+		words = real
+	}
 	var uniq []string
 	for _, t := range types {
 		if !slices.Contains(uniq, t) {
