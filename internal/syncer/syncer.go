@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/michaelyang12/spindle/internal/lastfm"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 )
@@ -18,7 +19,7 @@ import (
 // Steps lists the sync steps in the order they run. plays goes first: it is
 // one request, and the only data Spotify forgets (after 50 plays), so a rate
 // limit hit later in the run must not cost it.
-var Steps = []string{"plays", "library", "playlists", "top"}
+var Steps = []string{"plays", "library", "playlists", "top", "tags"}
 
 // stepKeys lists every count a step reports, so its JSON always has them.
 var stepKeys = map[string][]string{
@@ -27,6 +28,7 @@ var stepKeys = map[string][]string{
 	"playlists": {"playlists", "playlists_updated", "playlists_removed", "playlist_errors", "artist_lookups", "artist_lookups_skipped", "artists_pending"},
 	"plays":     {"plays", "plays_added", "plays_maybe_missed", "artist_lookups", "artist_lookups_skipped", "artists_pending"},
 	"top":       {"top_captures", "top_skipped", "artist_lookups", "artist_lookups_skipped", "artists_pending"},
+	"tags":      {"artist_tags_fetched", "track_tags_fetched", "tags_not_found", "tag_errors", "artists_untagged", "tracks_untagged", "lastfm_requests", "tags_skipped"},
 }
 
 const DefaultArtistLookups = store.DefaultArtistLookups
@@ -46,6 +48,11 @@ type Syncer struct {
 	// ForceArtistLookups keeps looking artists up even when Spotify appears
 	// to return no genres at all.
 	ForceArtistLookups bool
+	// LastFM fetches tags in the tags step; nil skips it with a warning.
+	LastFM *lastfm.Client
+	// TagLookups caps Last.fm tag lookups per run (artists first, then
+	// tracks).
+	TagLookups int
 
 	lookupsDone int
 }
@@ -214,6 +221,8 @@ func (s *Syncer) runStep(ctx context.Context, name string, st *step) error {
 			return err
 		}
 		return s.lookupArtists(ctx, st)
+	case "tags":
+		return s.syncTags(ctx, st)
 	}
 	return fmt.Errorf("unknown step %q", name)
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/michaelyang12/spindle/internal/fsutil"
+	"github.com/michaelyang12/spindle/internal/lastfm"
 	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
@@ -27,8 +28,9 @@ const (
 var lockWait = 3 * time.Second
 
 type syncOptions struct {
-	full, force, quiet bool
-	lookups            int
+	full, force, quiet  bool
+	lookups, tagLookups int
+	lastfm              *lastfm.Client
 }
 
 // runSync runs the steps unless Spotify asked for a back-off, filling
@@ -57,6 +59,8 @@ func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, 
 		Full:               o.full,
 		ArtistLookups:      o.lookups,
 		ForceArtistLookups: cmd.Flags().Changed("artist-lookups"),
+		LastFM:             o.lastfm,
+		TagLookups:         o.tagLookups,
 	}
 	results, runErr := s.Run(ctx, steps)
 	out["steps"] = results
@@ -81,14 +85,16 @@ func rotateLog(path string, max int64) {
 func (a *app) syncCmd() *cobra.Command {
 	var only []string
 	var full, quiet, force, backup bool
-	var lookups int
+	var lookups, tagLookups int
 	cmd := &cobra.Command{
 		Use:   "sync",
 		Short: "Copy your Spotify library into the local database",
 		Long: `Syncs incrementally: saved items stop at the first one already stored,
 playlists are re-read only when their snapshot changed, and top items are
-captured at most every 20 hours. --full re-reads and rewrites everything and
-removes what Spotify no longer lists.
+captured at most every 20 hours. The tags step looks up Last.fm tags for
+artists and tracks not yet tagged (a few hundred per run; needs a Last.fm API
+key). --full re-reads and rewrites everything and removes what Spotify no
+longer lists.
 
 After Spotify rate-limits or reports the quota used up, sync refuses to call
 it again until the requested time has passed (override with --force).
@@ -127,6 +133,13 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 			if clientErr != nil && !backup {
 				return clientErr
 			}
+			lf, err := a.lastfmClient()
+			if errors.Is(err, lastfm.ErrNoKey) && (len(only) == 0 || !slices.Contains(steps, "tags")) {
+				lf, err = nil, nil
+			}
+			if err != nil {
+				return err
+			}
 			var db *store.DB
 			if clientErr != nil {
 				if db, err = a.existingDB(); err != nil {
@@ -142,7 +155,7 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 			out := map[string]any{"steps": []syncer.StepResult{}}
 			runErr := clientErr
 			if clientErr == nil {
-				runErr = a.runSync(cmd, db, client, steps, log, out, syncOptions{full: full, force: force, quiet: quiet, lookups: lookups})
+				runErr = a.runSync(cmd, db, client, steps, log, out, syncOptions{full: full, force: force, quiet: quiet, lookups: lookups, lastfm: lf, tagLookups: tagLookups})
 			}
 			if backup {
 				res, err := db.Backup(ctx, a.paths.BackupDir(), time.Now(), backupsKept)
@@ -169,6 +182,7 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 	cmd.Flags().BoolVar(&backup, "backup", false, "also make today's database backup if it does not exist yet (keeps 7)")
 	cmd.Flags().IntVar(&lookups, "artist-lookups", syncer.DefaultArtistLookups,
 		"max GET /artists/{id} calls this run (0 to skip; setting it also forces lookups when Spotify seems to return no genres)")
+	cmd.Flags().IntVar(&tagLookups, "tag-lookups", syncer.DefaultTagLookups, "max Last.fm tag lookups this run (artists first, then tracks)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "print only timestamped warnings and errors, for the scheduled job's log")
 	cmd.RegisterFlagCompletionFunc("only", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 		return slices.Clone(syncer.Steps), cobra.ShellCompDirectiveNoFileComp

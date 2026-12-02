@@ -27,8 +27,8 @@ func UpsertArtistName(ctx context.Context, q execer, a spotify.SimpleArtist) err
 	if a.ID == "" {
 		return nil
 	}
-	_, err := q.ExecContext(ctx, `INSERT INTO artists (id, name) VALUES (?, ?)
-		ON CONFLICT (id) DO UPDATE SET name = excluded.name`, a.ID, a.Name)
+	_, err := q.ExecContext(ctx, `INSERT INTO artists (id, name, name_key) VALUES (?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_key = excluded.name_key`, a.ID, a.Name, Fold(a.Name))
 	return err
 }
 
@@ -42,9 +42,10 @@ func UpsertArtist(ctx context.Context, q execer, a *spotify.Artist) error {
 	if err != nil {
 		return err
 	}
-	_, err = q.ExecContext(ctx, `INSERT INTO artists (id, name, genres, raw, fetched_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET name = excluded.name, genres = excluded.genres, raw = excluded.raw, fetched_at = excluded.fetched_at`,
-		a.ID, a.Name, string(g), string(a.Raw), Now())
+	_, err = q.ExecContext(ctx, `INSERT INTO artists (id, name, name_key, genres, raw, fetched_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_key = excluded.name_key, genres = excluded.genres,
+			raw = excluded.raw, fetched_at = excluded.fetched_at`,
+		a.ID, a.Name, Fold(a.Name), string(g), string(a.Raw), Now())
 	return err
 }
 
@@ -109,14 +110,14 @@ func UpsertTrack(ctx context.Context, q execer, t *spotify.Track) error {
 			return err
 		}
 	}
-	_, err := q.ExecContext(ctx, `INSERT INTO tracks (id, name, album_id, duration_ms, explicit, isrc, disc_number, track_number, raw, fetched_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := q.ExecContext(ctx, `INSERT INTO tracks (id, name, name_key, album_id, duration_ms, explicit, isrc, disc_number, track_number, raw, fetched_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
-			name = excluded.name, album_id = excluded.album_id, duration_ms = excluded.duration_ms,
+			name = excluded.name, name_key = excluded.name_key, album_id = excluded.album_id, duration_ms = excluded.duration_ms,
 			explicit = excluded.explicit, isrc = coalesce(excluded.isrc, tracks.isrc),
 			disc_number = excluded.disc_number, track_number = excluded.track_number,
 			raw = excluded.raw, fetched_at = excluded.fetched_at`,
-		t.ID, t.Name, nullString(t.Album.ID), t.DurationMS, boolInt(t.Explicit), nullString(t.ExternalIDs.ISRC),
+		t.ID, t.Name, Fold(t.Name), nullString(t.Album.ID), t.DurationMS, boolInt(t.Explicit), nullString(t.ExternalIDs.ISRC),
 		t.DiscNumber, t.TrackNumber, string(t.Raw), Now())
 	if err != nil {
 		return err

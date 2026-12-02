@@ -113,15 +113,16 @@ func GetTrack(ctx context.Context, q Querier, id string) (*TrackDetail, error) {
 }
 
 type ArtistDetail struct {
-	ID          string    `json:"id"`
-	URI         string    `json:"uri"`
-	Name        string    `json:"name"`
-	Genres      []string  `json:"genres"`
-	Followed    bool      `json:"followed"`
-	FetchedAt   string    `json:"fetched_at,omitempty"`
-	SavedTracks int       `json:"saved_tracks"`
-	SavedAlbums int       `json:"saved_albums"`
-	Tracks      List[Ref] `json:"tracks"`
+	ID          string     `json:"id"`
+	URI         string     `json:"uri"`
+	Name        string     `json:"name"`
+	Genres      []string   `json:"genres"`
+	Tags        []TagCount `json:"tags"`
+	Followed    bool       `json:"followed"`
+	FetchedAt   string     `json:"fetched_at,omitempty"`
+	SavedTracks int        `json:"saved_tracks"`
+	SavedAlbums int        `json:"saved_albums"`
+	Tracks      List[Ref]  `json:"tracks"`
 }
 
 // GetArtist returns an artist with up to limit of their tracks in the
@@ -145,6 +146,14 @@ func GetArtist(ctx context.Context, q Querier, id string, limit int, hint string
 	a.Genres = []string{}
 	if err := json.Unmarshal([]byte(genres), &a.Genres); err != nil {
 		return nil, err
+	}
+	tags, err := ArtistTags(ctx, q, []string{Fold(a.Name)})
+	if err != nil {
+		return nil, err
+	}
+	a.Tags = tags[Fold(a.Name)]
+	if a.Tags == nil {
+		a.Tags = []TagCount{}
 	}
 	if limit <= 0 {
 		limit = -1

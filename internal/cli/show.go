@@ -97,9 +97,14 @@ func (a *app) showArtistCmd() *cobra.Command {
 			if genres == "" {
 				genres = "(none from Spotify)"
 			}
+			tags := make([]string, len(ar.Tags))
+			for i, t := range ar.Tags {
+				tags[i] = fmt.Sprintf("%s (%d)", t.Name, t.Count)
+			}
 			a.printFields(
 				"artist", ar.Name,
 				"id", ar.ID,
+				"tags", strings.Join(tags, ", "),
 				"genres", genres,
 				"followed", yesNo(ar.Followed),
 				"saved tracks", strconv.Itoa(ar.SavedTracks),

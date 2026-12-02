@@ -84,6 +84,9 @@ func writeProfile(w io.Writer, p *store.Profile) {
 	section(w, "Most-liked artists (liked songs)", p.MostLiked, func(it store.ProfileItem) string {
 		return withDetail(fmt.Sprintf("- %s (%d)", it.Name, it.Count), it.Detail)
 	})
+	section(w, "Last.fm tags (liked songs, weighted)", p.Tags, func(it store.ProfileItem) string {
+		return fmt.Sprintf("- %s (%.1f)", it.Name, it.Score)
+	})
 	section(w, "Spotify genres (liked songs)", p.Genres, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s (%d)", it.Name, it.Count)
 	})
@@ -187,7 +190,7 @@ previous capture: +3 means up three places, new means not in it.`,
 				for i, e := range top.Items {
 					rows[i] = []string{strconv.Itoa(e.Rank), move(e), e.ID, e.Name, e.Detail}
 				}
-				detail := "GENRES"
+				detail := "TAGS"
 				if kind == "track" {
 					detail = "ARTISTS"
 				}
@@ -203,7 +206,7 @@ previous capture: +3 means up three places, new means not in it.`,
 	}
 	cmd.AddCommand(&cobra.Command{
 		Use:   "tags",
-		Short: "Genres of your top artists, weighted by rank",
+		Short: "Tags (Last.fm) and genres (Spotify) of your top artists, weighted by rank",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			r, err := parseRange(cmd, rng)
@@ -222,7 +225,7 @@ previous capture: +3 means up three places, new means not in it.`,
 				return neverCaptured("artist", r)
 			}
 			if tags.Total == 0 {
-				tags.Note = "your top artists have no genres stored (Spotify may return none in development mode)"
+				tags.Note = "your top artists have no Last.fm tags or Spotify genres stored: run spindle sync --only tags (needs lastfm_api_key); Spotify may return no genres in development mode"
 			}
 			if a.jsonOut {
 				return a.writeJSON(tags)
@@ -233,9 +236,9 @@ previous capture: +3 means up three places, new means not in it.`,
 			}
 			rows := make([][]string, len(tags.Items))
 			for i, t := range tags.Items {
-				rows[i] = []string{t.Tag, strconv.FormatFloat(t.Score, 'f', 2, 64), strconv.Itoa(t.Artists), t.Example}
+				rows[i] = []string{t.Tag, strconv.FormatFloat(t.Score, 'f', 2, 64), strconv.Itoa(t.Artists), t.Example, t.Sources}
 			}
-			a.printRows([]string{"TAG", "SCORE", "ARTISTS", "EXAMPLES"}, rows, tags.Total, hint)
+			a.printRows([]string{"TAG", "SCORE", "ARTISTS", "EXAMPLES", "SOURCES"}, rows, tags.Total, hint)
 			return nil
 		},
 	})

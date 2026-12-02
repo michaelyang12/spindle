@@ -27,13 +27,26 @@ Spotify Premium.
    spindle auth login
    ```
 
-4. Sync:
+4. Add a Last.fm API key. Last.fm supplies genre tags (Spotify returns no
+   genres to development-mode apps) and the similar artists and tracks behind
+   `similar` and `discover`. Get a free key at
+   https://www.last.fm/api/account/create (only the application name is
+   required; leave the callback URL empty), then:
+
+   ```sh
+   spindle config set lastfm_api_key <API key>
+   ```
+
+   Without a key, sync skips the tags step with a warning, and `similar` and
+   `discover` exit 4 naming the fix.
+
+5. Sync:
 
    ```sh
    spindle sync
    ```
 
-5. Keep it current (macOS): an hourly launchd job runs
+6. Keep it current (macOS): an hourly launchd job runs
    `spindle sync --quiet --backup`. Spotify only exposes your last 50 plays,
    so play history depends on syncing regularly.
 
@@ -49,6 +62,19 @@ Spotify Premium.
    The job runs `sync` first thing, writes only timestamped warnings and
    errors to `sync.log` (rotated at 1 MB), and makes one database backup a
    day, even when the Spotify login has expired.
+
+## Discovery
+
+```sh
+spindle similar artist khruangbin          # Last.fm similar artists, marked if in your library
+spindle similar track "Khruangbin - Maria También"
+spindle discover                           # new artists, seeded from your top artists
+spindle discover --tracks --seed "Bonobo - Kerala"
+spindle resolve "Men I Trust - Show Me How" # library first, then Spotify search, with match quality
+```
+
+Last.fm answers are cached in the database (similar lists for 30 days, tags
+for 180), so repeating a command costs no requests; `--refresh` fetches again.
 
 ## Files
 

@@ -41,6 +41,7 @@ type Profile struct {
 	TopArtists    map[string]Section `json:"top_artists"`
 	TopTracks     map[string]Section `json:"top_tracks"`
 	MostLiked     Section            `json:"most_liked_artists"`
+	Tags          Section            `json:"lastfm_tags"`
 	Genres        Section            `json:"spotify_genres"`
 	Decades       Section            `json:"decades"`
 	RecentSaves   Section            `json:"recent_saves"`
@@ -157,9 +158,16 @@ func BuildProfile(ctx context.Context, q Querier, n int) (*Profile, error) {
 	}{
 		{&p.MostLiked, asCount,
 			`SELECT count(DISTINCT ta.artist_id) FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id`,
-			`SELECT a.id, a.name, ` + artistGenresSQL + `, count(*) AS n
+			`SELECT a.id, a.name, ` + artistTagsSQL + `, count(*) AS n
 			FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id JOIN artists a ON a.id = ta.artist_id
 			GROUP BY a.id ORDER BY n DESC, a.name LIMIT ?`, n},
+		{&p.Tags, asScore,
+			`SELECT count(DISTINCT t.tag) FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id AND ta.position = 0
+			JOIN artists a ON a.id = ta.artist_id JOIN artist_tags t ON t.artist_key = a.name_key`,
+			`SELECT NULL, t.tag, NULL, round(sum(t.count / 100.0), 1) AS n
+			FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id AND ta.position = 0
+			JOIN artists a ON a.id = ta.artist_id JOIN artist_tags t ON t.artist_key = a.name_key
+			GROUP BY t.tag ORDER BY n DESC, t.tag LIMIT ?`, n},
 		{&p.Genres, asCount,
 			`SELECT count(DISTINCT g.value) FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id
 			JOIN artists a ON a.id = ta.artist_id, json_each(a.genres) g`,
@@ -215,8 +223,12 @@ func BuildProfile(ctx context.Context, q Querier, n int) (*Profile, error) {
 // artistGenresSQL lists the genres of artist alias a.
 const artistGenresSQL = `(SELECT group_concat(value, ', ') FROM json_each(a.genres))`
 
-// DefaultArtistLookups mirrors the sync default, for messages here.
-const DefaultArtistLookups = 100
+// Per-run lookup budgets; sync uses these defaults and messages here cite
+// them.
+const (
+	DefaultArtistLookups = 100
+	DefaultTagLookups    = 300
+)
 
 func profileGaps(ctx context.Context, q Querier, p *Profile) ([]string, error) {
 	out := []string{}
@@ -269,9 +281,23 @@ func profileGaps(ctx context.Context, q Querier, p *Profile) ([]string, error) {
 	}
 	switch {
 	case empty:
-		out = append(out, "Spotify returns no genres for artists (development mode), so sync has stopped looking artists up and genre sections stay empty")
+		out = append(out, "Spotify returns no genres for artists (development mode), so sync has stopped looking artists up; genres come from Last.fm tags")
 	case pending > 0:
 		out = append(out, fmt.Sprintf("%d artists not looked up yet (genres); each sync looks up %d", pending, DefaultArtistLookups))
+	}
+	var artists, tagged int
+	if err := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM artists), (SELECT count(DISTINCT artist_key) FROM artist_tags)`).Scan(&artists, &tagged); err != nil {
+		return nil, err
+	}
+	untagged, _, err := CountUntagged(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case artists > 0 && tagged == 0:
+		out = append(out, "no Last.fm tags (the main genre source): spindle config set lastfm_api_key <key>, then spindle sync --only tags")
+	case untagged > 0:
+		out = append(out, fmt.Sprintf("%d artists not tagged yet; each sync tags up to %d", untagged, DefaultTagLookups))
 	}
 	return out, nil
 }

@@ -13,10 +13,12 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/michaelyang12/spindle/internal/config"
+	"github.com/michaelyang12/spindle/internal/lastfm"
 	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
@@ -27,6 +29,7 @@ var version = "dev"
 // app carries what every command needs. Tests build one with fake endpoints.
 type app struct {
 	paths  config.Paths
+	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
 
@@ -38,6 +41,7 @@ type app struct {
 	spotifyAPI      string
 	spotifyAccounts string
 	lastfmAPI       string
+	lastfmInterval  time.Duration
 	httpClient      *http.Client
 	openBrowser     func(string) error
 	goos            string
@@ -53,13 +57,14 @@ func defaultApp() (*app, error) {
 		return nil, err
 	}
 	return &app{
-		paths:       paths,
-		stdout:      os.Stdout,
-		stderr:      os.Stderr,
-		openBrowser: openBrowser,
-		goos:        runtime.GOOS,
-		executable:  os.Executable,
-		newLaunchd:  schedule.NewLaunchd,
+		paths:          paths,
+		stdout:         os.Stdout,
+		stderr:         os.Stderr,
+		openBrowser:    openBrowser,
+		goos:           runtime.GOOS,
+		lastfmInterval: lastfm.New("").MinInterval,
+		executable:     os.Executable,
+		newLaunchd:     schedule.NewLaunchd,
 	}, nil
 }
 
@@ -94,6 +99,9 @@ func (a *app) run(ctx context.Context, args []string) int {
 		}
 	}
 	root.SetArgs(args)
+	if a.stdin != nil {
+		root.SetIn(a.stdin)
+	}
 	root.SetOut(a.stdout)
 	root.SetErr(a.stderr)
 	cmd, err := root.ExecuteContextC(ctx)
@@ -159,6 +167,9 @@ Start with: spindle config set client_id <id>, spindle auth login, spindle sync.
 		a.profileCmd(),
 		a.topCmd(),
 		a.findCmd(),
+		a.similarCmd(),
+		a.discoverCmd(),
+		a.resolveCmd(),
 		a.schemaCmd(),
 		a.sqlCmd(),
 		a.showCmd(),
@@ -220,6 +231,25 @@ func (a *app) spotifyClient() (*spotify.Client, error) {
 		HTTP:    a.httpClient,
 		Tokens:  &spotify.TokenStore{Path: a.paths.TokenFile(), Auth: a.auth(cfg)},
 	}, nil
+}
+
+// lastfmClient returns a Last.fm client, or lastfm.ErrNoKey when no API key
+// is configured.
+func (a *app) lastfmClient() (*lastfm.Client, error) {
+	cfg, err := a.config()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.LastfmAPIKey == "" {
+		return nil, lastfm.ErrNoKey
+	}
+	c := lastfm.New(cfg.LastfmAPIKey)
+	c.HTTP = a.httpClient
+	c.MinInterval = a.lastfmInterval
+	if a.lastfmAPI != "" {
+		c.BaseURL = a.lastfmAPI
+	}
+	return c, nil
 }
 
 func openBrowser(url string) error {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/michaelyang12/spindle/internal/config"
+	"github.com/michaelyang12/spindle/internal/fakelastfm"
 	"github.com/michaelyang12/spindle/internal/fakespotify"
 	"github.com/michaelyang12/spindle/internal/fsutil"
 	"github.com/michaelyang12/spindle/internal/schedule"
@@ -27,11 +28,13 @@ import (
 type cliEnv struct {
 	t         *testing.T
 	fake      *fakespotify.Server
+	lfm       *fakelastfm.Server
 	paths     config.Paths
 	goos      string
 	home      string
 	launchctl func(args ...string) ([]byte, error)
 	exe       string
+	stdin     string
 }
 
 type result struct {
@@ -43,11 +46,13 @@ func newCLI(t *testing.T) *cliEnv {
 	t.Helper()
 	fake := fakespotify.New()
 	t.Cleanup(fake.Close)
+	lfm := fakelastfm.New()
+	t.Cleanup(lfm.Close)
 	dir := t.TempDir()
 	t.Setenv("SPINDLE_CLIENT_ID", "")
 	t.Setenv("SPINDLE_LASTFM_API_KEY", "")
 	t.Setenv("SPINDLE_REDIRECT_PORT", "")
-	return &cliEnv{t: t, fake: fake, paths: config.Paths{ConfigDir: filepath.Join(dir, "config"), DataDir: filepath.Join(dir, "data")},
+	return &cliEnv{t: t, fake: fake, lfm: lfm, paths: config.Paths{ConfigDir: filepath.Join(dir, "config"), DataDir: filepath.Join(dir, "data")},
 		goos: "darwin", home: filepath.Join(dir, "home"), exe: "/opt/homebrew/Cellar/spindle/1.0.0/bin/spindle",
 		launchctl: func(args ...string) ([]byte, error) { return nil, errors.New("launchctl not faked") }}
 }
@@ -55,10 +60,12 @@ func newCLI(t *testing.T) *cliEnv {
 func (e *cliEnv) app(out, errb *bytes.Buffer) *app {
 	return &app{
 		paths:           e.paths,
+		stdin:           strings.NewReader(e.stdin),
 		stdout:          out,
 		stderr:          errb,
 		spotifyAPI:      e.fake.APIURL(),
 		spotifyAccounts: e.fake.AccountsURL(),
+		lastfmAPI:       e.lfm.BaseURL(),
 		openBrowser:     followRedirect,
 		goos:            e.goos,
 		executable:      func() (string, error) { return e.exe, nil },
@@ -297,7 +304,7 @@ func TestSyncShowSQLSchema(t *testing.T) {
 		} `json:"steps"`
 	}
 	e.jsonOK(&res, "sync")
-	if len(res.Steps) != 4 || res.Steps[0].Step != "plays" || res.Steps[1].Counts["tracks"] != 4 || res.Steps[2].Counts["playlists"] != 1 {
+	if len(res.Steps) != 5 || res.Steps[0].Step != "plays" || res.Steps[1].Counts["tracks"] != 4 || res.Steps[2].Counts["playlists"] != 1 {
 		t.Fatalf("sync = %+v", res)
 	}
 
@@ -612,7 +619,7 @@ func TestSyncStatusAndBackup(t *testing.T) {
 		User     string   `json:"user"`
 	}
 	e.jsonOK(&st, "sync", "status")
-	if len(st.Steps) != 4 || st.Steps[0].Step != "plays" || st.Steps[0].OKAt == "" || st.Steps[0].LastRun.Counts["plays_added"] != 3 {
+	if len(st.Steps) != 5 || st.Steps[0].Step != "plays" || st.Steps[0].OKAt == "" || st.Steps[0].LastRun.Counts["plays_added"] != 3 {
 		t.Fatalf("status = %+v", st)
 	}
 	if len(st.Backups) != 1 || st.User != "Spindle Tester" {
@@ -959,10 +966,211 @@ func TestTopTagsEnvelope(t *testing.T) {
 	}
 	e.exec(`UPDATE artists SET genres = '[]'`)
 	e.jsonOK(&tags, "top", "tags")
-	if len(tags.Items) != 0 || !strings.Contains(tags.Note, "no genres stored") {
+	if len(tags.Items) != 0 || !strings.Contains(tags.Note, "no Last.fm tags or Spotify genres stored") {
 		t.Fatalf("no genres = %+v", tags)
 	}
-	if out := e.ok("top", "tags"); !strings.Contains(out, "Your top artists have no genres stored") {
+	if out := e.ok("top", "tags"); !strings.Contains(out, "Your top artists have no Last.fm tags or Spotify genres stored") {
 		t.Fatalf("no genres table:\n%s", out)
+	}
+}
+
+func (e *cliEnv) withLastfm() {
+	e.t.Helper()
+	e.lfm.Seed()
+	e.ok("config", "set", "lastfm_api_key", e.lfm.APIKey)
+}
+
+func TestTagsStepAndTagViews(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	var res struct {
+		Steps []struct {
+			Step     string         `json:"step"`
+			Counts   map[string]int `json:"counts"`
+			Warnings []string       `json:"warnings"`
+		} `json:"steps"`
+	}
+	e.jsonOK(&res, "sync")
+	if tags := res.Steps[4]; tags.Step != "tags" || tags.Counts["tags_skipped"] != 1 || !strings.Contains(strings.Join(tags.Warnings, ""), "lastfm_api_key") {
+		t.Fatalf("tags without key = %+v", tags)
+	}
+	r := e.fail("sync", "--only", "tags")
+	if r.code != exitAuth || !strings.Contains(r.stderr, "fix: spindle config set lastfm_api_key <key>") {
+		t.Fatalf("--only tags without key: %s", r.stderr)
+	}
+	e.withLastfm()
+	res.Steps = nil
+	e.jsonOK(&res, "sync", "--only", "tags", "--tag-lookups", "1")
+	if c := res.Steps[0].Counts; c["artist_tags_fetched"] != 1 || c["lastfm_requests"] != 1 || c["artists_untagged"] == 0 {
+		t.Fatalf("budgeted tags = %+v", res.Steps[0])
+	}
+	res.Steps = nil
+	e.jsonOK(&res, "sync", "--only", "tags")
+	if c := res.Steps[0].Counts; c["artists_untagged"] != 0 || c["tracks_untagged"] != 0 || c["track_tags_fetched"] != 1 {
+		t.Fatalf("all tags = %+v", res.Steps[0])
+	}
+	before := len(e.lfm.RequestLog())
+	e.jsonOK(&res, "sync", "--only", "tags")
+	if len(e.lfm.RequestLog()) != before {
+		t.Fatal("tags looked up again within the refresh age")
+	}
+
+	out := e.ok("show", "artist", "khruangbin")
+	if !strings.Contains(out, "psychedelic (100), funk (71), psychedelic rock (52)") || strings.Contains(out, "seen live") {
+		t.Fatalf("show artist tags:\n%s", out)
+	}
+	out = e.ok("top", "tags")
+	for _, want := range []string{"psychedelic", "lastfm", "funk", "lastfm,spotify"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("top tags missing %q:\n%s", want, out)
+		}
+	}
+	out = e.ok("profile")
+	if !strings.Contains(out, "## Last.fm tags") || !strings.Contains(out, "psychedelic") {
+		t.Fatalf("profile tags:\n%s", out)
+	}
+	e.lfm.Lock()
+	e.lfm.FailNext = []int{10}
+	e.lfm.Unlock()
+	r = e.fail("similar", "artist", "bonobo")
+	if r.code != exitAuth || !strings.Contains(r.stderr, "lastfm_api_key") {
+		t.Fatalf("bad key: %s", r.stderr)
+	}
+}
+
+func TestSimilarDiscoverResolve(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	r := e.fail("similar", "artist", "khruangbin")
+	if r.code != exitAuth || !strings.Contains(r.stderr, "fix: spindle config set lastfm_api_key") {
+		t.Fatalf("similar without key: %s", r.stderr)
+	}
+	e.withLastfm()
+
+	out := e.ok("similar", "artist", fakespotify.ArtistKhruangbin)
+	if !strings.Contains(out, "Men I Trust") || !strings.Contains(out, fakespotify.ArtistBonobo) || !strings.Contains(out, "LIBRARY_ID") {
+		t.Fatalf("similar artist:\n%s", out)
+	}
+	out = e.ok("similar", "artist", "khruangbin", "--new")
+	if strings.Contains(out, "Bonobo") || !strings.Contains(out, "Tycho") {
+		t.Fatalf("similar --new:\n%s", out)
+	}
+	if n := e.lfm.CountMethod("artist.getSimilar"); n != 1 {
+		t.Fatalf("similar not cached: %d requests", n)
+	}
+	var sim struct {
+		SeedArtist string `json:"seed_artist"`
+		Note       string `json:"note"`
+		Items      []struct {
+			Artist    string `json:"artist"`
+			InLibrary bool   `json:"in_library"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	e.jsonOK(&sim, "similar", "artist", "Some Unknown Band")
+	if sim.Total != 0 || sim.SeedArtist != "Some Unknown Band" || !strings.Contains(sim.Note, "Last.fm has no similar entries") {
+		t.Fatalf("unknown seed = %+v", sim)
+	}
+	out = e.ok("similar", "track", "Khruangbin - Maria También")
+	if !strings.Contains(out, "Show Me How") || !strings.Contains(out, fakespotify.TrackTexasSun) {
+		t.Fatalf("similar track:\n%s", out)
+	}
+	r = e.fail("similar", "track", "just a title")
+	if !strings.Contains(r.stderr, `fix: spindle similar track "<artist> - <title>"`) {
+		t.Fatalf("track without artist: %s", r.stderr)
+	}
+
+	var disc struct {
+		Seeds []struct {
+			Artist string `json:"artist"`
+		} `json:"seeds"`
+		Items []struct {
+			Artist  string   `json:"artist"`
+			Score   float64  `json:"score"`
+			Seeds   int      `json:"seeds"`
+			Because []string `json:"because"`
+			Tags    []struct {
+				Tag string `json:"tag"`
+			} `json:"tags"`
+		} `json:"items"`
+	}
+	e.jsonOK(&disc, "discover")
+	if len(disc.Seeds) != 2 || len(disc.Items) == 0 {
+		t.Fatalf("discover = %+v", disc)
+	}
+	names := map[string]bool{}
+	for _, c := range disc.Items {
+		names[c.Artist] = true
+	}
+	if names["Bonobo"] || names["Khruangbin"] || names["Leon Bridges"] {
+		t.Fatalf("library artists not filtered: %v", names)
+	}
+	if top := disc.Items[0]; top.Artist != "Tycho" || top.Seeds != 2 || len(top.Tags) == 0 || top.Tags[0].Tag != "chillwave" {
+		t.Fatalf("top candidate = %+v", top)
+	}
+	out = e.ok("discover", "--seed", "Pharoah Sanders", "--no-tags")
+	if !strings.Contains(out, "Alice Coltrane") || strings.Contains(out, "Tycho") {
+		t.Fatalf("discover with seed:\n%s", out)
+	}
+	out = e.ok("discover", "--tracks", "--seed", "Khruangbin - Maria También")
+	if !strings.Contains(out, "Men I Trust - Show Me How") || strings.Contains(out, "Texas Sun") {
+		t.Fatalf("discover tracks:\n%s", out)
+	}
+
+	out = e.ok("resolve", "Khruangbin - Maria También", "Bonobo - Kerala (Live)")
+	if !strings.Contains(out, "spotify:track:"+fakespotify.TrackMaria) || !strings.Contains(out, "exact") {
+		t.Fatalf("resolve:\n%s", out)
+	}
+	var rs struct {
+		Items []struct {
+			Query string `json:"query"`
+			Best  *struct {
+				URI     string `json:"uri"`
+				Quality string `json:"quality"`
+				Source  string `json:"source"`
+			} `json:"best"`
+		} `json:"items"`
+		Unresolved int `json:"unresolved"`
+	}
+	e.jsonOK(&rs, "resolve", "Leon Bridges - Coming Home", "Nobody - Nothing At All")
+	if rs.Unresolved != 1 || rs.Items[0].Best == nil || rs.Items[0].Best.Source != "spotify" || rs.Items[1].Best != nil {
+		t.Fatalf("resolve json = %+v", rs)
+	}
+	// Kerala (Live) and the unknown track each try both queries; Coming Home
+	// needs one; Maria is in the library and needs none.
+	if n := e.fake.CountRequests("GET /v1/search"); n != 5 {
+		t.Fatalf("search requests = %d (library hits must not search)", n)
+	}
+	r = e.fail("resolve", "Nobody - Nothing At All")
+	if r.code != exitNotFound {
+		t.Fatalf("unresolvable: %d %s", r.code, r.stderr)
+	}
+}
+
+func TestResolveReadsStdin(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	e.stdin = "Khruangbin - Maria También\n\n  Leon Bridges - Coming Home  \n"
+	var rs struct {
+		Items []struct {
+			Query string `json:"query"`
+			Best  *struct {
+				Quality string `json:"quality"`
+			} `json:"best"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	e.jsonOK(&rs, "resolve", "-", "Bonobo - Kerala")
+	if rs.Total != 3 || rs.Items[1].Query != "Leon Bridges - Coming Home" || rs.Items[2].Query != "Bonobo - Kerala" || rs.Items[0].Best == nil {
+		t.Fatalf("resolve stdin = %+v", rs)
+	}
+	e.stdin = "\n"
+	if r := e.fail("resolve", "-"); r.code != exitUsage || !strings.Contains(r.stderr, "no queries") {
+		t.Fatalf("empty stdin: %d %s", r.code, r.stderr)
 	}
 }

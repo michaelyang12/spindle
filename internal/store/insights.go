@@ -40,7 +40,7 @@ func TopItems(ctx context.Context, q Querier, kind, rng string, limit int, hint 
 		return nil, err
 	}
 	out.CapturedAt, out.PrevCapturedAt = latest.String, prev.String
-	name, detail := `a.name`, `coalesce((SELECT group_concat(value, ', ') FROM json_each(a.genres)), '')`
+	name, detail := `a.name`, artistTagsSQL
 	join := `JOIN artists a ON a.id = t.item_id`
 	if kind == "track" {
 		name, detail = `tr.name`, `coalesce(`+TrackArtistsSQL("tr.id")+`, '')`
@@ -94,10 +94,17 @@ type TagScore struct {
 	Score   float64 `json:"score"`
 	Artists int     `json:"artists"`
 	Example string  `json:"example_artists"`
+	Sources string  `json:"sources"`
 }
 
-// TopTags weights the genres of the latest top artists for a range by rank
-// ((51 - rank) / 50 per artist) and sums them per genre.
+// artistTagsSQL gives the top three tags of artist alias a: Last.fm tags if
+// stored, else Spotify genres.
+const artistTagsSQL = `coalesce((SELECT group_concat(tag, ', ') FROM (SELECT tag FROM artist_tags WHERE artist_key = a.name_key ORDER BY rank LIMIT 3)),
+	(SELECT group_concat(value, ', ') FROM (SELECT value FROM json_each(a.genres) LIMIT 3)), '')`
+
+// TopTags scores tags over the latest top artists for a range: each artist
+// contributes (51 - rank) / 50 times the tag's weight, which is count/100 for
+// Last.fm tags and 1 for Spotify genres (the larger when both name a tag).
 func TopTags(ctx context.Context, q Querier, rng string, limit int, hint string) (*TagList, error) {
 	out := &TagList{Range: rng}
 	var latest sql.NullString
@@ -112,7 +119,13 @@ func TopTags(ctx context.Context, q Querier, rng string, limit int, hint string)
 
 func topTags(ctx context.Context, q Querier, rng string, limit int, hint string) (List[TagScore], error) {
 	const base = `WITH ta AS (SELECT item_id AS artist_id, rank, (51 - rank) / 50.0 AS w FROM top_current WHERE kind = 'artist' AND range = ?1),
-		g AS (SELECT ta.artist_id, ta.rank, ta.w, j.value AS tag FROM ta JOIN artists a ON a.id = ta.artist_id, json_each(a.genres) j)`
+		raw AS (
+			SELECT ta.artist_id, ta.rank, ta.w AS w, lower(j.value) AS tag, 'spotify' AS src
+			FROM ta JOIN artists a ON a.id = ta.artist_id, json_each(a.genres) j
+			UNION ALL
+			SELECT ta.artist_id, ta.rank, ta.w * t.count / 100.0, t.tag, 'lastfm'
+			FROM ta JOIN artists a ON a.id = ta.artist_id JOIN artist_tags t ON t.artist_key = a.name_key),
+		g AS (SELECT artist_id, min(rank) AS rank, max(w) AS w, tag, group_concat(DISTINCT src) AS src FROM raw GROUP BY artist_id, tag)`
 	var total int
 	if err := q.QueryRowContext(ctx, base+` SELECT count(DISTINCT tag) FROM g`, rng).Scan(&total); err != nil {
 		return List[TagScore]{}, err
@@ -122,7 +135,9 @@ func topTags(ctx context.Context, q Querier, rng string, limit int, hint string)
 	}
 	rows, err := q.QueryContext(ctx, base+` SELECT tag, round(sum(w), 2) AS score, count(*),
 			(SELECT group_concat(name, ', ' ORDER BY rank) FROM
-				(SELECT a.name, g2.rank FROM g g2 JOIN artists a ON a.id = g2.artist_id WHERE g2.tag = g.tag ORDER BY g2.rank LIMIT 3))
+				(SELECT a.name, g2.rank FROM g g2 JOIN artists a ON a.id = g2.artist_id WHERE g2.tag = g.tag ORDER BY g2.rank LIMIT 3)),
+			trim(CASE WHEN max(instr(src, 'lastfm')) > 0 THEN 'lastfm' ELSE '' END ||
+				CASE WHEN max(instr(src, 'spotify')) > 0 THEN ',spotify' ELSE '' END, ',')
 		FROM g GROUP BY tag ORDER BY score DESC, tag LIMIT ?2`, rng, limit)
 	if err != nil {
 		return List[TagScore]{}, err
@@ -131,7 +146,7 @@ func topTags(ctx context.Context, q Querier, rng string, limit int, hint string)
 	var items []TagScore
 	for rows.Next() {
 		var t TagScore
-		if err := rows.Scan(&t.Tag, &t.Score, &t.Artists, &t.Example); err != nil {
+		if err := rows.Scan(&t.Tag, &t.Score, &t.Artists, &t.Example, &t.Sources); err != nil {
 			return List[TagScore]{}, err
 		}
 		items = append(items, t)
@@ -277,4 +292,76 @@ func shareRows(per map[string][]FindResult, types []string, limit int) []FindRes
 		out = append(out, per[t][:take[t]]...)
 	}
 	return out
+}
+
+// WeightedName is an artist (Track empty) or track used as a discovery seed.
+type WeightedName struct {
+	Artist string
+	Track  string
+	Weight float64
+}
+
+// DefaultSeeds picks discovery seeds from listening data: the latest top
+// artists (or tracks) of the short and medium ranges weighted by rank, or,
+// without top data, the most-liked artists (highest affinity tracks).
+func DefaultSeeds(ctx context.Context, q Querier, tracks bool, n int) ([]WeightedName, error) {
+	kind, name := "artist", `(SELECT name FROM artists WHERE id = t.item_id)`
+	main := `''`
+	if tracks {
+		kind, name = "track", `(SELECT name FROM tracks WHERE id = t.item_id)`
+		main = `(SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.item_id AND ta.position = 0)`
+	}
+	query := `SELECT ` + name + `, ` + main + `, max((51 - t.rank) / 50.0 * CASE t.range WHEN 'short_term' THEN 1.0 ELSE 0.8 END) AS w
+		FROM top_current t WHERE t.kind = ? AND t.range IN ('short_term', 'medium_term')
+		GROUP BY t.item_id ORDER BY w DESC LIMIT ?`
+	rows, err := q.QueryContext(ctx, query, kind, n)
+	if err != nil {
+		return nil, err
+	}
+	out, err := scanWeighted(rows, tracks)
+	if err != nil || len(out) > 0 {
+		return out, err
+	}
+	if tracks {
+		rows, err = q.QueryContext(ctx, `SELECT t.name, a.name, af.score FROM track_affinity af
+			JOIN tracks t ON t.id = af.track_id
+			JOIN track_artists ta ON ta.track_id = t.id AND ta.position = 0 JOIN artists a ON a.id = ta.artist_id
+			WHERE af.score > 0 ORDER BY af.score DESC, t.id LIMIT ?`, n)
+	} else {
+		rows, err = q.QueryContext(ctx, `SELECT a.name, '', count(*) AS c FROM saved_tracks s
+			JOIN track_artists ta ON ta.track_id = s.track_id JOIN artists a ON a.id = ta.artist_id
+			GROUP BY a.id ORDER BY c DESC, a.name LIMIT ?`, n)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out, err = scanWeighted(rows, tracks)
+	if len(out) > 0 {
+		top := out[0].Weight
+		for i := range out {
+			out[i].Weight = out[i].Weight / top
+		}
+	}
+	return out, err
+}
+
+func scanWeighted(rows *sql.Rows, tracks bool) ([]WeightedName, error) {
+	defer rows.Close()
+	var out []WeightedName
+	for rows.Next() {
+		var first, second sql.NullString
+		var w float64
+		if err := rows.Scan(&first, &second, &w); err != nil {
+			return nil, err
+		}
+		if !first.Valid || first.String == "" {
+			continue
+		}
+		if tracks {
+			out = append(out, WeightedName{Artist: second.String, Track: first.String, Weight: w})
+		} else {
+			out = append(out, WeightedName{Artist: first.String, Weight: w})
+		}
+	}
+	return out, rows.Err()
 }

@@ -9,10 +9,10 @@ import (
 
 // tableDocs describes each table and view for `spindle schema`.
 var tableDocs = map[string]string{
-	"artists":            "Every artist seen. genres is a JSON array from Spotify (may be empty in development mode; Last.fm tags are the better genre source). raw/fetched_at are set once the full artist object has been stored; lookup_failed_at marks a failed per-artist lookup.",
+	"artists":            "Every artist seen. name_key is the folded name (lower case, no accents) used to match Last.fm. genres is a JSON array from Spotify (may be empty in development mode; artist_tags from Last.fm are the better genre source). raw/fetched_at are set once the full artist object has been stored; lookup_failed_at marks a failed per-artist lookup.",
 	"albums":             "Every album seen. is_full=1 when raw holds a full album object (saved albums) rather than the simplified one embedded in tracks.",
 	"album_artists":      "Album credits, in order.",
-	"tracks":             "Every catalog track seen in your library, playlists, plays or top items. raw is the Spotify track JSON.",
+	"tracks":             "Every catalog track seen in your library, playlists, plays or top items. raw is the Spotify track JSON; name_key is the folded name.",
 	"track_artists":      "Track credits, in order (position 0 is the main artist).",
 	"saved_tracks":       "Your Liked Songs, with when you saved each one.",
 	"saved_albums":       "Albums saved to your library.",
@@ -27,6 +27,11 @@ var tableDocs = map[string]string{
 	"top_captures":       "One row per top-items capture, including empty ones (size 0, when Spotify returned nothing for the range).",
 	"top_current":        "View: the latest capture of top_items per kind and range (no rows when the latest capture was empty).",
 	"affinity_weights":   "View: one row holding the weights track_affinity uses (see Notes below).",
+	"artist_tags":        "Last.fm top tags per artist, keyed by folded name (artist_key = artists.name_key). count is Last.fm's weight, 0-100 relative to the artist's top tag; personal tags (seen live, favorites), tags under 5 and all but the top 15 are dropped. The main genre source.",
+	"track_tags":         "Last.fm top tags per library track, cleaned like artist_tags.",
+	"similar_cache":      "Last.fm similar artists (track NULL) and similar tracks per seed (seed_key: folded artist, or folded artist TAB title), best match first; match is 0-1.",
+	"lastfm_fetches":     "When each Last.fm lookup last ran (key: artist_key for artist methods, track id for track.getTopTags, seed_key for track.getSimilar), status ok or not_found, and the name as Last.fm spells it.",
+	"artist_tag_map":     "View: Last.fm tags joined to Spotify artist IDs.",
 	"track_affinity":     "View: one row per track with the signals behind its affinity (saved, playlists, album_saved, artist_followed, top ranks, plays, decayed_plays) and the weighted score. Higher means more yours.",
 }
 
