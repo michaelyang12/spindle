@@ -1,0 +1,148 @@
+[
+  {
+    "external_urls": {
+      "spotify": "https://open.spotify.com/artist/2mVVjNmdjXZZDvhgQWiakk"
+    },
+    "genres": [
+      "psychedelic soul",
+      "funk rock"
+    ],
+    "href": "https://api.spotify.com/v1/artists/2mVVjNmdjXZZDvhgQWiakk",
+    "id": "2mVVjNmdjXZZDvhgQWiakk",
+    "images": [
+      {
+        "url": "https://i.scdn.co/image/ab6761610000e5eb2mvvjnmd0001",
+        "height": 640,
+        "width": 640
+      },
+      {
+        "url": "https://i.scdn.co/image/ab676161000051742mvvjnmd0002",
+        "height": 320,
+        "width": 320
+      }
+    ],
+    "name": "Khruangbin",
+    "type": "artist",
+    "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk"
+  },
+  {
+    "external_urls": {
+      "spotify": "https://open.spotify.com/artist/0cmWgDlu9CwTgxPhf403hb"
+    },
+    "genres": [
+      "downtempo",
+      "electronica"
+    ],
+    "href": "https://api.spotify.com/v1/artists/0cmWgDlu9CwTgxPhf403hb",
+    "id": "0cmWgDlu9CwTgxPhf403hb",
+    "images": [
+      {
+        "url": "https://i.scdn.co/image/ab6761610000e5eb0cmwgdlu0001",
+        "height": 640,
+        "width": 640
+      },
+      {
+        "url": "https://i.scdn.co/image/ab676161000051740cmwgdlu0002",
+        "height": 320,
+        "width": 320
+      }
+    ],
+    "name": "Bonobo",
+    "type": "artist",
+    "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb"
+  },
+  {
+    "external_urls": {
+      "spotify": "https://open.spotify.com/artist/3gW3l3vHMBGsVVBN3SwUnA"
+    },
+    "genres": [],
+    "href": "https://api.spotify.com/v1/artists/3gW3l3vHMBGsVVBN3SwUnA",
+    "id": "3gW3l3vHMBGsVVBN3SwUnA",
+    "images": [
+      {
+        "url": "https://i.scdn.co/image/ab6761610000e5eb3gw3l3vh0001",
+        "height": 640,
+        "width": 640
+      },
+      {
+        "url": "https://i.scdn.co/image/ab676161000051743gw3l3vh0002",
+        "height": 320,
+        "width": 320
+      }
+    ],
+    "name": "Floating Points",
+    "type": "artist",
+    "uri": "spotify:artist:3gW3l3vHMBGsVVBN3SwUnA"
+  },
+  {
+    "external_urls": {
+      "spotify": "https://open.spotify.com/artist/3qnGvpP8Yth1AqSBMqON5x"
+    },
+    "genres": [
+      "retro soul"
+    ],
+    "href": "https://api.spotify.com/v1/artists/3qnGvpP8Yth1AqSBMqON5x",
+    "id": "3qnGvpP8Yth1AqSBMqON5x",
+    "images": [
+      {
+        "url": "https://i.scdn.co/image/ab6761610000e5eb3qngvpp80001",
+        "height": 640,
+        "width": 640
+      },
+      {
+        "url": "https://i.scdn.co/image/ab676161000051743qngvpp80002",
+        "height": 320,
+        "width": 320
+      }
+    ],
+    "name": "Leon Bridges",
+    "type": "artist",
+    "uri": "spotify:artist:3qnGvpP8Yth1AqSBMqON5x"
+  },
+  {
+    "external_urls": {
+      "spotify": "https://open.spotify.com/artist/6bU3gRq7fdkzgRvb4hmA4p"
+    },
+    "genres": [],
+    "href": "https://api.spotify.com/v1/artists/6bU3gRq7fdkzgRvb4hmA4p",
+    "id": "6bU3gRq7fdkzgRvb4hmA4p",
+    "images": [
+      {
+        "url": "https://i.scdn.co/image/ab6761610000e5eb6bu3grq70001",
+        "height": 640,
+        "width": 640
+      },
+      {
+        "url": "https://i.scdn.co/image/ab676161000051746bu3grq70002",
+        "height": 320,
+        "width": 320
+      }
+    ],
+    "name": "Pharoah Sanders",
+    "type": "artist",
+    "uri": "spotify:artist:6bU3gRq7fdkzgRvb4hmA4p"
+  },
+  {
+    "external_urls": {
+      "spotify": "https://open.spotify.com/artist/1d0Xq4yzLzDdqVEgcEXgXJ"
+    },
+    "genres": [],
+    "href": "https://api.spotify.com/v1/artists/1d0Xq4yzLzDdqVEgcEXgXJ",
+    "id": "1d0Xq4yzLzDdqVEgcEXgXJ",
+    "images": [
+      {
+        "url": "https://i.scdn.co/image/ab6761610000e5eb1d0xq4yz0001",
+        "height": 640,
+        "width": 640
+      },
+      {
+        "url": "https://i.scdn.co/image/ab676161000051741d0xq4yz0002",
+        "height": 320,
+        "width": 320
+      }
+    ],
+    "name": "Nala Sinephro",
+    "type": "artist",
+    "uri": "spotify:artist:1d0Xq4yzLzDdqVEgcEXgXJ"
+  }
+]

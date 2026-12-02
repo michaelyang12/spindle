@@ -1,0 +1,133 @@
+package spotify
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/michaelyang12/spindle/internal/fsutil"
+)
+
+var (
+	ErrNotLoggedIn = errors.New("not logged in to Spotify")
+	ErrReauth      = errors.New("the saved Spotify login is no longer valid")
+	ErrNoClientID  = errors.New("no Spotify client ID configured")
+)
+
+type Token struct {
+	AccessToken  string    `json:"access_token"`
+	RefreshToken string    `json:"refresh_token"`
+	TokenType    string    `json:"token_type"`
+	Scope        string    `json:"scope"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+// Fresh reports whether the access token is usable for at least another minute.
+func (t *Token) Fresh(now time.Time) bool {
+	return t != nil && t.AccessToken != "" && now.Add(time.Minute).Before(t.ExpiresAt)
+}
+
+func LoadToken(path string) (*Token, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNotLoggedIn
+	}
+	if err != nil {
+		return nil, err
+	}
+	var t Token
+	if err := json.Unmarshal(data, &t); err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	if t.AccessToken == "" && t.RefreshToken == "" {
+		return nil, ErrNotLoggedIn
+	}
+	return &t, nil
+}
+
+func SaveToken(path string, t *Token) error {
+	data, err := json.MarshalIndent(t, "", "  ")
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(path, append(data, '\n'), 0o600)
+}
+
+// TokenStore hands out access tokens from token.json and refreshes them when
+// they expire. Refreshes happen under a file lock and re-read the file first,
+// so a CLI command and the scheduled sync never race to rotate the same
+// refresh token.
+type TokenStore struct {
+	Path string
+	Auth *Auth
+
+	mu  sync.Mutex
+	cur *Token
+}
+
+func (s *TokenStore) now() time.Time { return s.Auth.now() }
+
+func (s *TokenStore) AccessToken(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur.Fresh(s.now()) {
+		return s.cur.AccessToken, nil
+	}
+	t, err := s.refresh(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	return t.AccessToken, nil
+}
+
+// ForceRefresh is called after a 401. stale is the token that was rejected;
+// if another process already replaced it, that newer token is used instead of
+// refreshing again.
+func (s *TokenStore) ForceRefresh(ctx context.Context, stale string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, err := s.refresh(ctx, stale)
+	if err != nil {
+		return "", err
+	}
+	return t.AccessToken, nil
+}
+
+func (s *TokenStore) refresh(ctx context.Context, stale string) (*Token, error) {
+	unlock, err := fsutil.Lock(s.Path+".lock", 30*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("waiting for the token lock: %w", err)
+	}
+	defer unlock()
+	t, err := LoadToken(s.Path)
+	if err != nil {
+		return nil, err
+	}
+	if t.Fresh(s.now()) && t.AccessToken != stale {
+		s.cur = t
+		return t, nil
+	}
+	if t.RefreshToken == "" {
+		return nil, ErrReauth
+	}
+	nt, err := s.Auth.Refresh(ctx, t.RefreshToken)
+	if err != nil {
+		return nil, err
+	}
+	if nt.RefreshToken == "" {
+		nt.RefreshToken = t.RefreshToken
+	}
+	if nt.Scope == "" {
+		nt.Scope = t.Scope
+	}
+	if err := SaveToken(s.Path, nt); err != nil {
+		return nil, fmt.Errorf("saving refreshed token: %w", err)
+	}
+	s.cur = nt
+	return nt, nil
+}

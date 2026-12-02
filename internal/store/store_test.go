@@ -1,0 +1,264 @@
+package store_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/michaelyang12/spindle/internal/fakespotify"
+	"github.com/michaelyang12/spindle/internal/spotify"
+	"github.com/michaelyang12/spindle/internal/store"
+)
+
+func openTemp(t *testing.T) *store.DB {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "spindle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func fixtureTracks(t *testing.T) map[string]*spotify.Track {
+	t.Helper()
+	var list []spotify.Track
+	if err := json.Unmarshal(fakespotify.Fixture("tracks.json"), &list); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]*spotify.Track{}
+	for i := range list {
+		out[list[i].ID] = &list[i]
+	}
+	return out
+}
+
+func seed(t *testing.T, db *store.DB) {
+	t.Helper()
+	ctx := context.Background()
+	tracks := fixtureTracks(t)
+	err := db.Tx(ctx, func(tx *sql.Tx) error {
+		for _, tr := range tracks {
+			if err := store.UpsertTrack(ctx, tx, tr); err != nil {
+				return err
+			}
+		}
+		return store.SetSaved(ctx, tx, store.SavedTracksKind, fakespotify.TrackTexasSun, "2026-11-01T00:00:00Z")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigrationsAreIdempotentAndConcurrent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spindle.db")
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			db, err := store.Open(path)
+			if err == nil {
+				db.Close()
+			}
+			errs[i] = err
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var v int
+	db.QueryRow(`PRAGMA user_version`).Scan(&v)
+	if v != store.SchemaVersion() {
+		t.Fatalf("user_version = %d, want %d", v, store.SchemaVersion())
+	}
+	var mode string
+	db.QueryRow(`PRAGMA journal_mode`).Scan(&mode)
+	if mode != "wal" {
+		t.Fatalf("journal_mode = %s", mode)
+	}
+	var fk int
+	db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk)
+	if fk != 1 {
+		t.Fatal("foreign keys off")
+	}
+}
+
+func TestWritersWaitForEachOther(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spindle.db")
+	a, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	ctx := context.Background()
+	held := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- a.Tx(ctx, func(tx *sql.Tx) error {
+			if err := store.SetState(ctx, tx, "k", "a"); err != nil {
+				return err
+			}
+			close(held)
+			time.Sleep(300 * time.Millisecond)
+			return nil
+		})
+	}()
+	<-held
+	// A reader is never blocked by the writer under WAL.
+	if _, err := b.GetState(ctx, "k"); err != nil {
+		t.Fatalf("read during write: %v", err)
+	}
+	if err := b.Tx(ctx, func(tx *sql.Tx) error { return store.SetState(ctx, tx, "k", "b") }); err != nil {
+		t.Fatalf("second writer: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := a.GetState(ctx, "k"); v != "b" {
+		t.Fatalf("k = %q", v)
+	}
+}
+
+func TestReadOnlyRejectsWrites(t *testing.T) {
+	db := openTemp(t)
+	ro, err := store.OpenReadOnly(db.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if _, err := ro.Exec(`INSERT INTO sync_state VALUES ('x', 'y', 'z')`); err == nil {
+		t.Fatal("write through read-only connection succeeded")
+	}
+	if _, err := ro.Exec(`DELETE FROM tracks`); err == nil {
+		t.Fatal("delete through read-only connection succeeded")
+	}
+	if _, err := store.OpenReadOnly(filepath.Join(t.TempDir(), "missing.db")); !errors.Is(err, store.ErrNoDatabase) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSimplifiedAlbumDoesNotOverwriteFull(t *testing.T) {
+	db := openTemp(t)
+	ctx := context.Background()
+	var albums []spotify.Album
+	json.Unmarshal(fakespotify.Fixture("albums.json"), &albums)
+	var full *spotify.Album
+	for i := range albums {
+		if albums[i].ID == fakespotify.AlbumConTodo {
+			full = &albums[i]
+		}
+	}
+	if err := store.UpsertAlbum(ctx, db, full); err != nil {
+		t.Fatal(err)
+	}
+	tr := fixtureTracks(t)[fakespotify.TrackMaria]
+	if err := store.UpsertTrack(ctx, db, tr); err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	var isFull int
+	db.QueryRow(`SELECT raw, is_full FROM albums WHERE id = ?`, fakespotify.AlbumConTodo).Scan(&raw, &isFull)
+	if isFull != 1 || !strings.Contains(raw, `"copyrights"`) {
+		t.Fatalf("full album downgraded: is_full=%d", isFull)
+	}
+}
+
+func TestResolveTrack(t *testing.T) {
+	db := openTemp(t)
+	seed(t, db)
+	ctx := context.Background()
+	cases := map[string]string{
+		fakespotify.TrackKerala:                                                         fakespotify.TrackKerala,
+		"spotify:track:" + fakespotify.TrackKerala:                                      fakespotify.TrackKerala,
+		"https://open.spotify.com/track/" + fakespotify.TrackKerala:                     fakespotify.TrackKerala,
+		"https://open.spotify.com/intl-de/track/" + fakespotify.TrackKerala + "?si=abc": fakespotify.TrackKerala,
+		"kerala":                       fakespotify.TrackKerala,
+		"Bonobo - Kerala":              fakespotify.TrackKerala,
+		"leon bridges - texas sun":     fakespotify.TrackTexasSun,
+		"Promises - Movement 1":        fakespotify.TrackPromises,
+		"Khruangbin - Maria":           fakespotify.TrackMaria,
+		"Floating Points - Movement 1": fakespotify.TrackPromises,
+	}
+	for ref, want := range cases {
+		got, err := store.ResolveTrack(ctx, db, ref)
+		if err != nil || got != want {
+			t.Errorf("ResolveTrack(%q) = %q, %v; want %q", ref, got, err, want)
+		}
+	}
+	_, err := store.ResolveTrack(ctx, db, "Khruangbin - ")
+	var amb *store.AmbiguousError
+	if !errors.As(err, &amb) || len(amb.Candidates) < 2 {
+		t.Fatalf("ambiguous err = %v", err)
+	}
+	_, err = store.ResolveTrack(ctx, db, "no such song")
+	var nf *store.NotFoundError
+	if !errors.As(err, &nf) {
+		t.Fatalf("not found err = %v", err)
+	}
+	if _, err := store.ResolveTrack(ctx, db, "spotify:album:"+fakespotify.AlbumConTodo); !errors.As(err, &nf) {
+		t.Fatalf("album URI resolved as track: %v", err)
+	}
+	if _, err := store.ResolveTrack(ctx, db, "50%"); !errors.As(err, &nf) {
+		t.Fatalf("LIKE wildcard not escaped: %v", err)
+	}
+}
+
+func TestGetTrackAndArtist(t *testing.T) {
+	db := openTemp(t)
+	seed(t, db)
+	ctx := context.Background()
+	tr, err := store.GetTrack(ctx, db, fakespotify.TrackTexasSun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.Artists) != 2 || tr.Artists[0].Name != "Khruangbin" || tr.Artists[1].Name != "Leon Bridges" || tr.SavedAt == "" {
+		t.Fatalf("track = %+v", tr)
+	}
+	ar, err := store.GetArtist(ctx, db, fakespotify.ArtistKhruangbin, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ar.TrackCount != 4 || ar.SavedTracks != 1 || len(ar.Tracks) != 4 || ar.Tracks[0].ID != fakespotify.TrackTexasSun {
+		t.Fatalf("artist = %+v", ar)
+	}
+	if len(ar.Genres) != 0 {
+		t.Fatalf("simplified artist should have no genres yet: %v", ar.Genres)
+	}
+}
+
+func TestDescribeCoversAllTables(t *testing.T) {
+	db := openTemp(t)
+	tables, err := store.Describe(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tb := range tables {
+		if tb.Description == "" {
+			t.Errorf("%s has no description", tb.Name)
+		}
+		if len(tb.Columns) == 0 {
+			t.Errorf("%s has no columns", tb.Name)
+		}
+	}
+}

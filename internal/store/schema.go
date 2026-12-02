@@ -1,0 +1,109 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"sort"
+)
+
+// tableDocs describes each table and view for `spindle schema`.
+var tableDocs = map[string]string{
+	"artists":            "Every artist seen. genres is a JSON array from Spotify (often empty in development mode; Last.fm tags are the better genre source). raw/fetched_at are set once the full artist object has been looked up.",
+	"albums":             "Every album seen. is_full=1 when raw holds a full album object (saved albums) rather than the simplified one embedded in tracks.",
+	"album_artists":      "Album credits, in order.",
+	"tracks":             "Every catalog track seen in your library, playlists, plays or top items. raw is the Spotify track JSON.",
+	"track_artists":      "Track credits, in order (position 0 is the main artist).",
+	"saved_tracks":       "Your Liked Songs, with when you saved each one.",
+	"saved_albums":       "Albums saved to your library.",
+	"followed_artists":   "Artists you follow.",
+	"playlists":          "Playlists you own (followed playlists are not synced). snapshot_id is the snapshot whose items are current. managed=1 means spindle may edit it through plan apply. removed_at is set once it leaves your library.",
+	"playlist_snapshots": "Every stored snapshot of a playlist, for undo. source is sync or apply.",
+	"playlist_items":     "Playlist contents per snapshot. track_id is NULL for episodes and local files; uri is always set.",
+	"playlist_current":   "View: the items of each playlist at its current snapshot.",
+	"sync_state":         "Sync cursors and bookkeeping (me.id, per-step results).",
+}
+
+type ColumnInfo struct {
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	NotNull bool   `json:"not_null,omitempty"`
+	PK      bool   `json:"pk,omitempty"`
+	Ref     string `json:"references,omitempty"`
+}
+
+type TableInfo struct {
+	Name        string       `json:"name"`
+	Kind        string       `json:"kind"`
+	Description string       `json:"description"`
+	Columns     []ColumnInfo `json:"columns"`
+	SQL         string       `json:"sql,omitempty"`
+}
+
+// Describe lists the user-facing tables and views with their columns.
+func Describe(ctx context.Context, q Querier) ([]TableInfo, error) {
+	rows, err := q.QueryContext(ctx, `SELECT name, type, sql FROM sqlite_schema
+		WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name`)
+	if err != nil {
+		return nil, err
+	}
+	var out []TableInfo
+	for rows.Next() {
+		var t TableInfo
+		var ddl sql.NullString
+		if err := rows.Scan(&t.Name, &t.Kind, &ddl); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		t.SQL = ddl.String
+		t.Description = tableDocs[t.Name]
+		out = append(out, t)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Columns, err = columns(ctx, q, out[i].Name); err != nil {
+			return nil, err
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Kind == "table" && out[j].Kind == "view" })
+	return out, nil
+}
+
+func columns(ctx context.Context, q Querier, table string) ([]ColumnInfo, error) {
+	refs := map[string]string{}
+	fk, err := q.QueryContext(ctx, `SELECT "from", "table", coalesce("to", '') FROM pragma_foreign_key_list(?)`, table)
+	if err != nil {
+		return nil, err
+	}
+	for fk.Next() {
+		var from, to, col string
+		if err := fk.Scan(&from, &to, &col); err != nil {
+			fk.Close()
+			return nil, err
+		}
+		if col == "" {
+			col = "id"
+		}
+		refs[from] = to + "." + col
+	}
+	fk.Close()
+	rows, err := q.QueryContext(ctx, `SELECT name, type, "notnull", pk FROM pragma_table_info(?) ORDER BY cid`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ColumnInfo
+	for rows.Next() {
+		var c ColumnInfo
+		var pk int
+		if err := rows.Scan(&c.Name, &c.Type, &c.NotNull, &pk); err != nil {
+			return nil, err
+		}
+		c.PK = pk > 0
+		c.Ref = refs[c.Name]
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}

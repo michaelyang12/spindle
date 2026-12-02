@@ -1,0 +1,91 @@
+package cli
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/michaelyang12/spindle/internal/store"
+)
+
+// schemaNotes explain derived values that a column list cannot.
+var schemaNotes []string
+
+func (a *app) schemaCmd() *cobra.Command {
+	var showSQL bool
+	cmd := &cobra.Command{
+		Use:   "schema [table]",
+		Short: "Describe the database tables and views (for writing spindle sql queries)",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			db, err := a.openDB()
+			if err != nil {
+				return err
+			}
+			tables, err := store.Describe(cmd.Context(), db)
+			if err != nil {
+				return err
+			}
+			if len(args) == 1 {
+				var match []store.TableInfo
+				for _, t := range tables {
+					if t.Name == args[0] {
+						match = append(match, t)
+					}
+				}
+				if len(match) == 0 {
+					return withFix(fmt.Errorf("no table or view named %q", args[0]), "spindle schema")
+				}
+				tables, showSQL = match, true
+			}
+			if !showSQL {
+				for i := range tables {
+					tables[i].SQL = ""
+				}
+			}
+			if a.jsonOut {
+				return a.writeJSON(map[string]any{"tables": tables, "notes": schemaNotes, "db": db.Path})
+			}
+			for i, t := range tables {
+				if i > 0 {
+					fmt.Fprintln(a.stdout)
+				}
+				fmt.Fprintf(a.stdout, "%s (%s): %s\n", t.Name, t.Kind, t.Description)
+				for _, c := range t.Columns {
+					var attrs []string
+					if c.PK {
+						attrs = append(attrs, "pk")
+					}
+					if c.NotNull && !c.PK {
+						attrs = append(attrs, "not null")
+					}
+					if c.Ref != "" {
+						attrs = append(attrs, "-> "+c.Ref)
+					}
+					line := "  " + c.Name
+					if c.Type != "" {
+						line += " " + c.Type
+					}
+					if len(attrs) > 0 {
+						line += " (" + strings.Join(attrs, ", ") + ")"
+					}
+					fmt.Fprintln(a.stdout, line)
+				}
+				if showSQL && t.SQL != "" {
+					fmt.Fprintf(a.stdout, "\n%s;\n", t.SQL)
+				}
+			}
+			if len(schemaNotes) > 0 {
+				fmt.Fprintln(a.stdout, "\nNotes:")
+				for _, n := range schemaNotes {
+					fmt.Fprintf(a.stdout, "- %s\n", n)
+				}
+			}
+			fmt.Fprintln(a.stdout, "\nTimestamps are UTC RFC 3339 text. Query with: spindle sql \"SELECT ...\"")
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&showSQL, "sql", false, "include each CREATE statement")
+	return cmd
+}

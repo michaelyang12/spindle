@@ -1,0 +1,173 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"runtime"
+
+	"github.com/spf13/cobra"
+
+	"github.com/michaelyang12/spindle/internal/config"
+	"github.com/michaelyang12/spindle/internal/spotify"
+	"github.com/michaelyang12/spindle/internal/store"
+)
+
+var version = "dev"
+
+// app carries what every command needs. Tests build one with fake endpoints.
+type app struct {
+	paths  config.Paths
+	stdout io.Writer
+	stderr io.Writer
+
+	jsonOut bool
+
+	spotifyAPI      string
+	spotifyAccounts string
+	lastfmAPI       string
+	httpClient      *http.Client
+	openBrowser     func(string) error
+	goos            string
+
+	db *store.DB
+}
+
+func defaultApp() (*app, error) {
+	paths, err := config.DefaultPaths()
+	if err != nil {
+		return nil, err
+	}
+	return &app{
+		paths:       paths,
+		stdout:      os.Stdout,
+		stderr:      os.Stderr,
+		openBrowser: openBrowser,
+		goos:        runtime.GOOS,
+	}, nil
+}
+
+// Execute runs the CLI and returns the process exit code.
+func Execute() int {
+	a, err := defaultApp()
+	if err != nil {
+		os.Stderr.WriteString("error: " + err.Error() + "\n")
+		return 1
+	}
+	return a.run(context.Background(), os.Args[1:])
+}
+
+func (a *app) run(ctx context.Context, args []string) int {
+	root := a.rootCmd()
+	root.SetArgs(args)
+	root.SetOut(a.stdout)
+	root.SetErr(a.stderr)
+	cmd, err := root.ExecuteContextC(ctx)
+	a.close()
+	if err != nil {
+		path := "spindle"
+		if cmd != nil {
+			path = cmd.CommandPath()
+		}
+		a.printError(err, path)
+		return 1
+	}
+	return 0
+}
+
+func (a *app) rootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:   "spindle",
+		Short: "Your Spotify library in SQLite, for taste analysis and safe playlist building",
+		Long: `spindle copies your Spotify library into a local SQLite database, adds Last.fm
+data, records judgments about your music, and edits opted-in playlists through
+reviewed plan files.
+
+Start with: spindle config set client_id <id>, spindle auth login, spindle sync.`,
+		Version:       version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	root.PersistentFlags().BoolVar(&a.jsonOut, "json", false, "print JSON instead of a table")
+	root.AddCommand(
+		a.authCmd(),
+		a.configCmd(),
+		a.syncCmd(),
+		a.schemaCmd(),
+		a.sqlCmd(),
+		a.showCmd(),
+	)
+	return root
+}
+
+func (a *app) close() {
+	if a.db != nil {
+		a.db.Close()
+		a.db = nil
+	}
+}
+
+func (a *app) config() (config.Config, error) {
+	return config.Load(a.paths)
+}
+
+// openDB opens the read-write database, creating it if needed.
+func (a *app) openDB() (*store.DB, error) {
+	if a.db != nil {
+		return a.db, nil
+	}
+	db, err := store.Open(a.paths.DBFile())
+	if err != nil {
+		return nil, err
+	}
+	a.db = db
+	return db, nil
+}
+
+// existingDB opens the database for commands that only make sense after a sync.
+func (a *app) existingDB() (*store.DB, error) {
+	if _, err := os.Stat(a.paths.DBFile()); errors.Is(err, fs.ErrNotExist) {
+		return nil, store.ErrNoDatabase
+	}
+	return a.openDB()
+}
+
+func (a *app) auth(cfg config.Config) *spotify.Auth {
+	return &spotify.Auth{ClientID: cfg.ClientID, AccountsURL: a.spotifyAccounts, HTTP: a.httpClient}
+}
+
+// spotifyClient returns an API client backed by the saved login.
+func (a *app) spotifyClient() (*spotify.Client, error) {
+	cfg, err := a.config()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.ClientID == "" {
+		return nil, spotify.ErrNoClientID
+	}
+	if _, err := spotify.LoadToken(a.paths.TokenFile()); err != nil {
+		return nil, err
+	}
+	return &spotify.Client{
+		BaseURL: a.spotifyAPI,
+		HTTP:    a.httpClient,
+		Tokens:  &spotify.TokenStore{Path: a.paths.TokenFile(), Auth: a.auth(cfg)},
+	}, nil
+}
+
+func openBrowser(url string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "linux":
+		cmd = exec.Command("xdg-open", url)
+	default:
+		return errors.New("unsupported OS")
+	}
+	return cmd.Start()
+}

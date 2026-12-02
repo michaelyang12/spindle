@@ -1,0 +1,39 @@
+{
+  "album": {
+    "album_type": null,
+    "artists": [],
+    "available_markets": [],
+    "external_urls": {},
+    "href": null,
+    "id": null,
+    "images": [],
+    "name": "Demos",
+    "release_date": null,
+    "release_date_precision": null,
+    "type": "album",
+    "uri": null
+  },
+  "artists": [
+    {
+      "external_urls": {},
+      "href": null,
+      "id": null,
+      "name": "Me",
+      "type": "artist",
+      "uri": null
+    }
+  ],
+  "disc_number": 0,
+  "duration_ms": 181000,
+  "explicit": false,
+  "external_ids": {},
+  "external_urls": {},
+  "href": null,
+  "id": null,
+  "is_local": true,
+  "name": "Bedroom Demo",
+  "preview_url": null,
+  "track_number": 0,
+  "type": "track",
+  "uri": "spotify:local:Me:Demos:Bedroom+Demo:181"
+}

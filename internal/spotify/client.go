@@ -1,0 +1,233 @@
+package spotify
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+const DefaultAPIURL = "https://api.spotify.com/v1"
+
+type TokenSource interface {
+	AccessToken(ctx context.Context) (string, error)
+	ForceRefresh(ctx context.Context, stale string) (string, error)
+}
+
+type Client struct {
+	BaseURL string
+	HTTP    *http.Client
+	Tokens  TokenSource
+	// MaxWait caps how long a single rate-limit backoff may sleep. A longer
+	// Retry-After is returned to the caller as a *RateLimitError.
+	MaxWait time.Duration
+	// Sleep is replaceable in tests.
+	Sleep func(ctx context.Context, d time.Duration) error
+
+	requests atomic.Int64
+}
+
+// APIError is a non-retryable error response from the Web API.
+type APIError struct {
+	Status  int
+	Method  string
+	Path    string
+	Message string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("spotify %s %s: %d %s", e.Method, e.Path, e.Status, e.Message)
+}
+
+func IsNotFound(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusNotFound
+}
+
+// RateLimitError means Spotify asked us to stop for longer than we are
+// willing to wait, or the developer account's quota is used up
+// (Quota is true when the 429 carried QUOTA_EXCEEDED).
+type RateLimitError struct {
+	RetryAfter time.Duration
+	Quota      bool
+	Message    string
+}
+
+func (e *RateLimitError) Error() string {
+	what := "rate limited"
+	if e.Quota {
+		what = "quota exceeded"
+	}
+	if e.RetryAfter > 0 {
+		return fmt.Sprintf("spotify %s; retry after %s", what, e.RetryAfter.Round(time.Second))
+	}
+	return "spotify " + what
+}
+
+func (c *Client) Requests() int64 { return c.requests.Load() }
+
+func (c *Client) base() string {
+	if c.BaseURL != "" {
+		return strings.TrimRight(c.BaseURL, "/")
+	}
+	return DefaultAPIURL
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return &http.Client{Timeout: 60 * time.Second}
+}
+
+func (c *Client) sleep(ctx context.Context, d time.Duration) error {
+	if c.Sleep != nil {
+		return c.Sleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func (c *Client) maxWait() time.Duration {
+	if c.MaxWait > 0 {
+		return c.MaxWait
+	}
+	return 2 * time.Minute
+}
+
+const maxAttempts = 6
+
+// Do sends one API request, retrying 429s (honouring Retry-After), 5xx
+// responses and a single 401 (after refreshing the token). body, if non-nil,
+// is sent as JSON; out, if non-nil, receives the decoded JSON response.
+func (c *Client) Do(ctx context.Context, method, path string, query url.Values, body, out any) error {
+	var payload []byte
+	if body != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
+			return err
+		}
+	}
+	u := c.base() + path
+	if len(query) > 0 {
+		u += "?" + query.Encode()
+	}
+	token, err := c.Tokens.AccessToken(ctx)
+	if err != nil {
+		return err
+	}
+	refreshed := false
+	backoff := time.Second
+	for attempt := 1; ; attempt++ {
+		var rdr io.Reader
+		if payload != nil {
+			rdr = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u, rdr)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/json")
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		c.requests.Add(1)
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			if ctx.Err() != nil || attempt >= maxAttempts {
+				return fmt.Errorf("spotify %s %s: %w", method, path, err)
+			}
+			if err := c.sleep(ctx, backoff); err != nil {
+				return err
+			}
+			backoff *= 2
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+		resp.Body.Close()
+		if err != nil {
+			return err
+		}
+		switch {
+		case resp.StatusCode >= 200 && resp.StatusCode < 300:
+			if out == nil || len(bytes.TrimSpace(data)) == 0 {
+				return nil
+			}
+			if err := json.Unmarshal(data, out); err != nil {
+				return fmt.Errorf("decoding spotify %s %s: %w", method, path, err)
+			}
+			return nil
+
+		case resp.StatusCode == http.StatusUnauthorized && !refreshed:
+			refreshed = true
+			if token, err = c.Tokens.ForceRefresh(ctx, token); err != nil {
+				return err
+			}
+			continue
+
+		case resp.StatusCode == http.StatusTooManyRequests:
+			wait := retryAfter(resp.Header.Get("Retry-After"), backoff)
+			if bytes.Contains(data, []byte("QUOTA_EXCEEDED")) {
+				return &RateLimitError{RetryAfter: wait, Quota: true, Message: errorMessage(data)}
+			}
+			if wait > c.maxWait() || attempt >= maxAttempts {
+				return &RateLimitError{RetryAfter: wait, Message: errorMessage(data)}
+			}
+			if err := c.sleep(ctx, wait); err != nil {
+				return err
+			}
+			backoff *= 2
+			continue
+
+		case resp.StatusCode >= 500 && attempt < maxAttempts:
+			if err := c.sleep(ctx, backoff); err != nil {
+				return err
+			}
+			backoff *= 2
+			continue
+		}
+		return &APIError{Status: resp.StatusCode, Method: method, Path: path, Message: errorMessage(data)}
+	}
+}
+
+func retryAfter(h string, fallback time.Duration) time.Duration {
+	if secs, err := strconv.Atoi(strings.TrimSpace(h)); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	return fallback
+}
+
+func errorMessage(body []byte) string {
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+			Reason  string `json:"reason"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) == nil && e.Error.Message != "" {
+		if e.Error.Reason != "" {
+			return e.Error.Message + " (" + e.Error.Reason + ")"
+		}
+		return e.Error.Message
+	}
+	s := strings.TrimSpace(string(body))
+	if len(s) > 200 {
+		s = s[:200]
+	}
+	return s
+}
