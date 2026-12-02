@@ -113,7 +113,9 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 		r := st.Requests[a.done]
 		st.Unsure = false
 		if r.Kind == "create" {
-			st.Pending = r.Playlist
+			// Saved before sending, so a crash leaves the create marked as
+			// possibly made and a resume looks for the playlist.
+			st.Pending, st.Unsure = r.Playlist, true
 			if err := a.save("running", ""); err != nil {
 				return nil, a.fail(err)
 			}
@@ -121,6 +123,7 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 		if err := a.do(ctx, r); err != nil {
 			return nil, a.stop(ctx, err)
 		}
+		st.Unsure = false
 		a.done++
 		if err := a.save("running", ""); err != nil {
 			return nil, a.fail(err)

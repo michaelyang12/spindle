@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -663,5 +664,44 @@ func TestPlanApplyEdgeCases(t *testing.T) {
 	e.ok("plan", "apply", undo)
 	if uris, _, _ := e.fakeItems(sundayID); !slices.Equal(uris, []string{fakespotify.LocalURI, fakespotify.LocalURI, uri(fakespotify.TrackMaria)}) {
 		t.Fatalf("after undo: %v", uris)
+	}
+}
+
+type crashAfter struct{ method, path string }
+
+func (c crashAfter) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if req.Method == c.method && req.URL.Path == c.path {
+		panic("simulated crash")
+	}
+	return resp, err
+}
+
+func TestPlanApplyResumesAfterCrashDuringCreate(t *testing.T) {
+	e := managedSunday(t)
+	path := e.writePlan("create.json", map[string]any{"ops": []map[string]any{
+		{"op": "create", "name": "Focus", "tracks": []string{uri(fakespotify.TrackMaria)}},
+	}})
+	e.ok("plan", "check", path)
+	func() {
+		defer func() { recover() }()
+		var out, errb bytes.Buffer
+		a := e.app(&out, &errb)
+		a.httpClient = &http.Client{Transport: crashAfter{"POST", "/v1/me/playlists"}}
+		a.run(context.Background(), []string{"plan", "apply", path})
+		t.Fatal("the apply did not crash")
+	}()
+	var app plan.Applied
+	e.jsonOK(&app, "plan", "apply", path)
+	n := 0
+	e.fake.Lock()
+	for _, p := range e.fake.Playlists {
+		if p.Name == "Focus" {
+			n++
+		}
+	}
+	e.fake.Unlock()
+	if uris, _, _ := e.fakeItems(app.Playlists[0].ID); n != 1 || !app.Resumed || !slices.Equal(uris, []string{uri(fakespotify.TrackMaria)}) {
+		t.Fatalf("after a crash during create: %d Focus, %+v, %v", n, app, uris)
 	}
 }
