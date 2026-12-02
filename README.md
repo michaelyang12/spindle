@@ -76,6 +76,37 @@ spindle resolve "Men I Trust - Show Me How" # library first, then Spotify search
 Last.fm answers are cached in the database (similar lists for 30 days, tags
 for 180), so repeating a command costs no requests; `--refresh` fetches again.
 
+## Judgments
+
+Tags come from a fixed vocabulary of moods, energy levels (ranked
+low < mid < high < peak), contexts and genres; aliases such as `chill` map to
+`calm`. Every tag added or removed, and every note, is kept as an append-only
+judgment with its reason.
+
+```sh
+spindle vocab ls                            # the vocabulary, aliases and usage
+spindle tag add track:"Khruangbin - Maria También" warm mid dinner --reason "unhurried groove"
+spindle tag rm spotify:track:6Ga9n1uOhK1T1F1oTeNFMw dinner --reason "too sparse"
+spindle tag ls focus low --type track       # what currently carries all these tags
+spindle note artist:Khruangbin "best as a late-night backdrop"
+spindle vocab add bittersweet --kind mood   # or: spindle vocab alias mellow calm
+spindle export > judgments.yaml             # vocabulary and full history
+```
+
+Subjects are Spotify URIs or URLs, or `type:ref` (track, artist, album,
+playlist; ref is an ID or a name). `-` reads subjects from stdin, one per line.
+Unknown tags are refused with suggestions and the `vocab add` command. A
+subject has one energy level, so adding one replaces the previous one.
+
+The seed vocabulary is a starting proposal:
+
+| Kind | Tags |
+| --- | --- |
+| energy | low, mid, high, peak |
+| mood | calm, warm, melancholy, euphoric, dark, dreamy, playful, tense, romantic, nostalgic |
+| context | focus, workout, commute, party, dinner, morning, late night, sleep, road trip |
+| genre | soul, funk, jazz, hip hop, r&b, electronic, ambient, house, rock, indie, folk, pop, classical, latin, psychedelic |
+
 ## Files
 
 | What | Where |

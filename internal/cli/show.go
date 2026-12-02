@@ -64,7 +64,9 @@ func (a *app) showTrackCmd() *cobra.Command {
 				"playlists", strings.Join(pls, "; "),
 				"plays", plays(t),
 				"affinity", strconv.FormatFloat(t.Affinity, 'f', 2, 64)+" (spindle schema track_affinity)",
+				"tags", judgedTags(t.Tags),
 			)
+			a.printNotes(t.Notes)
 			return nil
 		},
 	}
@@ -97,19 +99,21 @@ func (a *app) showArtistCmd() *cobra.Command {
 			if genres == "" {
 				genres = "(none from Spotify)"
 			}
-			tags := make([]string, len(ar.Tags))
-			for i, t := range ar.Tags {
-				tags[i] = fmt.Sprintf("%s (%d)", t.Name, t.Count)
+			lfm := make([]string, len(ar.LastfmTags))
+			for i, t := range ar.LastfmTags {
+				lfm[i] = fmt.Sprintf("%s (%d)", t.Name, t.Count)
 			}
 			a.printFields(
 				"artist", ar.Name,
 				"id", ar.ID,
-				"tags", strings.Join(tags, ", "),
+				"lastfm tags", strings.Join(lfm, ", "),
 				"genres", genres,
 				"followed", yesNo(ar.Followed),
 				"saved tracks", strconv.Itoa(ar.SavedTracks),
 				"saved albums", strconv.Itoa(ar.SavedAlbums),
+				"tags", judgedTags(ar.Tags),
 			)
+			a.printNotes(ar.Notes)
 			if ar.Tracks.Total > 0 {
 				fmt.Fprintln(a.stdout)
 				rows := make([][]string, len(ar.Tracks.Items))
@@ -171,7 +175,9 @@ func (a *app) showPlaylistCmd() *cobra.Command {
 				"snapshot", p.SnapshotID,
 				"snapshots", strconv.Itoa(p.Snapshots),
 				"removed", p.RemovedAt,
+				"tags", judgedTags(p.Tags),
 			)
+			a.printNotes(p.Notes)
 			fmt.Fprintln(a.stdout)
 			rows := make([][]string, len(p.Tracks.Items))
 			for i, e := range p.Tracks.Items {
@@ -190,4 +196,19 @@ func plays(t *store.TrackDetail) string {
 		return ""
 	}
 	return fmt.Sprintf("%d, last %s", t.Plays, localTime(t.LastPlayed))
+}
+
+// judgedTags renders tags recorded with spindle tag, with their kinds.
+func judgedTags(tags []store.CurrentTag) string {
+	parts := make([]string, len(tags))
+	for i, t := range tags {
+		parts[i] = t.Tag + " (" + t.Kind + ")"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (a *app) printNotes(notes []store.Note) {
+	for _, n := range notes {
+		fmt.Fprintf(a.stdout, "note %s: %s\n", localDate(n.CreatedAt), oneLine(n.Text))
+	}
 }

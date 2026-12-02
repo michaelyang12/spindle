@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -26,7 +27,11 @@ func addLimitFlag(cmd *cobra.Command, p *int) {
 
 // writeJSON prints one compact JSON document per command.
 func (a *app) writeJSON(v any) error {
-	enc := json.NewEncoder(a.stdout)
+	return writeJSONTo(a.stdout, v)
+}
+
+func writeJSONTo(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	return enc.Encode(v)
 }
@@ -165,6 +170,8 @@ func explain(err error, cmdPath string) errorJSON {
 	out := errorJSON{Error: err.Error(), Code: exitError}
 	var ce *cliError
 	var amb *store.AmbiguousError
+	var unknownTag *store.UnknownTagError
+	var vocabErr *store.VocabError
 	var nf *store.NotFoundError
 	var rl *spotify.RateLimitError
 	var ae *spotify.APIError
@@ -189,6 +196,26 @@ func explain(err error, cmdPath string) errorJSON {
 	case errors.Is(err, store.ErrNoDatabase):
 		out.Fix = "spindle sync"
 		out.Code = exitNotFound
+	case errors.As(err, &unknownTag):
+		u := unknownTag.Tags[0]
+		out.Fix = "spindle vocab add " + shellQuote(u) + " --kind <mood|energy|context|genre>"
+		var hints []string
+		for _, t := range unknownTag.Tags {
+			if sug := unknownTag.Suggestions[t]; len(sug) > 0 {
+				hints = append(hints, fmt.Sprintf("%s: did you mean %s?", t, strings.Join(sug, ", ")))
+			}
+		}
+		out.Note = "the vocabulary is in spindle vocab ls; to map the word to an existing tag: spindle vocab alias " + shellQuote(u) + " <tag>"
+		if len(hints) > 0 {
+			out.Note = strings.Join(hints, " ") + " Otherwise " + out.Note
+		}
+		out.Code = exitNotFound
+	case errors.As(err, &vocabErr):
+		out.Fix = vocabErr.Fix
+		if out.Fix == "" {
+			out.Fix = "spindle vocab ls"
+		}
+		out.Code = exitUsage
 	case errors.As(err, &amb):
 		out.Candidates = amb.Candidates
 		out.Fix = cmdPath + " <one of the candidate IDs>"

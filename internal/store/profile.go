@@ -43,6 +43,7 @@ type Profile struct {
 	TopTracks     map[string]Section `json:"top_tracks"`
 	MostLiked     Section            `json:"most_liked_artists"`
 	Tags          Section            `json:"lastfm_tags"`
+	Judged        Section            `json:"your_tags"`
 	Genres        Section            `json:"spotify_genres"`
 	Decades       Section            `json:"decades"`
 	RecentSaves   Section            `json:"recent_saves"`
@@ -170,6 +171,9 @@ func BuildProfile(ctx context.Context, q Querier, n int) (*Profile, error) {
 			FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id AND ta.position = 0
 			JOIN artists a ON a.id = ta.artist_id JOIN artist_tags t ON t.artist_key = a.name_key
 			GROUP BY t.tag ORDER BY n DESC, t.tag LIMIT ?`, n},
+		{&p.Judged, asCount,
+			`SELECT count(DISTINCT tag) FROM current_tags`,
+			`SELECT NULL, tag, kind, count(*) AS n FROM current_tags GROUP BY tag ORDER BY n DESC, tag LIMIT ?`, n},
 		{&p.Genres, asCount,
 			`SELECT count(DISTINCT g.value) FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id
 			JOIN artists a ON a.id = ta.artist_id, json_each(a.genres) g`,

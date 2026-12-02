@@ -84,6 +84,9 @@ func writeProfile(w io.Writer, p *store.Profile) {
 	section(w, "Most-liked artists (liked songs)", p.MostLiked, func(it store.ProfileItem) string {
 		return withDetail(fmt.Sprintf("- %s (%d)", it.Name, *it.Count), it.Detail)
 	})
+	section(w, "Your tags (spindle tag, subjects per tag)", p.Judged, func(it store.ProfileItem) string {
+		return fmt.Sprintf("- %s, %s (%d)", it.Name, it.Detail, *it.Count)
+	})
 	section(w, "Last.fm tags (liked songs, weighted)", p.Tags, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s (%.1f)", it.Name, it.Score)
 	})

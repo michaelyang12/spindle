@@ -53,6 +53,9 @@ type TrackDetail struct {
 	Plays       int           `json:"plays"`
 	LastPlayed  string        `json:"last_played,omitempty"`
 	Affinity    float64       `json:"affinity"`
+	// Tags and Notes are judgments recorded with spindle tag and note.
+	Tags  []CurrentTag `json:"tags"`
+	Notes []Note       `json:"notes"`
 }
 
 func refs(rows *sql.Rows, err error) ([]Ref, error) {
@@ -96,6 +99,9 @@ func GetTrack(ctx context.Context, q Querier, id string) (*TrackDetail, error) {
 		return nil, err
 	}
 	t.LastPlayed = last.String
+	if t.Tags, t.Notes, err = SubjectJudgments(ctx, q, "track", id); err != nil {
+		return nil, err
+	}
 	rows, err := q.QueryContext(ctx, `SELECT playlist_id, playlist_name, position FROM playlist_current WHERE track_id = ? ORDER BY playlist_name, position`, id)
 	if err != nil {
 		return nil, err
@@ -113,16 +119,19 @@ func GetTrack(ctx context.Context, q Querier, id string) (*TrackDetail, error) {
 }
 
 type ArtistDetail struct {
-	ID          string     `json:"id"`
-	URI         string     `json:"uri"`
-	Name        string     `json:"name"`
-	Genres      []string   `json:"genres"`
-	Tags        []TagCount `json:"tags"`
-	Followed    bool       `json:"followed"`
-	FetchedAt   string     `json:"fetched_at,omitempty"`
-	SavedTracks int        `json:"saved_tracks"`
-	SavedAlbums int        `json:"saved_albums"`
-	Tracks      List[Ref]  `json:"tracks"`
+	ID         string     `json:"id"`
+	URI        string     `json:"uri"`
+	Name       string     `json:"name"`
+	Genres     []string   `json:"genres"`
+	LastfmTags []TagCount `json:"lastfm_tags"`
+	// Tags and Notes are judgments recorded with spindle tag and note.
+	Tags        []CurrentTag `json:"tags"`
+	Notes       []Note       `json:"notes"`
+	Followed    bool         `json:"followed"`
+	FetchedAt   string       `json:"fetched_at,omitempty"`
+	SavedTracks int          `json:"saved_tracks"`
+	SavedAlbums int          `json:"saved_albums"`
+	Tracks      List[Ref]    `json:"tracks"`
 }
 
 // GetArtist returns an artist with up to limit of their tracks in the
@@ -151,9 +160,12 @@ func GetArtist(ctx context.Context, q Querier, id string, limit int, hint string
 	if err != nil {
 		return nil, err
 	}
-	a.Tags = tags[Fold(a.Name)]
-	if a.Tags == nil {
-		a.Tags = []TagCount{}
+	a.LastfmTags = tags[Fold(a.Name)]
+	if a.LastfmTags == nil {
+		a.LastfmTags = []TagCount{}
+	}
+	if a.Tags, a.Notes, err = SubjectJudgments(ctx, q, "artist", a.ID); err != nil {
+		return nil, err
 	}
 	if limit <= 0 {
 		limit = -1
@@ -189,6 +201,8 @@ type PlaylistDetail struct {
 	Snapshots        int                 `json:"snapshots"`
 	FetchedAt        string              `json:"fetched_at,omitempty"`
 	RemovedAt        string              `json:"removed_at,omitempty"`
+	Tags             []CurrentTag        `json:"tags"`
+	Notes            []Note              `json:"notes"`
 	Tracks           List[PlaylistEntry] `json:"tracks"`
 }
 
@@ -215,6 +229,9 @@ func GetPlaylist(ctx context.Context, q Querier, id string, limit int, hint stri
 	}
 	p.Collaborative, p.Managed, p.CreatedBySpindle = collab == 1, managed == 1, created == 1
 	p.SnapshotID, p.FetchedAt, p.RemovedAt = snap.String, fetched.String, removed.String
+	if p.Tags, p.Notes, err = SubjectJudgments(ctx, q, "playlist", p.ID); err != nil {
+		return nil, err
+	}
 	if limit <= 0 {
 		limit = -1
 	}
