@@ -52,9 +52,11 @@ Never edit spindle's database or config files directly.
   configuration needed, or the account is not allowed (the note says which);
   69 unsupported on this platform; 75 try again later: Spotify asked spindle
   to back off (the error says until when, and every Spotify command waits
-  until then), Last.fm is rate limiting or down (retry in a few minutes), or
-  another sync or apply is running. On 75, do not retry at once and do not
-  pass `--force`; tell the user what to wait for.
+  until then), Last.fm is rate limiting or down (retry in a few minutes),
+  another sync or apply is running, or `plan check` found Spotify still
+  showing a playlist as it was before the last apply (check again in a
+  minute). On 75, do not retry at once and do not pass `--force`; tell the
+  user what to wait for.
 - Spotify's quota is small and shared by every command. These are local and
   free: `profile`, `show`, `find`, `top`, `tag ls`, `sql`, `schema`,
   `vocab`, `playlist ls|history`, `plan log`, `audit`. These call Spotify:

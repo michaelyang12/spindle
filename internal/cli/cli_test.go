@@ -39,6 +39,8 @@ type cliEnv struct {
 	launchctl func(args ...string) ([]byte, error)
 	exe       string
 	stdin     string
+	// sleeps records the Spotify client's waits, which return at once.
+	sleeps []time.Duration
 }
 
 type result struct {
@@ -70,9 +72,13 @@ func (e *cliEnv) app(out, errb *bytes.Buffer) *app {
 		spotifyAPI:      e.fake.APIURL(),
 		spotifyAccounts: e.fake.AccountsURL(),
 		lastfmAPI:       e.lfm.BaseURL(),
-		openBrowser:     followRedirect,
-		goos:            e.goos,
-		executable:      func() (string, error) { return e.exe, nil },
+		spotifySleep: func(_ context.Context, d time.Duration) error {
+			e.sleeps = append(e.sleeps, d)
+			return nil
+		},
+		openBrowser: followRedirect,
+		goos:        e.goos,
+		executable:  func() (string, error) { return e.exe, nil },
 		newLaunchd: func() (*schedule.Launchd, error) {
 			return &schedule.Launchd{Home: e.home, UID: 501, Run: e.launchctl, Sleep: func(time.Duration) {}}, nil
 		},

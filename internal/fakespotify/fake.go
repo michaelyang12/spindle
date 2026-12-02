@@ -80,6 +80,23 @@ type Playlist struct {
 	Collaborators []string
 	Snapshot      string
 	Items         []Item
+
+	// lagged is what reads serve while lagLeft > 0 (see Server.StaleReads).
+	lagged  *lagView
+	lagLeft int
+}
+
+type lagView struct {
+	snapshot string
+	items    []Item
+}
+
+// view is what a read of p sees: its stale copy while one is due, else p.
+func (p *Playlist) view() (string, []Item) {
+	if p.lagLeft > 0 {
+		return p.lagged.snapshot, p.lagged.items
+	}
+	return p.Snapshot, p.Items
 }
 
 type Play struct {
@@ -116,6 +133,10 @@ type Server struct {
 	// ArtistGenresEmpty makes GET /artists/{id} return "genres": [] to mimic
 	// development mode possibly dropping genres.
 	ArtistGenresEmpty bool
+	// StaleReads makes the next StaleReads GET /playlists/{id} after a change
+	// (and the item pages read meanwhile) show the playlist as it was before
+	// the change, as Spotify's reads can lag its writes.
+	StaleReads int
 
 	AccessToken  string
 	RefreshToken string
@@ -459,6 +480,7 @@ func (s *Server) artist(w http.ResponseWriter, id string) {
 }
 
 func (s *Server) playlistMeta(p *Playlist, host string) map[string]any {
+	snapshot, items := p.view()
 	m := map[string]any{
 		"collaborative": p.Collaborative,
 		"description":   p.Description,
@@ -472,7 +494,7 @@ func (s *Server) playlistMeta(p *Playlist, host string) map[string]any {
 			"href": "http://" + host + "/v1/users/" + p.OwnerID, "id": p.OwnerID, "type": "user", "uri": "spotify:user:" + p.OwnerID,
 		},
 		"public":      p.Public,
-		"snapshot_id": p.Snapshot,
+		"snapshot_id": snapshot,
 		"type":        "playlist",
 		"uri":         "spotify:playlist:" + p.ID,
 	}
@@ -480,7 +502,7 @@ func (s *Server) playlistMeta(p *Playlist, host string) map[string]any {
 	if !s.canRead(p) {
 		return m
 	}
-	m["items"] = map[string]any{"href": "http://" + host + "/v1/playlists/" + p.ID + "/items", "total": len(p.Items)}
+	m["items"] = map[string]any{"href": "http://" + host + "/v1/playlists/" + p.ID + "/items", "total": len(items)}
 	return m
 }
 
@@ -506,6 +528,9 @@ func (s *Server) getPlaylist(w http.ResponseWriter, id string) {
 		return
 	}
 	writeJSON(w, 200, s.playlistMeta(p, s.Listener.Addr().String()))
+	if p.lagLeft > 0 {
+		p.lagLeft--
+	}
 }
 
 func (s *Server) itemObject(uri string) json.RawMessage {
@@ -536,8 +561,9 @@ func (s *Server) playlistItems(w http.ResponseWriter, r *http.Request, id string
 	}
 	switch r.Method {
 	case "GET":
-		items := make([]any, len(p.Items))
-		for i, it := range p.Items {
+		_, view := p.view()
+		items := make([]any, len(view))
+		for i, it := range view {
 			var addedBy any
 			if it.AddedBy != "" {
 				addedBy = map[string]any{"id": it.AddedBy, "type": "user", "uri": "spotify:user:" + it.AddedBy,
@@ -558,10 +584,13 @@ func (s *Server) playlistItems(w http.ResponseWriter, r *http.Request, id string
 			writeJSON(w, 200, page)
 		}
 	case "POST":
+		s.beforeChange(p)
 		s.addItems(w, r, p)
 	case "DELETE":
+		s.beforeChange(p)
 		s.removeItems(w, r, p)
 	case "PUT":
+		s.beforeChange(p)
 		s.reorderItems(w, r, p)
 	default:
 		apiError(w, 405, "Method not allowed")

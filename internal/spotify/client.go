@@ -105,6 +105,11 @@ func (c *Client) sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// Pause waits for d, or until ctx is done, with the client's Sleep.
+func (c *Client) Pause(ctx context.Context, d time.Duration) error {
+	return c.sleep(ctx, d)
+}
+
 func (c *Client) maxWait() time.Duration {
 	if c.MaxWait > 0 {
 		return c.MaxWait

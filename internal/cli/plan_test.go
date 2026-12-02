@@ -705,3 +705,108 @@ func TestPlanApplyResumesAfterCrashDuringCreate(t *testing.T) {
 		t.Fatalf("after a crash during create: %d Focus, %+v, %v", n, app, uris)
 	}
 }
+
+func TestPlanApplyWaitsForStaleRead(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		stale    int
+		waits    int
+		caughtUp bool
+	}{
+		{"catches up", 2, 2, true},
+		{"never catches up", 100, 5, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newCLI(t)
+			e.login()
+			e.seedLibrary()
+			e.ok("sync")
+			e.ok("playlist", "manage", "Sunday Slow")
+			path := e.writePlan("plan.json", map[string]any{"description": "one more", "ops": []map[string]any{
+				{"op": "add", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackFriday)}},
+			}})
+			e.ok("plan", "check", path)
+			e.fake.Lock()
+			e.fake.StaleReads = tc.stale
+			e.fake.Unlock()
+			e.sleeps = nil
+
+			var app plan.Applied
+			e.jsonOK(&app, "plan", "apply", path)
+			if len(e.sleeps) != tc.waits {
+				t.Fatalf("waited %v", e.sleeps)
+			}
+			var hist store.List[store.Snapshot]
+			e.jsonOK(&hist, "playlist", "history", sundayID)
+			tagged := 0
+			for _, h := range hist.Items {
+				if h.PlanID != nil {
+					tagged++
+				}
+			}
+			if tc.caughtUp {
+				if len(app.Warnings) != 0 || app.Playlists[0].Tracks != 4 || tagged != 1 || hist.Items[0].PlanID == nil {
+					t.Fatalf("apply = %+v, history = %+v", app, hist.Items)
+				}
+				return
+			}
+			if len(app.Warnings) != 1 || !strings.Contains(app.Warnings[0], "still shows Sunday Slow as it was before this apply after waiting 59s") || tagged != 0 {
+				t.Fatalf("apply = %+v, history = %+v", app, hist.Items)
+			}
+		})
+	}
+}
+
+func TestPlanCheckWaitsForStaleRead(t *testing.T) {
+	setup := func(t *testing.T, stale int) (*cliEnv, string) {
+		e := newCLI(t)
+		e.login()
+		e.seedLibrary()
+		e.ok("sync")
+		e.ok("playlist", "manage", "Sunday Slow")
+		first := e.writePlan("first.json", map[string]any{"description": "first", "ops": []map[string]any{
+			{"op": "add", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackFriday)}},
+		}})
+		e.ok("plan", "check", first)
+		e.fake.Lock()
+		e.fake.StaleReads = stale
+		e.fake.Unlock()
+		e.ok("plan", "apply", first)
+		e.sleeps = nil
+		return e, e.writePlan("second.json", map[string]any{"description": "second", "ops": []map[string]any{
+			{"op": "add", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackComing)}},
+		}})
+	}
+
+	t.Run("catches up", func(t *testing.T) {
+		// The apply's six reads are all stale; the check's third is not.
+		e, second := setup(t, 8)
+		var chk plan.Checked
+		e.jsonOK(&chk, "plan", "check", second)
+		if len(e.sleeps) != 2 || chk.Playlists[0].Before != 4 || chk.Playlists[0].After != 5 {
+			t.Fatalf("waited %v, check = %+v", e.sleeps, chk.Playlists)
+		}
+	})
+
+	t.Run("never catches up", func(t *testing.T) {
+		e, second := setup(t, 100)
+		r := e.fail("plan", "check", second)
+		if r.code != exitRateLimit || len(e.sleeps) != 5 || !strings.Contains(r.stderr, "still shows Sunday Slow as it was before plan apply") {
+			t.Fatalf("code %d, waited %v: %s", r.code, e.sleeps, r.stderr)
+		}
+	})
+
+	t.Run("changed elsewhere", func(t *testing.T) {
+		e, second := setup(t, 0)
+		e.fake.Lock()
+		p := e.fake.Playlist(sundayID)
+		p.Items = p.Items[1:]
+		p.Snapshot = e.fake.NewSnapshot()
+		e.fake.Unlock()
+		var chk plan.Checked
+		e.jsonOK(&chk, "plan", "check", second)
+		if len(e.sleeps) != 0 || chk.Playlists[0].Before != 3 {
+			t.Fatalf("waited %v, check = %+v", e.sleeps, chk.Playlists)
+		}
+	})
+}

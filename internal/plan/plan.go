@@ -16,7 +16,6 @@ import (
 
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
-	"github.com/michaelyang12/spindle/internal/syncer"
 )
 
 // Plan is a list of playlist changes, applied in order.
@@ -348,14 +347,22 @@ func Check(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 	if err := c.resolve(ctx); err != nil {
 		return nil, err
 	}
+	old, latest, err := replaced(ctx, db)
+	if err != nil {
+		return nil, err
+	}
 	for _, key := range c.order {
 		t := c.targets[key]
 		if t.isNew {
 			continue
 		}
-		meta, err := syncer.RefreshPlaylist(ctx, db, api, t.id, "check")
+		meta, caughtUp, err := awaitRead(ctx, db, api, t.id, "check", func(s string) bool { return old[t.id][s] })
 		if err != nil {
 			return nil, err
+		}
+		if !caughtUp {
+			return nil, &StateError{Msg: fmt.Sprintf("Spotify still shows %s as it was before plan apply %d after waiting %s (its reads can lag its writes)", meta.Name, latest[t.id], readBackWait()),
+				Fix: "spindle plan check " + store.ShellQuote(file), Note: "wait a minute and check again", Err: ErrStaleRead}
 		}
 		if t.start, err = store.SnapshotItems(ctx, db, t.id, meta.SnapshotID); err != nil {
 			return nil, err
