@@ -448,14 +448,16 @@ recorded (override with --force), and records one when it is rate-limited.`,
 				return err
 			}
 			r := &discover.Resolver{API: client}
+			// During a back-off, library hits still resolve; the rest wait.
+			var backoff error
 			db, dbErr := a.existingDB()
 			if dbErr == nil {
 				r.DB = db
 				if until, reason, err := syncer.RateLimitedUntil(ctx, db); err != nil {
 					return err
 				} else if !until.IsZero() && !force {
-					return &cliError{
-						err:  fmt.Errorf("not calling Spotify until %s (%s)", until.Local().Format("2006-01-02 15:04"), reason),
+					backoff = &cliError{
+						err:  fmt.Errorf("not calling Spotify until %s (%s); queries outside your library are listed as remaining", until.Local().Format("2006-01-02 15:04"), reason),
 						fix:  `spindle resolve --force "<artist> - <title>"`,
 						note: "Spotify asked spindle to back off; --force ignores that and may spend more quota",
 						code: exitRateLimit,
@@ -469,7 +471,20 @@ recorded (override with --force), and records one when it is rate-limited.`,
 			}
 			var results []*discover.Resolution
 			var runErr error
+			var waiting []string
 			for i, q := range queries {
+				if backoff != nil {
+					res, ok, err := r.ResolveLibrary(ctx, q)
+					if err != nil {
+						return err
+					}
+					if ok {
+						results = append(results, res)
+					} else {
+						waiting = append(waiting, q)
+					}
+					continue
+				}
 				res, err := r.Resolve(ctx, q)
 				if err != nil {
 					var rl *spotify.RateLimitError
@@ -486,6 +501,10 @@ recorded (override with --force), and records one when it is rate-limited.`,
 					out.Unresolved++
 				}
 				results = append(results, res)
+			}
+			if backoff != nil {
+				runErr = backoff
+				out.Remaining = append(waiting, out.Remaining...)
 			}
 			total := len(results) + len(out.Remaining)
 			out.List = store.NewList(results, total,

@@ -147,15 +147,12 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 				return err
 			}
 			defer unlock()
-			// Without a login the run fails (unless only tags run), but the
-			// daily backup of an existing database still happens.
+			// Without a Spotify login the run fails, but the Last.fm tags
+			// step and the daily backup of an existing database still run.
 			var client *spotify.Client
 			var clientErr error
 			if spotifySteps(steps) {
 				client, clientErr = a.spotifyClient()
-			}
-			if clientErr != nil && !backup {
-				return clientErr
 			}
 			lf, err := a.lastfmClient()
 			if errors.Is(err, lastfm.ErrNoKey) && (len(only) == 0 || !slices.Contains(steps, "tags")) {
@@ -184,9 +181,13 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 				log = nil
 			}
 			out := map[string]any{"steps": []syncer.StepResult{}}
+			opts := syncOptions{full: full, force: force, quiet: quiet, lookups: lookups, lastfm: lf, tagLookups: tagLookups}
 			runErr := clientErr
-			if clientErr == nil {
-				runErr = a.runSync(cmd, db, client, steps, log, out, syncOptions{full: full, force: force, quiet: quiet, lookups: lookups, lastfm: lf, tagLookups: tagLookups})
+			switch {
+			case clientErr == nil:
+				runErr = a.runSync(cmd, db, client, steps, log, out, opts)
+			case lf != nil && slices.Contains(steps, "tags"):
+				runErr = errors.Join(clientErr, a.runSync(cmd, db, nil, []string{"tags"}, log, out, opts))
 			}
 			if backup {
 				res, err := db.Backup(ctx, a.paths.BackupDir(), time.Now(), backupsKept)

@@ -1686,10 +1686,17 @@ func TestLastfmNamesSeedsAndBackoff(t *testing.T) {
 		t.Fatalf("tags-only --force cleared the back-off: %d", r.code)
 	}
 
-	// resolve respects the back-off too.
-	r = e.fail("resolve", "Leon Bridges - Coming Home")
-	if r.code != exitRateLimit || !strings.Contains(r.stderr, "spindle resolve --force") || len(e.fake.RequestLog()) != before {
-		t.Fatalf("resolve during back-off: %d %s", r.code, r.stderr)
+	// resolve respects the back-off too, but still answers from the library.
+	r = e.fail("resolve", "--json", "Khruangbin - Maria También", "Leon Bridges - Coming Home")
+	var rs struct {
+		Items []struct {
+			Query string `json:"query"`
+		} `json:"items"`
+		Remaining []string `json:"remaining"`
+	}
+	if r.code != exitRateLimit || !strings.Contains(r.stderr, "spindle resolve --force") || len(e.fake.RequestLog()) != before ||
+		json.Unmarshal([]byte(r.stdout), &rs) != nil || len(rs.Items) != 1 || len(rs.Remaining) != 1 || rs.Remaining[0] != "Leon Bridges - Coming Home" {
+		t.Fatalf("resolve during back-off: %d %s %s", r.code, r.stdout, r.stderr)
 	}
 }
 
@@ -1702,6 +1709,11 @@ func TestTagsStepWithoutSpotifyLogin(t *testing.T) {
 	e.withLastfm()
 	var res struct {
 		Steps []syncer.StepResult `json:"steps"`
+	}
+	// The scheduled job keeps tagging while the login has expired.
+	r := e.fail("sync", "--json", "--quiet", "--backup", "--tag-lookups", "1")
+	if r.code != exitAuth || json.Unmarshal([]byte(r.stdout), &res) != nil || len(res.Steps) != 1 || res.Steps[0].Counts["artist_tags_fetched"] != 1 {
+		t.Fatalf("logged-out sync: %d %s %s", r.code, r.stdout, r.stderr)
 	}
 	e.jsonOK(&res, "sync", "--only", "tags")
 	if len(res.Steps) != 1 || res.Steps[0].Counts["artist_tags_fetched"] == 0 {

@@ -89,11 +89,13 @@ const MaxTagLookups = 50
 func (f *Finder) ArtistTags(ctx context.Context, names []string, lookups int) (map[string][]store.TagCount, string, error) {
 	keys := make([]string, len(names))
 	warning := ""
+	seen := map[string]bool{}
 	for i, n := range names {
 		keys[i] = store.Fold(n)
-		if f.LastFM == nil || warning != "" || lookups <= 0 {
+		if f.LastFM == nil || warning != "" || lookups <= 0 || seen[keys[i]] {
 			continue
 		}
+		seen[keys[i]] = true
 		fetch, ok, err := store.GetFetch(ctx, f.DB, store.MethodArtistTags, keys[i])
 		if err != nil {
 			return nil, "", err
@@ -207,6 +209,7 @@ func (f *Finder) Discover(ctx context.Context, seeds []Seed, opt Options) (*Resu
 	}
 	byKey := map[string]*acc{}
 	var order []string
+	unavailable := 0
 	for _, sd := range seeds {
 		track := ""
 		if opt.Tracks {
@@ -215,12 +218,22 @@ func (f *Finder) Discover(ctx context.Context, seeds []Seed, opt Options) (*Resu
 		items, err := f.Similar(ctx, sd.Artist, track)
 		var rl *lastfm.RateLimitError
 		switch {
-		case errors.Is(err, lastfm.ErrBadKey), errors.Is(err, lastfm.ErrNoKey), errors.As(err, &rl), lastfm.IsUnavailable(err), ctx.Err() != nil:
+		case errors.Is(err, lastfm.ErrBadKey), errors.Is(err, lastfm.ErrNoKey), errors.As(err, &rl), ctx.Err() != nil:
 			return nil, err
+		case lastfm.IsUnavailable(err):
+			// One seed Last.fm keeps failing on is skipped; two in a row
+			// mean Last.fm is down.
+			if unavailable++; unavailable >= 2 {
+				return nil, err
+			}
+			res.Seeds = append(res.Seeds, SeedStatus{Seed: sd, Error: err.Error()})
+			continue
 		case err != nil:
+			unavailable = 0
 			res.Seeds = append(res.Seeds, SeedStatus{Seed: sd, Error: err.Error()})
 			continue
 		}
+		unavailable = 0
 		res.Seeds = append(res.Seeds, SeedStatus{Seed: sd, Similar: len(items)})
 		for _, it := range items {
 			key := store.SimilarKey(it.Artist, it.Track)

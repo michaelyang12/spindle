@@ -52,30 +52,39 @@ func SplitQuery(q string) (artist, title string) {
 	return "", q
 }
 
+// ResolveLibrary finds "artist - title" in the library; ok is false when it
+// is not there (or the query has no artist).
+func (r *Resolver) ResolveLibrary(ctx context.Context, query string) (*Resolution, bool, error) {
+	artist, title := SplitQuery(query)
+	res := &Resolution{Query: query, Artist: artist, Title: title, Alternatives: []Match{}}
+	if artist == "" || r.DB == nil {
+		return res, false, nil
+	}
+	id, ok, err := store.LocalTrackByName(ctx, r.DB, artist, title)
+	if err != nil || !ok {
+		return res, false, err
+	}
+	t, err := store.GetTrack(ctx, r.DB, id)
+	if err != nil {
+		return nil, false, err
+	}
+	names := make([]string, len(t.Artists))
+	for i, a := range t.Artists {
+		names[i] = a.Name
+	}
+	res.Best = &Match{URI: t.URI, ID: t.ID, Name: t.Name, Artists: strings.Join(names, ", "), Album: t.Album.Name,
+		Year: year(t.ReleaseDate), DurationMS: t.DurationMS, Quality: Exact, Source: "library"}
+	return res, true, nil
+}
+
 // Resolve finds the catalog track for "artist - title": in the library if it
 // is there, otherwise through Spotify search (at most two requests).
 func (r *Resolver) Resolve(ctx context.Context, query string) (*Resolution, error) {
-	artist, title := SplitQuery(query)
-	res := &Resolution{Query: query, Artist: artist, Title: title, Alternatives: []Match{}}
-	if artist != "" && r.DB != nil {
-		id, ok, err := store.LocalTrackByName(ctx, r.DB, artist, title)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			t, err := store.GetTrack(ctx, r.DB, id)
-			if err != nil {
-				return nil, err
-			}
-			names := make([]string, len(t.Artists))
-			for i, a := range t.Artists {
-				names[i] = a.Name
-			}
-			res.Best = &Match{URI: t.URI, ID: t.ID, Name: t.Name, Artists: strings.Join(names, ", "), Album: t.Album.Name,
-				Year: year(t.ReleaseDate), DurationMS: t.DurationMS, Quality: Exact, Source: "library"}
-			return res, nil
-		}
+	res, ok, err := r.ResolveLibrary(ctx, query)
+	if err != nil || ok {
+		return res, err
 	}
+	artist, title := res.Artist, res.Title
 	queries := []string{fieldQuery(artist, title)}
 	if artist != "" {
 		queries = append(queries, strings.TrimSpace(artist+" "+title))
@@ -134,32 +143,48 @@ func normName(s string) string {
 	return s
 }
 
-// quality grades a search result against the query: exact when the core
-// title, an artist and the version words (live, remix, ...) all match; close
-// when the title matches apart from version words, or the query gave no
-// artist; weak otherwise.
+// quality grades a search result against the query: exact when the title
+// (apart from edition notes such as "- Remastered") and the artist match;
+// close when it is another version of the title (live, Taylor's Version,
+// part 2) by the artist, or the query gave no artist; weak otherwise.
 func quality(artist, title, gotTitle string, gotArtists []string) string {
-	want, got := store.NormTitle(title), store.NormTitle(gotTitle)
+	want, got := store.TitleKey(title), store.TitleKey(gotTitle)
 	if want == "" {
 		return Weak
 	}
-	artistOK := false
-	for _, want := range append([]string{artist}, artistSep.Split(artist, -1)...) {
-		for _, a := range gotArtists {
-			if n := normName(a); n != "" && n == normName(want) {
-				artistOK = true
-			}
-		}
-	}
-	sameVersions := slices.Equal(store.TitleVersions(title), store.TitleVersions(gotTitle))
-	core := store.StripVersions(want)
+	artistOK := artistMatches(artist, gotArtists)
+	core := store.StripVersions(store.CoreTitle(title))
 	switch {
-	case want == got && artistOK && sameVersions:
+	case want == got && artistOK:
 		return Exact
-	case (want == got || core != "" && core == store.StripVersions(got)) && (artistOK || artist == ""):
+	case (want == got || core != "" && core == store.StripVersions(store.CoreTitle(gotTitle))) && (artistOK || artist == ""):
 		return Close
 	}
 	return Weak
+}
+
+// artistMatches reports whether the query's artist is one of the result's,
+// or, for "A & B" or "A, B feat. C" queries, every one of them is.
+func artistMatches(artist string, got []string) bool {
+	norms := make([]string, 0, len(got))
+	for _, a := range got {
+		if n := normName(a); n != "" {
+			norms = append(norms, n)
+		}
+	}
+	if n := normName(artist); n != "" && slices.Contains(norms, n) {
+		return true
+	}
+	parts := artistSep.Split(artist, -1)
+	if len(parts) < 2 {
+		return false
+	}
+	for _, p := range parts {
+		if n := normName(p); n == "" || !slices.Contains(norms, n) {
+			return false
+		}
+	}
+	return true
 }
 
 func year(date string) string {

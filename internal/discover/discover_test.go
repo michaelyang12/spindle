@@ -35,6 +35,11 @@ func TestQuality(t *testing.T) {
 		{"Bonobo", "Kerala (Live)", "Kerala (Live) [Remastered]", []string{"Bonobo"}, Exact},
 		{"Daft Punk & Pharrell Williams", "Get Lucky", "Get Lucky", []string{"Daft Punk", "Pharrell Williams", "Nile Rodgers"}, Exact},
 		{"Tycho", "Go", "Going to Space", []string{"Tycho"}, Weak},
+		{"Oasis", "Live Forever", "Live Forever - Live at Knebworth", []string{"Oasis"}, Close},
+		{"Taylor Swift", "Love Story", "Love Story (Taylor's Version)", []string{"Taylor Swift"}, Close},
+		{"Pink Floyd", "Echoes - Part 1", "Echoes - Part 2", []string{"Pink Floyd"}, Close},
+		{"Earth, Wind & Fire", "September", "September", []string{"Fire"}, Weak},
+		{"Earth, Wind & Fire", "September", "September - Single Version", []string{"Earth, Wind & Fire"}, Exact},
 		{"", "Song", "Song", []string{"!!!"}, Close},
 	}
 	for _, c := range cases {
@@ -125,6 +130,29 @@ func TestDiscoverScoresAcrossSeeds(t *testing.T) {
 	}
 }
 
+func TestDiscoverSurvivesOneFailingSeed(t *testing.T) {
+	f, fake := newFinder(t)
+	ctx := context.Background()
+	f.LastFM.Sleep = func(context.Context, time.Duration) error { return nil }
+	fake.Lock()
+	fake.FailNext = []int{8, 8, 8, 8, 8}
+	fake.Unlock()
+	res, err := f.Discover(ctx, []Seed{{Artist: "Khruangbin", Weight: 1}, {Artist: "Bonobo", Weight: 1}}, Options{})
+	if err != nil || res.Seeds[0].Error == "" || res.Seeds[1].Similar == 0 || len(res.Candidates) == 0 {
+		t.Fatalf("one failing seed: %+v, %v", res, err)
+	}
+	fake.Lock()
+	fake.FailNext = make([]int, 10)
+	for i := range fake.FailNext {
+		fake.FailNext[i] = 8
+	}
+	fake.Unlock()
+	f.Refresh = true
+	if _, err := f.Discover(ctx, []Seed{{Artist: "Khruangbin", Weight: 1}, {Artist: "Bonobo", Weight: 1}}, Options{}); err == nil {
+		t.Fatal("Last.fm down for two seeds in a row was not reported")
+	}
+}
+
 func TestDiscoverSkipsSeedsAndBoundsTagLookups(t *testing.T) {
 	f, fake := newFinder(t)
 	ctx := context.Background()
@@ -152,6 +180,15 @@ func TestDiscoverSkipsSeedsAndBoundsTagLookups(t *testing.T) {
 	}
 	if n := fake.CountMethod("artist.getTopTags") - before; n != 5 {
 		t.Fatalf("tag requests after rate limit = %d, want 5 (one lookup's retries)", n)
+	}
+
+	// One artist's tags are fetched once, however many candidates it has.
+	before = fake.CountMethod("artist.getTopTags")
+	if _, _, err := f.ArtistTags(ctx, []string{"Tycho", "tycho", "Tycho"}, MaxTagLookups); err != nil {
+		t.Fatal(err)
+	}
+	if n := fake.CountMethod("artist.getTopTags") - before; n != 1 {
+		t.Fatalf("duplicate artist fetched %d times", n)
 	}
 
 	// At most MaxTagLookups requests per call; the rest only from cache.

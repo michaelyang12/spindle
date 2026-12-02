@@ -877,4 +877,15 @@ func TestTagsStepStopsOnOutageAndSkipsBadTargets(t *testing.T) {
 	if c := res[0].Counts; c["tag_errors"] != 1 || c["artist_tags_fetched"] == 0 {
 		t.Fatalf("after bad response = %+v %v", c, res[0].Warnings)
 	}
+
+	// A proxy answering HTML to everything stops the step after three.
+	if _, err := e.s.DB.Exec(`UPDATE lastfm_fetches SET fetched_at = '2000-01-01T00:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	lfm.Lock()
+	lfm.RawNext = []string{"<html>", "<html>", "<html>", "<html>"}
+	lfm.Unlock()
+	if _, err := e.s.Run(context.Background(), []string{"tags"}); err == nil || !strings.Contains(err.Error(), "3 lookups failed in a row") {
+		t.Fatalf("bad responses: %v", err)
+	}
 }

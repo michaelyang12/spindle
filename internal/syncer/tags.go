@@ -68,13 +68,17 @@ func (s *Syncer) syncTags(ctx context.Context, st *step) error {
 	return nil
 }
 
-// maxUnavailable is how many lookups in a row may fail on Last.fm's side
-// (each after the client's retries) before the step gives up for this run.
-const maxUnavailable = 2
+// A step gives up for this run after maxUnavailable lookups in a row fail on
+// Last.fm's side (each after the client's retries), or maxFailures fail in
+// any way (bad responses, HTML from a proxy).
+const (
+	maxUnavailable = 2
+	maxFailures    = 3
+)
 
 // recordTags stores one lookup's outcome. It returns done=true when the step
 // should stop quietly, and an error when it should fail. fails counts
-// consecutive Last.fm outages.
+// consecutive failed lookups.
 func (s *Syncer) recordTags(ctx context.Context, st *step, fails *int, method string, target store.TagTarget, name string,
 	tags []lastfm.Tag, err error, save func(*sql.Tx, []store.TagCount) error) (bool, error) {
 	var lerr *lastfm.Error
@@ -84,29 +88,25 @@ func (s *Syncer) recordTags(ctx context.Context, st *step, fails *int, method st
 	if target.Track != "" {
 		what += " - " + target.Track
 	}
-	if !lastfm.IsUnavailable(err) {
-		*fails = 0
-	}
 	switch {
 	case lastfm.IsNotFound(err):
+		*fails = 0
 		st.counts["tags_not_found"]++
 		return false, store.RecordFetch(ctx, s.DB, method, target.Key, "not_found", "")
 	case errors.Is(err, lastfm.ErrBadKey), errors.As(err, &rl), ctx.Err() != nil:
 		return true, err
-	case lastfm.IsUnavailable(err):
-		st.counts["tag_errors"]++
-		if *fails++; *fails >= maxUnavailable {
-			return true, fmt.Errorf("Last.fm unavailable, stopping until the next run: %w", err)
-		}
-		st.warn("Last.fm %s %q: %v", method, what, err)
-		return false, nil
 	case errors.As(err, &lerr), errors.As(err, &derr):
 		st.counts["tag_errors"]++
+		*fails++
+		if *fails >= maxFailures || lastfm.IsUnavailable(err) && *fails >= maxUnavailable {
+			return true, fmt.Errorf("Last.fm unavailable (%d lookups failed in a row), stopping until the next run: %w", *fails, err)
+		}
 		st.warn("Last.fm %s %q: %v", method, what, err)
 		return false, nil
 	case err != nil:
 		return true, err
 	}
+	*fails = 0
 	tc := make([]store.TagCount, len(tags))
 	for i, t := range tags {
 		tc[i] = store.TagCount{Name: t.Name, Count: t.Count}

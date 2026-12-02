@@ -60,6 +60,11 @@ func TestNameKeysAndLocalLookups(t *testing.T) {
 	if _, ok, _ := store.LocalTrackByName(ctx, db, "Khruangbin", "Texas Sun (Live)"); ok {
 		t.Fatal("a live version matched the studio track")
 	}
+	for _, other := range []string{"Texas Sun (Taylor's Version)", "Texas Sun - Part 2", "Texas Sun - Piano Version", "Texas Sun - Live at Knebworth"} {
+		if _, ok, _ := store.LocalTrackByName(ctx, db, "Khruangbin", other); ok {
+			t.Fatalf("%q matched the library's Texas Sun", other)
+		}
+	}
 	if _, title, _ := store.MainArtist(ctx, db, fakespotify.TrackTexasSun); title != "Texas Sun" {
 		t.Fatalf("title for Last.fm = %q", title)
 	}
@@ -96,13 +101,20 @@ func TestLastfmRefs(t *testing.T) {
 
 func TestCleanTitle(t *testing.T) {
 	for in, want := range map[string]string{
-		"Texas Sun - Remastered 2020": "Texas Sun",
-		"Get Lucky (feat. Pharrell)":  "Get Lucky",
-		"Song - 2011 Remaster (Mono)": "Song",
-		"Kerala (Live)":               "Kerala (Live)",
-		"Alive - Live":                "Alive - Live",
-		"Mix Tape - Radio Edit":       "Mix Tape",
-		"Hey Jude - Remastered 2015":  "Hey Jude",
+		"Texas Sun - Remastered 2020":     "Texas Sun",
+		"Get Lucky (feat. Pharrell)":      "Get Lucky",
+		"Song - 2011 Remaster (Mono)":     "Song",
+		"Kerala (Live)":                   "Kerala (Live)",
+		"Alive - Live":                    "Alive - Live",
+		"Mix Tape - Radio Edit":           "Mix Tape - Radio Edit",
+		"Song - Live Version":             "Song - Live Version",
+		"Song (Live with the LSO)":        "Song (Live with the LSO)",
+		"Love Story (Taylor's Version)":   "Love Story (Taylor's Version)",
+		"Echoes - Part 2":                 "Echoes - Part 2",
+		"Song - Single Version":           "Song",
+		"Song - 25th Anniversary Edition": "Song",
+		"Song [2009 Digital Remaster]":    "Song",
+		"Hey Jude - Remastered 2015":      "Hey Jude",
 	} {
 		if got := store.CleanTitle(in); got != want {
 			t.Errorf("CleanTitle(%q) = %q, want %q", in, got, want)
