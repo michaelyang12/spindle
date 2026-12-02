@@ -24,12 +24,12 @@ Undo
 - `undo --plan <id>`: any apply; lists later applies that changed the same playlists (`later_applies`; their changes are lost too, and the diff shows it). Whether that warns or refuses is laterPolicy in internal/plan/undo.go.
 - Undo is itself an apply, so undoing an undo redoes.
 
-Delete op: `{"op": "delete", "playlist": "<ID or exact name>"}`
-- Managed playlists only; no later op in the plan may name it; a plan cannot delete a playlist it creates.
-- Apply: make private (PUT /playlists/{id}), then DELETE /me/library?uris=spotify:playlist:<id> (max 40 URIs per request). Unfollow (DELETE /playlists/{id}/followers) was removed in Spotify's February 2026 changes.
-- After: playlists.removed_at set; the row stays so tags and notes still resolve.
-- Undo: PUT /me/library, then `set` from before.items if contents differ; fallback creates a new playlist from before.items. Spotify's Recover playlists page (90 days) is the backstop.
-- fakespotify gains /me/library PUT and DELETE for playlists.
+Delete and restore ops: `{"op": "delete", "playlist": "<ID or exact name>"}`, `{"op": "restore", "playlist": "<ID>", "public": true}`
+- Managed playlists only. Ops after a delete on the same playlist are refused unless a restore comes first; a plan cannot delete a playlist it creates. A deleted playlist resolves by ID only (names resolve over library playlists).
+- Apply (one request each, safe to repeat): delete = PUT /playlists/{id} {"public": false} when public or unknown, then DELETE /me/library?uris=spotify:playlist:<id>; restore = PUT /me/library, then public true if asked. Unfollow (DELETE /playlists/{id}/followers) was removed in Spotify's February 2026 changes. Needs the user-library-modify scope (added to spindle's scopes; one more `spindle auth login`).
+- After: playlists.removed_at set; the row and items stay so tags, notes and undo still work. Sync keeps it removed (not listed); a by-ID refresh no longer clears removed_at, only a library listing, a create or a restore does.
+- before records public and removed. Undo of a delete: restore (public as before), then set/rename if needed. Undo of a create or a restore: delete. Spotify's Recover playlists page (90 days) is the backstop.
+- fakespotify: /me/library PUT and DELETE for playlists; unfollowed playlists leave GET /me/playlists but still read by ID.
 
 Migration 0009
 - Copy each playlist's current snapshot items into the new playlist_items; drop older items and playlist_snapshots.
@@ -39,12 +39,13 @@ Migration 0009
 
 ## Milestones
 - [x] M1: current-state storage, plan-log undo, migration 0009 (syncer, store, plan, undo, CLI, schema docs, AGENTS.md, SKILL.md, README, tests)
-- [ ] M2: delete op (Spotify client, fakespotify, check/apply/undo, docs, tests); live test on `Untitled Playlist`: delete, look for it on Recover playlists, undo
+- [x] M2: delete and restore ops (Spotify client, fakespotify, check/apply/undo, docs, tests)
+- [ ] M2 live test on `Untitled Playlist` (3HAtuWlj8Y4jhQh4kyJNf8): auth login for the new scope, delete, look for it on Recover playlists, undo
 - [ ] M3: cleanup, after Spotify's back-off clears. Plan A: create `retire me` (136 tracks), `gym` (54), `dance` (95); delete finding-1 playlists (13), dropped memory playlists (8), gym sources (7), dance sources (6). Plan B: delete the 41 playlists of 5 tracks or fewer. 75 deletes total; scope in ~/.local/share/spindle/plans/cleanup-scope-2026-12-02.json.
 
 ## Open Questions
-- Does DELETE /me/library on a playlist work with playlist-modify-* alone, or does it need user-library-modify (one more `spindle auth login`)?
-- Does PUT /me/library restore an owned deleted playlist with its tracks? Do API-removed playlists show on Recover playlists?
+- Does PUT /me/library restore an owned deleted playlist with its tracks? Do API-removed playlists show on Recover playlists? Does GET /playlists/{id} still read one (check and undo rely on it)?
+- One request per deleted playlist (two when public): fine for 75, or batch library removals 40 at a time?
 - Keep the playlist_current view name as an alias for existing `spindle sql` queries, or drop it?
 - 30-day retention for unapplied check rows: right number?
 - laterPolicy: undo --plan over later applies warns (current) or refuses?

@@ -96,20 +96,47 @@ func DeleteFollowed(ctx context.Context, q execer, ids []string) error {
 	return nil
 }
 
-// UpsertPlaylist stores playlist metadata without touching snapshot_id, which
-// only moves once that snapshot's items are stored.
+// UpsertPlaylist stores metadata of a playlist in the user's library (listed
+// by Spotify, or just created), without touching snapshot_id, which only
+// moves once that snapshot's items are stored. It clears removed_at.
 func UpsertPlaylist(ctx context.Context, q execer, p *spotify.Playlist) error {
+	return upsertPlaylist(ctx, q, p, true)
+}
+
+// RefreshPlaylistMeta stores metadata read for one playlist by ID. Such a
+// read works for playlists removed from the library too (Spotify only
+// unfollows them), so it leaves removed_at as it is.
+func RefreshPlaylistMeta(ctx context.Context, q execer, p *spotify.Playlist) error {
+	return upsertPlaylist(ctx, q, p, false)
+}
+
+func upsertPlaylist(ctx context.Context, q execer, p *spotify.Playlist, listed bool) error {
 	var public any
 	if p.Public != nil {
 		public = boolInt(*p.Public)
+	}
+	removed := "removed_at"
+	if listed {
+		removed = "NULL"
 	}
 	_, err := q.ExecContext(ctx, `INSERT INTO playlists (id, name, description, owner_id, public, collaborative, total, raw, fetched_at, removed_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
 		ON CONFLICT (id) DO UPDATE SET
 			name = excluded.name, description = excluded.description, owner_id = excluded.owner_id,
 			public = excluded.public, collaborative = excluded.collaborative, total = excluded.total,
-			raw = excluded.raw, fetched_at = excluded.fetched_at, removed_at = NULL`,
+			raw = excluded.raw, fetched_at = excluded.fetched_at, removed_at = `+removed,
 		p.ID, p.Name, p.Description, p.Owner.ID, public, boolInt(p.Collaborative), p.Total(), playlistRaw(p), Now())
+	return err
+}
+
+// SetPlaylistRemoved records that a plan removed a playlist from the user's
+// library (removed) or added it back. The row and its items stay either way.
+func SetPlaylistRemoved(ctx context.Context, q execer, id string, removed bool) error {
+	var at any
+	if removed {
+		at = Now()
+	}
+	_, err := q.ExecContext(ctx, `UPDATE playlists SET removed_at = ? WHERE id = ?`, at, id)
 	return err
 }
 

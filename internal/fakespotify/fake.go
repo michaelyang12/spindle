@@ -80,6 +80,10 @@ type Playlist struct {
 	Collaborators []string
 	Snapshot      string
 	Items         []Item
+	// Unfollowed means the user removed it from their library (what
+	// deleting a playlist does): it still exists and reads by ID, but
+	// GET /me/playlists no longer lists it.
+	Unfollowed bool
 
 	// lagged is what reads serve while lagLeft > 0 (see Server.StaleReads).
 	lagged  *lagView
@@ -404,6 +408,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, path string) {
 		s.playlistItems(w, r, parts[1])
 	case r.Method == "POST" && path == "/me/playlists":
 		s.createPlaylist(w, r)
+	case (r.Method == "DELETE" || r.Method == "PUT") && path == "/me/library":
+		s.library(w, r)
 	default:
 		apiError(w, 404, "Service not found")
 	}
@@ -511,9 +517,11 @@ func (s *Server) canRead(p *Playlist) bool {
 }
 
 func (s *Server) myPlaylists(w http.ResponseWriter, r *http.Request) {
-	items := make([]any, len(s.Playlists))
-	for i, p := range s.Playlists {
-		items[i] = s.playlistMeta(p, r.Host)
+	items := []any{}
+	for _, p := range s.Playlists {
+		if !p.Unfollowed {
+			items = append(items, s.playlistMeta(p, r.Host))
+		}
 	}
 	page, ok := s.page(w, r, items, 20, 50)
 	if ok {

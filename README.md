@@ -308,8 +308,13 @@ A plan is JSON with ops run in order:
   later applies whose changes to them are undone too. Undoing an undo
   redoes. `plan_log` keeps every apply; a check is deleted once its plan is
   applied, or after 30 days. Re-added tracks get a new added date;
-  local files cannot be re-added. Spotify has no playlist delete: undoing a
-  playlist spindle created empties it.
+  local files cannot be re-added. Undoing a create deletes the playlist;
+  undoing a delete restores it.
+- `delete` removes a playlist from your library, as the Spotify app does
+  (Spotify has no real delete). spindle makes it private first; `restore`
+  (by ID), `undo`, or Recover playlists in your Spotify account settings
+  (90 days) bring it back. It needs the user-library-modify scope: run
+  `spindle auth login` again if `spindle auth status` reports it missing.
 - Playlists with unavailable entries (Spotify returns no item for them)
   cannot be reordered or added to at a position; append or remove instead.
 

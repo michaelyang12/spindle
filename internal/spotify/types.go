@@ -224,3 +224,5 @@ func ParseURI(uri string) (kind, id string, ok bool) {
 }
 
 func TrackURI(id string) string { return "spotify:track:" + id }
+
+func PlaylistURI(id string) string { return "spotify:playlist:" + id }

@@ -1,5 +1,6 @@
 // Package plan checks and applies playlist plan files: JSON lists of create,
-// add, remove, reorder, set and rename operations on managed playlists.
+// add, remove, reorder, set, rename, delete and restore operations on
+// managed playlists.
 package plan
 
 import (
@@ -42,7 +43,7 @@ type Op struct {
 }
 
 // OpNames are the operations a plan may contain.
-var OpNames = []string{"create", "add", "remove", "reorder", "set", "rename"}
+var OpNames = []string{"create", "add", "remove", "reorder", "set", "rename", "delete", "restore"}
 
 // fields lists the fields each op takes besides op.
 var fields = map[string][]string{
@@ -52,6 +53,8 @@ var fields = map[string][]string{
 	"reorder": {"playlist", "tracks"},
 	"set":     {"playlist", "tracks"},
 	"rename":  {"playlist", "name", "description"},
+	"delete":  {"playlist"},
+	"restore": {"playlist", "public"},
 }
 
 func (o Op) present() []string {
@@ -194,15 +197,21 @@ func (p *Plan) Canonical() string {
 // Before is a playlist as the plan found it. Items is its entries in order
 // (unavailable ones aside): what a resumed apply replays from and what undo
 // restores. It is nil only in plans recorded before spindle kept it.
+// Removed means it was not in the user's library (deleted); Public is its
+// visibility, nil when unknown.
 type Before struct {
 	Snapshot    string   `json:"snapshot"`
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Items       []string `json:"items,omitzero"`
+	Public      *bool    `json:"public,omitempty"`
+	Removed     bool     `json:"removed,omitempty"`
 }
 
 // Request is one Spotify write. Playlist is a playlist ID, or "new:N" for
-// the playlist op N creates.
+// the playlist op N creates. A delete removes the playlist from the library
+// (making it private first when Private); a restore adds it back (and makes
+// it public when Public). Both are safe to send twice.
 type Request struct {
 	Kind        string   `json:"kind"`
 	Playlist    string   `json:"playlist"`
@@ -212,6 +221,7 @@ type Request struct {
 	Name        *string  `json:"name,omitempty"`
 	Description *string  `json:"description,omitempty"`
 	Public      bool     `json:"public,omitempty"`
+	Private     bool     `json:"private,omitempty"`
 }
 
 // State is what a check hands to apply, kept in plan_log.
@@ -255,6 +265,10 @@ type PlaylistChange struct {
 	Removed     []Entry `json:"removed"`
 	Moves       int     `json:"moves"`
 	Requests    int     `json:"requests"`
+	// Deleted: the plan leaves it out of the library; Restored: the plan
+	// brings it back from being deleted.
+	Deleted  bool `json:"deleted,omitempty"`
+	Restored bool `json:"restored,omitempty"`
 }
 
 // Checked is a plan that passed its check.
@@ -302,6 +316,9 @@ type target struct {
 	missing int
 	// named maps names the plan used for it to an op that used them.
 	named map[string]int
+	// removed: not in the library at the current op; wasRemoved: before
+	// the plan.
+	removed, wasRemoved bool
 }
 
 func (t *target) uris() []string {
@@ -377,7 +394,8 @@ func Check(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 		for i, it := range t.start {
 			items[i] = it.URI
 		}
-		t.name, t.before = meta.Name, Before{Snapshot: meta.SnapshotID, Name: meta.Name, Description: meta.Description, Items: items}
+		t.name, t.public = meta.Name, meta.Public
+		t.before = Before{Snapshot: meta.SnapshotID, Name: meta.Name, Description: meta.Description, Items: items, Public: meta.Public, Removed: t.wasRemoved}
 		for ref, i := range t.named {
 			if store.Fold(ref) != store.Fold(meta.Name) {
 				c.problem(i, fmt.Sprintf("%q is now named %q in Spotify (renamed since the last sync); refer to it by ID (%s) or its current name", ref, meta.Name, t.id), "spindle sync --only playlists")
@@ -499,10 +517,6 @@ func (c *checker) resolveRef(ctx context.Context, i int, ref string, planNames m
 		if err != nil {
 			return "", err
 		}
-		if info.RemovedAt != "" {
-			c.problem(i, fmt.Sprintf("%s (%s) is no longer in your library", info.Name, info.ID), "spindle playlist ls")
-			return "", nil
-		}
 		p = info
 	} else {
 		named, err := store.PlaylistsNamed(ctx, c.db, ref)
@@ -536,7 +550,10 @@ func (c *checker) resolveRef(ctx context.Context, i int, ref string, planNames m
 		c.problem(i, fmt.Sprintf("%s (%s) is not managed, so spindle may not change it; opting it in is the user's decision, so ask them before running the fix", p.Name, p.ID), "spindle playlist manage "+p.ID)
 		return "", nil
 	}
-	c.addTarget(&target{key: p.ID, id: p.ID, name: p.Name, named: map[string]int{}})
+	// A deleted playlist resolves by ID, so a restore op can name it;
+	// simulate refuses other ops on it.
+	removed := p.RemovedAt != ""
+	c.addTarget(&target{key: p.ID, id: p.ID, name: p.Name, named: map[string]int{}, removed: removed, wasRemoved: removed})
 	if _, seen := c.targets[p.ID].named[ref]; byName && !seen {
 		c.targets[p.ID].named[ref] = i
 	}
@@ -687,6 +704,10 @@ func (c *checker) simulate(i int, o Op) {
 	if t == nil || c.skip[i] {
 		return
 	}
+	if t.removed && o.Op != "restore" {
+		c.problem(i, fmt.Sprintf("%s (%s) is not in your library at this op (it was deleted); a restore op before this one brings it back", t.name, t.id), "")
+		return
+	}
 	switch o.Op {
 	case "create":
 		desc := ""
@@ -722,6 +743,24 @@ func (c *checker) simulate(i int, o Op) {
 		c.set(i, t, o.Tracks)
 	case "rename":
 		c.rename(i, t, o)
+	case "delete":
+		if t.isNew {
+			c.problem(i, "a plan cannot delete a playlist it creates; leave out the create", "")
+			return
+		}
+		// Unknown visibility counts as public: making it private first
+		// is harmless.
+		c.request(t, Request{Kind: "delete", Private: t.public == nil || *t.public})
+		f := false
+		t.removed, t.public = true, &f
+	case "restore":
+		if !t.removed {
+			c.problem(i, fmt.Sprintf("%s (%s) is in your library at this op; restore brings back a deleted playlist", t.name, t.id), "")
+			return
+		}
+		public := o.Public != nil && *o.Public
+		c.request(t, Request{Kind: "restore", Public: public})
+		t.removed, t.public = false, &public
 	}
 }
 
@@ -988,13 +1027,16 @@ func (c *checker) record(ctx context.Context, file string) (*Checked, error) {
 		moves += t.moves
 		pc := PlaylistChange{ID: t.id, Name: t.name, New: t.isNew, RenamedFrom: t.renamedFrom, Description: t.description,
 			Before: len(t.start), After: len(t.items), Added: []Entry{}, Removed: []Entry{}, Moves: t.moves, Requests: t.reqs}
-		if t.isNew {
+		pc.Deleted = t.removed && !t.wasRemoved
+		pc.Restored = t.wasRemoved && !t.removed
+		if t.isNew || pc.Restored {
 			pc.Public = t.public
 			if pc.Public == nil {
 				f := false
 				pc.Public = &f
 			}
-		} else {
+		}
+		if !t.isNew {
 			st.Before[t.id] = t.before
 			st.Missing[t.id] = t.missing
 		}

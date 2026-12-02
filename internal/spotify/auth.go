@@ -30,6 +30,7 @@ var Scopes = []string{
 	"playlist-read-collaborative",
 	"playlist-modify-private",
 	"playlist-modify-public",
+	"user-library-modify",
 }
 
 type Auth struct {

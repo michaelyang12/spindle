@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // Page sizes are the documented maximums for each endpoint.
@@ -166,8 +167,9 @@ func (c *Client) CreatePlaylist(ctx context.Context, name, description string, p
 	return &p, c.Do(ctx, http.MethodPost, "/me/playlists", nil, body, &p)
 }
 
-// ChangeDetails sets a playlist's name and description (nil leaves one as is).
-func (c *Client) ChangeDetails(ctx context.Context, id string, name, description *string) error {
+// ChangeDetails sets a playlist's name, description and visibility (nil
+// leaves one as is).
+func (c *Client) ChangeDetails(ctx context.Context, id string, name, description *string, public *bool) error {
 	body := map[string]any{}
 	if name != nil {
 		body["name"] = *name
@@ -175,5 +177,26 @@ func (c *Client) ChangeDetails(ctx context.Context, id string, name, description
 	if description != nil {
 		body["description"] = *description
 	}
+	if public != nil {
+		body["public"] = *public
+	}
 	return c.Do(ctx, http.MethodPut, "/playlists/"+url.PathEscape(id), nil, body, nil)
+}
+
+// MaxLibraryURIs is the most URIs one /me/library request takes.
+const MaxLibraryURIs = 40
+
+// RemoveFromLibrary removes items from the user's library (at most
+// MaxLibraryURIs). For a playlist the user owns this is what deleting it in
+// the Spotify app does: Spotify has no playlist delete, so the playlist is
+// unfollowed, keeps existing (and opening for anyone with its link while it
+// is public), and can be added back with SaveToLibrary.
+func (c *Client) RemoveFromLibrary(ctx context.Context, uris []string) error {
+	return c.Do(ctx, http.MethodDelete, "/me/library", url.Values{"uris": {strings.Join(uris, ",")}}, nil, nil)
+}
+
+// SaveToLibrary adds items to the user's library (at most MaxLibraryURIs);
+// for a playlist the user removed, it brings the playlist back.
+func (c *Client) SaveToLibrary(ctx context.Context, uris []string) error {
+	return c.Do(ctx, http.MethodPut, "/me/library", url.Values{"uris": {strings.Join(uris, ",")}}, nil, nil)
 }

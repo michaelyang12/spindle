@@ -30,7 +30,9 @@ const planHelp = `A plan file is JSON:
       {"op": "remove", "playlist": "6aWdjOr3Bf3yLeNhHnXmV1", "tracks": ["spotify:track:..."]},
       {"op": "reorder", "playlist": "Sunday Slow", "tracks": ["<every entry, in the new order>"]},
       {"op": "set", "playlist": "Road Trip", "tracks": ["<exactly the entries it should have, in order>"]},
-      {"op": "rename", "playlist": "Sunday Slow", "name": "Sunday Morning", "description": "..."}
+      {"op": "rename", "playlist": "Sunday Slow", "name": "Sunday Morning", "description": "..."},
+      {"op": "delete", "playlist": "old tabs"},
+      {"op": "restore", "playlist": "74mtZ0UbmgxRa3cpNV2Bnn", "public": true}
     ]
   }
 
@@ -53,7 +55,15 @@ Ops run in order, each against the playlist as the earlier ops left it.
   playlist has it), appends what is missing, then reorders. To deduplicate,
   set the playlist's entries with each track once; a re-added copy gets a
   new added date.
-- rename: a new name, description, or both.`
+- rename: a new name, description, or both.
+- delete: removes the playlist from your library, as deleting it in the
+  Spotify app does. Spotify has no real delete: the playlist is made
+  private first, so its link stops working for others, and it can be
+  brought back (restore, spindle undo, or Recover playlists in your Spotify
+  account settings for 90 days). Later ops cannot change it; a plan cannot
+  delete a playlist it creates.
+- restore: adds a deleted playlist back to your library, by ID, with its
+  tracks; public (default false) makes it public again.`
 
 func (a *app) playlistCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -379,6 +389,14 @@ func (a *app) printCheck(res *plan.Checked, limit int) {
 				vis = "public"
 			}
 			fmt.Fprintf(a.stdout, "%s  %s\n", s.bold(pc.Name), s.cyan("(new, "+vis+")"))
+		case pc.Deleted:
+			fmt.Fprintf(a.stdout, "%s  %s  %s\n", s.bold(pc.Name), s.dim(pc.ID), s.red("(deleted: removed from your library, made private)"))
+		case pc.Restored:
+			vis := "private"
+			if pc.Public != nil && *pc.Public {
+				vis = "public"
+			}
+			fmt.Fprintf(a.stdout, "%s  %s  %s\n", s.bold(pc.Name), s.dim(pc.ID), s.cyan("(restored to your library, "+vis+")"))
 		default:
 			fmt.Fprintf(a.stdout, "%s  %s\n", s.bold(pc.Name), s.dim(pc.ID))
 		}
@@ -387,6 +405,10 @@ func (a *app) printCheck(res *plan.Checked, limit int) {
 		}
 		if pc.Description != nil {
 			fmt.Fprintf(a.stdout, "  %s %q\n", s.yellow("description:"), *pc.Description)
+		}
+		if pc.Deleted && len(pc.Added)+len(pc.Removed)+pc.Moves == 0 {
+			fmt.Fprintln(a.stdout, s.dim(fmt.Sprintf("  keeps its %s; %s", plural(pc.After, "track", "tracks"), plural(pc.Requests, "request", "requests"))))
+			continue
 		}
 		summary := fmt.Sprintf("  %d -> %s: %d added, %d removed", pc.Before, plural(pc.After, "track", "tracks"), len(pc.Added), len(pc.Removed))
 		if pc.Moves > 0 {
@@ -418,8 +440,8 @@ rerunning plan apply resumes it: it works out from the playlists whether
 the last request went through, and refuses if they changed otherwise. A
 create that may have gone through is matched to a new, empty playlist of
 yours with its name and description; if none shows up, it stops, and
---resend-create sends the create again (Spotify cannot delete playlists, so
-use it only when the playlist surely was not made).`,
+--resend-create sends the create again (use it only when the playlist surely
+was not made; otherwise you get a duplicate to delete).`,
 		Example: `  spindle plan check plans/late-night.json   (review the diff)
   spindle plan apply plans/late-night.json`,
 		Args: cobra.ExactArgs(1),
@@ -562,8 +584,8 @@ and listed. Review and apply it like any plan:
 
 The playlists are refreshed from Spotify first. Tracks they lost are added
 back (with a new added date); local files cannot be added back and are
-listed. A playlist spindle created is emptied (Spotify has no delete;
-unfollow it in Spotify to remove it).`,
+listed. A playlist the apply created is deleted; one it deleted is restored
+to your library first.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -642,8 +664,14 @@ unfollow it in Spotify to remove it).`,
 				if u.Reorder {
 					parts = append(parts, "reorders")
 				}
+				if u.Restore {
+					parts = append([]string{"restores it to your library"}, parts...)
+				}
 				if u.Rename {
 					parts = append(parts, "restores the name and description")
+				}
+				if u.Delete {
+					parts = append(parts, "deletes it")
 				}
 				if len(parts) == 0 {
 					parts = append(parts, "already as it was")

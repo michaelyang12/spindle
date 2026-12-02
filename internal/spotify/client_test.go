@@ -451,7 +451,11 @@ func TestPlaylistWriteShapes(t *testing.T) {
 	status := 200
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		got = append(got, r.Method+" "+r.URL.Path+" "+string(body))
+		path := r.URL.Path
+		if r.URL.RawQuery != "" {
+			path += "?" + r.URL.RawQuery
+		}
+		got = append(got, r.Method+" "+path+" "+string(body))
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		if r.URL.Path == "/me/playlists" {
@@ -473,7 +477,17 @@ func TestPlaylistWriteShapes(t *testing.T) {
 	c.RemoveItems(ctx, "p1", []string{"spotify:track:a"}, "s1")
 	c.MoveItems(ctx, "p1", 4, 0, 2, "s1")
 	name := "Renamed"
-	if err := c.ChangeDetails(ctx, "p1", &name, nil); err != nil {
+	if err := c.ChangeDetails(ctx, "p1", &name, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	private := false
+	if err := c.ChangeDetails(ctx, "p1", nil, nil, &private); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RemoveFromLibrary(ctx, []string{"spotify:playlist:p1", "spotify:playlist:p3"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SaveToLibrary(ctx, []string{"spotify:playlist:p1"}); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := c.CreatePlaylist(ctx, "New", "", false); err != nil || p.ID != "p2" || p.SnapshotID != "s0" {
@@ -485,6 +499,9 @@ func TestPlaylistWriteShapes(t *testing.T) {
 		`DELETE /playlists/p1/items {"items":[{"uri":"spotify:track:a"}],"snapshot_id":"s1"}`,
 		`PUT /playlists/p1/items {"insert_before":0,"range_length":2,"range_start":4,"snapshot_id":"s1"}`,
 		`PUT /playlists/p1 {"name":"Renamed"}`,
+		`PUT /playlists/p1 {"public":false}`,
+		`DELETE /me/library?uris=spotify%3Aplaylist%3Ap1%2Cspotify%3Aplaylist%3Ap3 `,
+		`PUT /me/library?uris=spotify%3Aplaylist%3Ap1 `,
 		`POST /me/playlists {"description":"","name":"New","public":false}`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {

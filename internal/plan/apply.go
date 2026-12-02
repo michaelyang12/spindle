@@ -253,7 +253,7 @@ func (a *applier) verify(ctx context.Context) error {
 		case !info.Managed:
 			return &StateError{Msg: fmt.Sprintf("%s (%s) is no longer managed", info.Name, id), Fix: "spindle playlist manage " + id,
 				Note: "opting it back in is the user's decision"}
-		case info.RemovedAt != "":
+		case info.RemovedAt != "" && !a.changesLibrary(id):
 			return &StateError{Msg: fmt.Sprintf("%s (%s) is no longer in your library", info.Name, id), Fix: "spindle plan check " + store.ShellQuote(a.file)}
 		}
 		meta, err := a.api.Playlist(ctx, id)
@@ -493,12 +493,13 @@ func (a *applier) do(ctx context.Context, r Request) error {
 	case "move":
 		next, err = a.api.MoveItems(ctx, id, r.Move.Start, r.Move.InsertBefore, r.Move.Length, snap)
 	case "details":
-		if err = a.api.ChangeDetails(ctx, id, r.Name, r.Description); err == nil {
-			var meta *spotify.Playlist
-			if meta, err = a.api.Playlist(ctx, id); err == nil {
-				next = meta.SnapshotID
-			}
+		if err = a.api.ChangeDetails(ctx, id, r.Name, r.Description, nil); err == nil {
+			next, err = a.currentSnapshot(ctx, id)
 		}
+	case "delete":
+		return a.setInLibrary(ctx, id, false, r.Private)
+	case "restore":
+		return a.setInLibrary(ctx, id, true, r.Public)
 	default:
 		return fmt.Errorf("unknown request %q", r.Kind)
 	}
@@ -506,6 +507,66 @@ func (a *applier) do(ctx context.Context, r Request) error {
 		a.st.Current[id] = next
 	}
 	return err
+}
+
+// setInLibrary removes a playlist from the library (delete) or adds it back
+// (restore), and records that. visibility makes it private before a delete,
+// so its link stops opening for others, or public after a restore. Spotify
+// has no real delete: a removed playlist still exists, which is what lets
+// a restore bring it back.
+func (a *applier) setInLibrary(ctx context.Context, id string, in, visibility bool) error {
+	uris := []string{spotify.PlaylistURI(id)}
+	if !in && visibility {
+		f := false
+		if err := a.api.ChangeDetails(ctx, id, nil, nil, &f); err != nil {
+			return err
+		}
+	}
+	var err error
+	if in {
+		err = a.api.SaveToLibrary(ctx, uris)
+	} else {
+		err = a.api.RemoveFromLibrary(ctx, uris)
+	}
+	if err != nil {
+		return err
+	}
+	if in && visibility {
+		t := true
+		if err := a.api.ChangeDetails(ctx, id, nil, nil, &t); err != nil {
+			return err
+		}
+	}
+	if err := store.SetPlaylistRemoved(a.bg, a.db, id, !in); err != nil {
+		return err
+	}
+	if visibility {
+		next, err := a.currentSnapshot(ctx, id)
+		if err != nil {
+			return err
+		}
+		a.st.Current[id] = next
+	}
+	return nil
+}
+
+// currentSnapshot reads a playlist's snapshot after a details change,
+// whose response carries none.
+func (a *applier) currentSnapshot(ctx context.Context, id string) (string, error) {
+	meta, err := a.api.Playlist(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return meta.SnapshotID, nil
+}
+
+// changesLibrary reports whether the plan deletes or restores the playlist.
+// Both requests are safe to repeat, so whether the playlist is in the
+// library at a resume does not decide whether the plan still fits.
+func (a *applier) changesLibrary(id string) bool {
+	return slices.ContainsFunc(a.st.Requests, func(r Request) bool {
+		return a.id(r.Playlist) == id && (r.Kind == "delete" || r.Kind == "restore")
+	})
 }
 
 // readBackDelays space out re-reads of a changed playlist while Spotify still

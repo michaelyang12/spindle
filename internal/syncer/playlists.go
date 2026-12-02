@@ -153,7 +153,7 @@ func RefreshPlaylist(ctx context.Context, db *store.DB, api *spotify.Client, id 
 		}
 	}
 	err = db.Tx(ctx, func(tx *sql.Tx) error {
-		if err := store.UpsertPlaylist(ctx, tx, meta); err != nil {
+		if err := store.RefreshPlaylistMeta(ctx, tx, meta); err != nil {
 			return err
 		}
 		if snapshot == "" {

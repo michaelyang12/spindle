@@ -171,13 +171,11 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 		added[uri(fakespotify.TrackMaria)] != "2026-10-01T00:00:00Z" {
 		t.Fatalf("sunday after undo = %s %v %v", name, uris, added)
 	}
+	// Undoing a create deletes the playlist.
+	undone = undoJSON{}
 	e.jsonOK(&undone, "undo", newID, "-o", undoPath)
-	if un := undone.Playlists[0]; un.ToSnapshot != "" || un.Removes != 2 || len(undone.Plan.Ops[0].Tracks) != 0 {
+	if un := undone.Playlists[0]; un.ToSnapshot != "" || !un.Delete || len(undone.Plan.Ops) != 1 || undone.Plan.Ops[0].Op != "delete" {
 		t.Fatalf("undo created = %+v", undone)
-	}
-	data, _ := os.ReadFile(undoPath)
-	if !strings.Contains(string(data), `"tracks": []`) {
-		t.Fatalf("emptying set lost its empty list:\n%s", data)
 	}
 	for _, args := range [][]string{{"undo", sundayID}, {"undo", sundayID, "-o", "-"}, {"undo", sundayID, "--plan", "1", "-o", "u.json"}, {"undo", "-o", "u.json"}} {
 		if r := e.fail(args...); r.code != exitUsage {
@@ -460,8 +458,11 @@ func TestPlanSetCreateTracksAndProblems(t *testing.T) {
 	if uris, _, _ := e.fakeItems(sundayID); !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), uri(fakespotify.TrackKerala), fakespotify.EpisodeURI, uri(fakespotify.TrackMaria)}) {
 		t.Fatalf("sunday after undo --plan: %v", uris)
 	}
-	if uris, _, _ := e.fakeItems(app.Playlists[1].ID); len(uris) != 0 {
-		t.Fatalf("created playlist after undo --plan: %v", uris)
+	e.fake.Lock()
+	gone := e.fake.Playlist(app.Playlists[1].ID).Unfollowed
+	e.fake.Unlock()
+	if !gone {
+		t.Fatal("undo --plan did not delete the playlist the apply created")
 	}
 	var log store.List[store.PlanLogEntry]
 	e.jsonOK(&log, "plan", "log", "--applies")

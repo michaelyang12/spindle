@@ -15,8 +15,8 @@ type UndoInfo struct {
 	PlaylistID string `json:"playlist_id"`
 	Playlist   string `json:"playlist"`
 	// ToSnapshot is the Spotify snapshot the playlist had before the apply
-	// being undone; empty when undoing a playlist spindle created, which is
-	// emptied.
+	// being undone; empty when undoing a playlist that apply created, which
+	// is deleted.
 	ToSnapshot string `json:"to_snapshot"`
 	// FromPlan is the apply being undone.
 	FromPlan int64 `json:"from_plan"`
@@ -24,6 +24,10 @@ type UndoInfo struct {
 	Adds     int   `json:"adds"`
 	Reorder  bool  `json:"reorder"`
 	Rename   bool  `json:"rename"`
+	// Restore brings back a playlist the apply deleted; Delete deletes one
+	// it created or restored.
+	Restore bool `json:"restore"`
+	Delete  bool `json:"delete"`
 	// Later lists applies after FromPlan that changed this playlist too:
 	// restoring it to before FromPlan discards their changes to it as well.
 	Later []int64 `json:"later_applies"`
@@ -35,7 +39,9 @@ type UndoInfo struct {
 	KeptCopies []string `json:"kept_copies"`
 }
 
-func (u UndoInfo) changes() bool { return u.Removes+u.Adds > 0 || u.Reorder || u.Rename }
+func (u UndoInfo) changes() bool {
+	return u.Removes+u.Adds > 0 || u.Reorder || u.Rename || u.Restore || u.Delete
+}
 
 // Changed lists the playlists an apply made requests to, in request order.
 // The request a stopped apply failed on counts when Spotify may have made
@@ -97,7 +103,7 @@ func Undo(ctx context.Context, db *store.DB, playlistID string) (*Plan, []UndoIn
 		}
 		desc := fmt.Sprintf("undo: restore %s (%s) to before plan %d", info.Name, info.ID, l.ID)
 		if u.ToSnapshot == "" {
-			desc = fmt.Sprintf("undo: empty %s (%s), which plan %d created", info.Name, info.ID, l.ID)
+			desc = fmt.Sprintf("undo: delete %s (%s), which plan %d created", info.Name, info.ID, l.ID)
 		}
 		return &Plan{Description: desc, Ops: ops}, []UndoInfo{u}, nil
 	}
@@ -217,21 +223,32 @@ func laterPolicy(planID int64, later map[string][]int64) error {
 }
 
 // restoreFrom returns the ops restoring a playlist to how it was before the
-// apply planID, whose state is st. A playlist that apply created is emptied.
+// apply planID, whose state is st. A playlist that apply created is
+// deleted, as is one it restored; one it deleted is restored first.
 func restoreFrom(ctx context.Context, db *store.DB, info store.PlaylistInfo, planID int64, st *State) ([]Op, UndoInfo, error) {
-	var before *Before
-	target := []string{}
-	if b, ok := st.Before[info.ID]; ok {
-		if b.Items == nil {
-			return nil, UndoInfo{}, &StateError{Msg: fmt.Sprintf("plan %d recorded no track list for %s (it predates spindle keeping one), so it cannot be undone", planID, info.Name),
-				Fix: "spindle plan log --applies"}
+	b, existed := st.Before[info.ID]
+	inLibrary := info.RemovedAt == ""
+	if !existed || b.Removed {
+		u := UndoInfo{PlaylistID: info.ID, Playlist: info.Name, FromPlan: planID, Later: []int64{}, Skipped: []string{}, KeptCopies: []string{},
+			ToSnapshot: b.Snapshot, Delete: inLibrary}
+		if !inLibrary {
+			return nil, u, nil
 		}
-		before, target = &b, b.Items
+		return []Op{{Op: "delete", Playlist: info.ID}}, u, nil
 	}
-	ops, u, err := restore(ctx, db, info, target, before)
-	u.FromPlan, u.Later = planID, []int64{}
-	if before != nil {
-		u.ToSnapshot = before.Snapshot
+	if b.Items == nil {
+		return nil, UndoInfo{}, &StateError{Msg: fmt.Sprintf("plan %d recorded no track list for %s (it predates spindle keeping one), so it cannot be undone", planID, info.Name),
+			Fix: "spindle plan log --applies"}
+	}
+	ops, u, err := restore(ctx, db, info, b.Items, &b)
+	u.FromPlan, u.Later, u.ToSnapshot = planID, []int64{}, b.Snapshot
+	if err == nil && !inLibrary {
+		// Restored first: check refuses other ops on a deleted playlist.
+		op := Op{Op: "restore", Playlist: info.ID}
+		if b.Public != nil && *b.Public {
+			op.Public = b.Public
+		}
+		ops, u.Restore = append([]Op{op}, ops...), true
 	}
 	return ops, u, err
 }

@@ -213,3 +213,27 @@ func (s *Server) changeDetails(w http.ResponseWriter, r *http.Request, id string
 	s.changed(p)
 	w.WriteHeader(200)
 }
+
+// library handles PUT and DELETE /me/library for playlist URIs: removing
+// one unfollows it, saving one follows it again.
+func (s *Server) library(w http.ResponseWriter, r *http.Request) {
+	uris := strings.Split(r.URL.Query().Get("uris"), ",")
+	if len(uris) == 0 || uris[0] == "" || len(uris) > 40 {
+		apiError(w, 400, "uris: between 1 and 40 Spotify URIs required")
+		return
+	}
+	var ps []*Playlist
+	for _, u := range uris {
+		id, ok := strings.CutPrefix(u, "spotify:playlist:")
+		p := s.Playlist(id)
+		if !ok || p == nil {
+			apiError(w, 400, "Invalid uri: "+u)
+			return
+		}
+		ps = append(ps, p)
+	}
+	for _, p := range ps {
+		p.Unfollowed = r.Method == "DELETE"
+	}
+	w.WriteHeader(200)
+}
