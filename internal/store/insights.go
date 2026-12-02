@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -166,12 +168,23 @@ func topTags(ctx context.Context, q Querier, rng string, limit int, hint string)
 }
 
 type FindResult struct {
-	Type   string  `json:"type"`
-	ID     string  `json:"id"`
-	URI    string  `json:"uri"`
-	Name   string  `json:"name"`
-	Detail string  `json:"detail"`
-	Score  float64 `json:"score"`
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	URI  string `json:"uri"`
+	Name string `json:"name"`
+	// Artists are a track's or album's artists in credit order.
+	Artists []Ref `json:"artists,omitempty"`
+	// Album is a track's album.
+	Album *Ref `json:"album,omitempty"`
+	// Detail is one line of context. For tracks and albums it repeats the
+	// artists and album as text ("Caribou / Suddenly"); it is kept for older
+	// readers, and Artists and Album are the fields to match on.
+	Detail string `json:"detail"`
+	// Extra is the context Artists and Album do not hold, for the table:
+	// an album's year and whether it is saved, an artist's saved tracks, a
+	// playlist's size. Empty for tracks.
+	Extra string  `json:"-"`
+	Score float64 `json:"score"`
 }
 
 // FindTypes are the kinds of things Find searches, in display order.
@@ -194,6 +207,13 @@ func matchAll(words []string, exprs ...string) (string, []any) {
 		parts = append(parts, "("+strings.Join(ors, " OR ")+")")
 	}
 	return strings.Join(parts, " AND "), args
+}
+
+// creditsJSON is a JSON array of {id, name} for the artists credited on a
+// track or album, in credit order.
+func creditsJSON(table, key, idExpr string) string {
+	return `coalesce((SELECT json_group_array(json_object('id', ar.id, 'name', ar.name) ORDER BY x.position) FROM ` + table +
+		` x JOIN artists ar ON ar.id = x.artist_id WHERE x.` + key + ` = ` + idExpr + `), '[]')`
 }
 
 func creditMatch(table, key, idExpr string) string {
@@ -229,28 +249,32 @@ func Find(ctx context.Context, q Querier, words, types []string, limit int, hint
 		case "track":
 			where, args = matchAll(words, `fold(t.name) LIKE ?`, `fold(al.name) LIKE ?`, creditMatch("track_artists", "track_id", "t.id"))
 			from = ` FROM tracks t LEFT JOIN albums al ON al.id = t.album_id WHERE ` + where
-			list = `SELECT 'track', t.id, t.name, coalesce(` + TrackArtistsSQL("t.id") + `, '') || ' / ' || coalesce(al.name, ''),
+			list = `SELECT 'track', t.id, t.name, coalesce(` + TrackArtistsSQL("t.id") + `, '') || ' / ' || coalesce(al.name, ''), '',
+				` + creditsJSON("track_artists", "track_id", "t.id") + `, al.id, al.name,
 				coalesce((SELECT score FROM track_affinity af WHERE af.track_id = t.id), 0) AS score` + from + ` ORDER BY score DESC, t.name LIMIT ?`
 		case "artist":
 			where, args = matchAll(words, `fold(a.name) LIKE ?`)
 			from = ` FROM artists a WHERE ` + where
-			list = `SELECT 'artist', a.id, a.name, n || ' saved tracks' || CASE WHEN f THEN ', followed' ELSE '' END, n + f AS score
+			list = `SELECT 'artist', a.id, a.name, d, d, '[]', NULL, NULL, n + f AS score
+				FROM (SELECT *, n || ' saved tracks' || CASE WHEN f THEN ', followed' ELSE '' END AS d
 				FROM (SELECT a.id, a.name,
 					(SELECT count(*) FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id WHERE ta.artist_id = a.id) AS n,
-					EXISTS (SELECT 1 FROM followed_artists f WHERE f.artist_id = a.id) AS f` + from + `) a ORDER BY score DESC, a.name LIMIT ?`
+					EXISTS (SELECT 1 FROM followed_artists f WHERE f.artist_id = a.id) AS f` + from + `)) a ORDER BY score DESC, a.name LIMIT ?`
 		case "album":
 			where, args = matchAll(words, `fold(al.name) LIKE ?`, creditMatch("album_artists", "album_id", "al.id"))
 			from = ` FROM albums al LEFT JOIN saved_albums sa ON sa.album_id = al.id WHERE ` + where
 			list = `SELECT 'album', al.id, al.name,
 				coalesce((SELECT group_concat(ar.name, ', ' ORDER BY x.position) FROM album_artists x JOIN artists ar ON ar.id = x.artist_id WHERE x.album_id = al.id), '')
 				|| coalesce(' (' || substr(al.release_date, 1, 4) || ')', '') || CASE WHEN sa.album_id IS NULL THEN '' ELSE ', saved' END,
+				ltrim(coalesce(substr(al.release_date, 1, 4), '') || CASE WHEN sa.album_id IS NULL THEN '' ELSE ', saved' END, ', '),
+				` + creditsJSON("album_artists", "album_id", "al.id") + `, NULL, NULL,
 				sa.album_id IS NOT NULL AS score` + from + ` ORDER BY score DESC, al.name LIMIT ?`
 		case "playlist":
 			where, args = matchAll(words, `fold(p.name) LIKE ?`, `fold(coalesce(p.description, '')) LIKE ?`)
 			from = ` FROM playlists p WHERE p.removed_at IS NULL AND ` + where
-			list = `SELECT 'playlist', p.id, p.name,
-				(SELECT count(*) FROM playlist_current c WHERE c.playlist_id = p.id) || ' items' || CASE WHEN p.managed = 1 THEN ', managed' ELSE '' END,
-				p.managed AS score` + from + ` ORDER BY score DESC, p.name LIMIT ?`
+			list = `SELECT 'playlist', id, name, d, d, '[]', NULL, NULL, score FROM (SELECT p.id, p.name,
+				(SELECT count(*) FROM playlist_current c WHERE c.playlist_id = p.id) || ' items' || CASE WHEN p.managed = 1 THEN ', managed' ELSE '' END AS d,
+				p.managed AS score` + from + `) ORDER BY score DESC, name LIMIT ?`
 		default:
 			continue
 		}
@@ -272,9 +296,21 @@ func Find(ctx context.Context, q Querier, words, types []string, limit int, hint
 		}
 		for rows.Next() {
 			var r FindResult
-			if err := rows.Scan(&r.Type, &r.ID, &r.Name, &r.Detail, &r.Score); err != nil {
+			var credits string
+			var albumID, albumName sql.NullString
+			if err := rows.Scan(&r.Type, &r.ID, &r.Name, &r.Detail, &r.Extra, &credits, &albumID, &albumName, &r.Score); err != nil {
 				rows.Close()
 				return List[FindResult]{}, err
+			}
+			if err := json.Unmarshal([]byte(credits), &r.Artists); err != nil {
+				rows.Close()
+				return List[FindResult]{}, fmt.Errorf("find: artists of %s %s: %w", r.Type, r.ID, err)
+			}
+			if len(r.Artists) == 0 {
+				r.Artists = nil
+			}
+			if albumID.Valid {
+				r.Album = &Ref{ID: albumID.String, Name: albumName.String}
 			}
 			r.URI = "spotify:" + r.Type + ":" + r.ID
 			per[typ] = append(per[typ], r)

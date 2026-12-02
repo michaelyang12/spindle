@@ -151,6 +151,11 @@ spindle sql "SELECT track_id, score FROM track_affinity ORDER BY score DESC LIMI
 spindle sync status                    # when each sync step last ran
 ```
 
+`find --json` gives track rows `artists` (`[{id, name}]` in credit order)
+and `album` (`{id, name}`), and album rows `artists`; the table shows them
+as ARTIST and ALBUM columns. `detail` still joins the names as text for
+older readers.
+
 `track_affinity` scores how much each track is yours from likes, playlists,
 top-item ranks and recent plays; `spindle schema track_affinity` shows the
 weights. `spindle sql` opens the database read-only.

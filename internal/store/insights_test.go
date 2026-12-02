@@ -110,6 +110,44 @@ func TestFindMatchesEveryWordAcrossNames(t *testing.T) {
 	}
 }
 
+func TestFindReturnsCreditsAndAlbum(t *testing.T) {
+	ctx := context.Background()
+	db := openTemp(t)
+	seed(t, db)
+	// A comma in a name must survive: it is what detail could not show.
+	exec(t, db, `UPDATE artists SET name = 'Sanders, Pharoah' WHERE id = ?`, fakespotify.ArtistPharoah)
+
+	res, err := store.Find(ctx, db, []string{"promises"}, []string{"track", "album"}, 20, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Total != 2 {
+		t.Fatalf("promises = %+v", res.Items)
+	}
+	want := []store.Ref{{ID: fakespotify.ArtistFloating, Name: "Floating Points"}, {ID: fakespotify.ArtistPharoah, Name: "Sanders, Pharoah"}}
+	tr, al := res.Items[0], res.Items[1]
+	if tr.Type != "track" || fmt.Sprint(tr.Artists) != fmt.Sprint(want) {
+		t.Fatalf("track artists = %+v", tr.Artists)
+	}
+	if tr.Album == nil || *tr.Album != (store.Ref{ID: fakespotify.AlbumPromises, Name: "Promises"}) {
+		t.Fatalf("track album = %+v", tr.Album)
+	}
+	if tr.Detail != "Floating Points, Sanders, Pharoah / Promises" || tr.Extra != "" {
+		t.Fatalf("track detail = %q, extra = %q", tr.Detail, tr.Extra)
+	}
+	if al.Type != "album" || fmt.Sprint(al.Artists) != fmt.Sprint(want) || al.Album != nil {
+		t.Fatalf("album row = %+v", al)
+	}
+	if !strings.HasPrefix(al.Detail, "Floating Points, Sanders, Pharoah") || strings.Contains(al.Extra, "Floating") {
+		t.Fatalf("album detail = %q, extra = %q", al.Detail, al.Extra)
+	}
+
+	res, _ = store.Find(ctx, db, []string{"bonobo"}, []string{"artist"}, 20, "")
+	if res.Total != 1 || res.Items[0].Artists != nil || res.Items[0].Album != nil || res.Items[0].Extra != res.Items[0].Detail {
+		t.Fatalf("artist row = %+v", res.Items)
+	}
+}
+
 func TestTopItemsAndTags(t *testing.T) {
 	ctx := context.Background()
 	db := openTemp(t)

@@ -638,6 +638,21 @@ func TestListeningCommands(t *testing.T) {
 	if found.Total != 1 || found.Items[0].Type != "artist" {
 		t.Fatalf("find artist = %+v", found)
 	}
+	var credited struct {
+		Items []struct {
+			Artists []struct{ ID, Name string } `json:"artists"`
+			Album   *struct{ ID, Name string }  `json:"album"`
+		} `json:"items"`
+	}
+	e.jsonOK(&credited, "find", "texas", "sun", "--type", "track")
+	if len(credited.Items) == 0 || len(credited.Items[0].Artists) != 2 || credited.Items[0].Artists[1].Name != "Leon Bridges" ||
+		credited.Items[0].Album == nil || credited.Items[0].Album.Name != "Texas Sun" {
+		t.Fatalf("find track credits = %+v", credited)
+	}
+	out = e.ok("find", "texas", "sun")
+	if !strings.Contains(out, "ARTIST") || !strings.Contains(out, "ALBUM") || !strings.Contains(out, "Khruangbin; Leon Bridges") || strings.Contains(out, " / ") {
+		t.Fatalf("find table:\n%s", out)
+	}
 	e.jsonOK(&found, "find", "sunday slow")
 	if found.Total != 1 || found.Items[0].Type != "playlist" {
 		t.Fatalf("find playlist = %+v", found)

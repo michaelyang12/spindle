@@ -90,6 +90,22 @@ have them. Only what is in the local library can be tagged, noted or shown.
 "Managed" playlists are the ones the user opted in to changes; plan ops can
 name only those, or playlists the plan creates.
 
+## Finding a track in the library
+
+`spindle find` is the entry point for library lookups: it is local and
+never calls Spotify.
+
+1. Search with title words: `spindle find "texas sun" --type track --json`.
+   Add an artist word only when `total` is more than `shown`.
+2. Check `artists[].name` (credit order) against the artist you meant; a
+   track row also has `album: {id, name}`. Do not parse `detail`: it joins
+   names with ", ", so "Tyler, The Creator" reads as two artists.
+3. Take `uri` from the matching row.
+
+`spindle resolve` also checks the library first, but calls Spotify search
+whenever that misses, spending catalog quota. Use it last, for tracks the
+library does not have, once web search has pinned down the artist and title.
+
 ## Playbook: set up
 
 1. `spindle sync status` exits 3 when there is no database, and `sync`

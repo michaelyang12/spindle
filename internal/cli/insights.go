@@ -305,7 +305,11 @@ func (a *app) findCmd() *cobra.Command {
 		Long: `Finds items whose name (or artist, album or playlist description) contains
 every word, ignoring case and accents. Only what sync stored is searched: your
 liked songs, saved albums, followed artists, own playlists, plays and top
-items. Tracks are ranked by affinity.`,
+items. Tracks are ranked by affinity. Local: it never calls Spotify.
+
+With --json, track rows carry artists ([{id, name}] in credit order) and
+album ({id, name}); album rows carry artists. Match on artists[].name rather
+than detail, which joins the names with ", " for older readers.`,
 		Example: `  spindle find khruangbin
   spindle find "texas sun" --type track
   spindle find chill --type playlist`,
@@ -342,13 +346,27 @@ items. Tracks are ranked by affinity.`,
 			}
 			rows := make([][]string, len(res.Items))
 			for i, r := range res.Items {
-				rows[i] = []string{r.Type, r.ID, r.Name, r.Detail}
+				album := ""
+				if r.Album != nil {
+					album = r.Album.Name
+				}
+				rows[i] = []string{r.Type, r.ID, r.Name, refNames(r.Artists), album, r.Extra}
 			}
-			a.printRows([]string{"TYPE", "ID", "NAME", "DETAIL"}, rows, res.Total, hint)
+			a.printRows([]string{"TYPE", "ID", "NAME", "ARTIST", "ALBUM", "DETAIL"}, rows, res.Total, hint)
 			return nil
 		},
 	}
 	cmd.Flags().StringSliceVar(&types, "type", nil, "only these types ("+strings.Join(store.FindTypes, ",")+")")
 	addLimitFlag(cmd, &limit)
 	return cmd
+}
+
+// refNames joins names for a table cell with "; ", since names such as
+// "Tyler, The Creator" contain commas.
+func refNames(refs []store.Ref) string {
+	names := make([]string, len(refs))
+	for i, r := range refs {
+		names[i] = r.Name
+	}
+	return strings.Join(names, "; ")
 }
