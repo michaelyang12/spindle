@@ -16,7 +16,8 @@ spindle is one static binary with no C dependencies; the GitHub release
 also has plain archives for macOS and Linux (amd64 and arm64). The binary
 is not notarized, so the cask removes the macOS quarantine flag on install.
 
-To uninstall, stop the hourly job first (`spindle schedule uninstall`), then
+To uninstall, stop the hourly job first (`spindle schedule uninstall`; on
+Linux it prints the crontab command that removes the cron line), then
 `brew uninstall --cask spindle`; `brew uninstall --zap --cask spindle` also
 deletes the config, token and database.
 

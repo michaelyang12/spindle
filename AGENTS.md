@@ -96,10 +96,17 @@ name only those, or playlists the plan creates.
      `spindle config set lastfm_api_key <key>`, for genres and discovery.
 2. Run the first `spindle sync` (see the ground rules on time), then
    `spindle profile`.
-3. Offer `spindle schedule install` (macOS) so plays are recorded hourly:
-   Spotify only shows the last 50 plays, so history kept by spindle starts
-   at the first sync. `spindle schedule status` shows the last run; a stale
-   sync with the job installed usually means an expired login.
+3. Offer the hourly job so plays are recorded: Spotify only shows the last
+   50 plays, so history kept by spindle starts at the first sync.
+   - macOS: `spindle schedule install`; `spindle schedule status` shows the
+     last run.
+   - Linux: `spindle schedule install` exits 69 with a `fix` that adds an
+     hourly crontab line; run it once the user agrees. `spindle schedule
+     status` shows that line and the log but not whether cron has it or how
+     runs went: check `spindle sync status` and the log. `spindle schedule
+     uninstall` exits 69 too, with a `fix` that removes the line.
+
+   A stale sync with the job installed usually means an expired login.
 
 ## Playbook: describe their taste
 
