@@ -51,13 +51,19 @@ Never edit spindle's database or config files directly.
   3 not found or ambiguous, or no database yet (`spindle sync`); 4 login or
   configuration needed, or the account is not allowed (the note says which);
   69 unsupported on this platform; 75 try again later: Spotify asked spindle
-  to back off (the error says until when, and every Spotify command waits
-  until then), Last.fm is rate limiting or down (retry in a few minutes),
+  to back off (the error says until when; a rate limit pauses every Spotify
+  command, a used-up quota only what uses that quota bucket: playlists,
+  library, plays, top or catalog), Last.fm is rate limiting or down (retry in a few minutes),
   another sync or apply is running, or `plan check` found Spotify still
   showing a playlist as it was before the last apply (check again in a
   minute). On 75, do not retry at once and do not pass `--force`; tell the
   user what to wait for.
-- Spotify's quota is small and shared by every command. These are local and
+- Spotify's quota is small (per developer account, over a rolling 24 hours,
+  in buckets: playlists, library, plays, top, catalog) and shared by every
+  command. Read what the database already holds (`sql`, `show`) before
+  anything that calls Spotify, and put many changes in one plan: apply
+  reads and sends them in batches. Avoid `sync --full`, which re-reads
+  every playlist. These are local and
   free: `profile`, `show`, `find`, `top`, `tag ls`, `sql`, `schema`,
   `vocab`, `playlist ls`, `plan log`, `audit`. These call Spotify:
   `sync`, `auth status`, `resolve` (for tracks not in the library),
@@ -97,7 +103,9 @@ name only those, or playlists the plan creates.
 2. Run the first `spindle sync` (see the ground rules on time), then
    `spindle profile`.
 3. Offer the hourly job so plays are recorded: Spotify only shows the last
-   50 plays, so history kept by spindle starts at the first sync.
+   50 plays, so history kept by spindle starts at the first sync. Each run
+   reads plays; saved items and playlists are re-read at most every 12
+   hours (`sync --only playlists` reads them now).
    - macOS: `spindle schedule install`; `spindle schedule status` shows the
      last run.
    - Linux: `spindle schedule install` exits 69 with a `fix` that adds an

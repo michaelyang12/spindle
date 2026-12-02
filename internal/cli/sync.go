@@ -27,9 +27,10 @@ const (
 var lockWait = 3 * time.Second
 
 type syncOptions struct {
-	full, force, quiet  bool
-	lookups, tagLookups int
-	lastfm              *lastfm.Client
+	// explicit: steps named with --only run even when not due.
+	full, force, quiet, explicit bool
+	lookups, tagLookups          int
+	lastfm                       *lastfm.Client
 }
 
 // spotifySteps reports whether any step calls Spotify (all but tags).
@@ -37,17 +38,18 @@ func spotifySteps(steps []string) bool {
 	return slices.ContainsFunc(steps, func(s string) bool { return s != "tags" })
 }
 
-// runSync runs the steps, filling out["steps"]. While Spotify's back-off
-// lasts (unless forced) only the Last.fm tags step runs, and the back-off
-// is returned as the error. client may be nil when only tags run.
+// runSync runs the steps, filling out["steps"]. While an app-wide back-off
+// (a rate limit) lasts, unless forced, only the Last.fm tags step runs and
+// the back-off is returned as the error; a quota back-off only skips the
+// steps reading from its bucket. client may be nil when only tags run.
 func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, steps []string, progress *syncProgress, out map[string]any, o syncOptions) error {
 	ctx := cmd.Context()
 	var backoff error
-	if until, reason, err := syncer.RateLimitedUntil(ctx, db); err != nil {
+	if b, ok, err := syncer.BackedOff(ctx, db); err != nil {
 		return err
-	} else if !until.IsZero() && !o.force && spotifySteps(steps) {
+	} else if ok && !o.force && spotifySteps(steps) {
 		backoff = &cliError{
-			err:  fmt.Errorf("not calling Spotify until %s (%s)", until.Local().Format("2006-01-02 15:04"), reason),
+			err:  fmt.Errorf("not calling Spotify until %s (%s)", b.Until.Local().Format("2006-01-02 15:04"), b.Reason),
 			fix:  "spindle sync --force",
 			note: "Spotify asked spindle to back off; --force ignores that and may spend more quota",
 			code: exitRateLimit,
@@ -67,6 +69,8 @@ func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, 
 		DB:                 db,
 		API:                client,
 		Full:               o.full,
+		Force:              o.force,
+		Explicit:           o.explicit,
 		ArtistLookups:      o.lookups,
 		ForceArtistLookups: cmd.Flags().Changed("artist-lookups"),
 		LastFM:             o.lastfm,
@@ -77,6 +81,10 @@ func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, 
 	}
 	results, runErr := s.Run(ctx, steps)
 	out["steps"] = results
+	if be := (*syncer.BackedOffError)(nil); errors.As(runErr, &be) {
+		runErr = errors.Join(runErr, &cliError{err: errors.New("Spotify asked spindle to back off"), fix: "spindle sync --force",
+			note: "--force ignores that and may spend more quota", code: exitRateLimit})
+	}
 	if backoff != nil {
 		runErr = errors.Join(backoff, runErr)
 	}
@@ -107,14 +115,18 @@ func (a *app) syncCmd() *cobra.Command {
 		Short: "Copy your Spotify library into the local database",
 		Long: `Syncs incrementally: saved items stop at the first one already stored,
 playlists are re-read only when their snapshot changed, and top items are
-captured at most every 20 hours. The tags step looks up Last.fm tags for
+captured at most every 20 hours. Plays are read every run (Spotify keeps only
+the last 50); saved items and playlists at most every 12 hours, unless named
+with --only or with --full. The tags step looks up Last.fm tags for
 artists and tracks not yet tagged (a few hundred per run; needs a Last.fm API
 key). --full re-reads and rewrites everything and removes what Spotify no
 longer lists.
 
-After Spotify rate-limits or reports the quota used up, sync refuses to call
-it again until the requested time has passed (override with --force); in the
-meantime only the Last.fm tags step runs, and sync still exits 75. The tags
+After Spotify rate-limits, sync refuses to call it again until the requested
+time has passed (override with --force); in the meantime only the Last.fm
+tags step runs, and sync still exits 75. A used-up quota pauses only the
+steps reading from that quota bucket (playlists, library, plays, top, or
+catalog for artist lookups); the rest still run. The tags
 step alone (--only tags) needs no Spotify login.
 
 --backup also copies the database to the backups directory once a day,
@@ -182,7 +194,7 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 				progress = &syncProgress{w: a.stderr, s: a.errColor, live: isTerminal(a.stderr)}
 			}
 			out := map[string]any{"steps": []syncer.StepResult{}}
-			opts := syncOptions{full: full, force: force, quiet: quiet, lookups: lookups, lastfm: lf, tagLookups: tagLookups}
+			opts := syncOptions{full: full, force: force, quiet: quiet, explicit: len(only) > 0, lookups: lookups, lastfm: lf, tagLookups: tagLookups}
 			runErr := clientErr
 			switch {
 			case clientErr == nil:
@@ -311,9 +323,17 @@ func (a *app) syncStatusCmd() *cobra.Command {
 				g := out.PlayGaps[n-1]
 				gaps = a.color.yellow(fmt.Sprintf("%d recorded; latest between %s and %s", n, localTime(g.After), localTime(g.Before)))
 			}
-			backoff := ""
-			if st.RateLimitedUntil != "" {
-				backoff = a.color.red(fmt.Sprintf("until %s: %s", localTime(st.RateLimitedUntil), st.RateLimitReason)) + a.color.dim(" (spindle sync --force overrides)")
+			var offs []string
+			for _, b := range st.Backoffs {
+				what := "everything"
+				if b.Bucket != "" {
+					what = b.Bucket
+				}
+				offs = append(offs, a.color.red(fmt.Sprintf("%s until %s: %s", what, localTime(b.Until.UTC().Format(time.RFC3339)), b.Reason)))
+			}
+			backoff := strings.Join(offs, "; ")
+			if backoff != "" {
+				backoff += a.color.dim(" (--force overrides)")
 			}
 			sched := ""
 			if out.Schedule != nil {

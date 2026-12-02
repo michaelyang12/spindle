@@ -35,6 +35,7 @@ type Client struct {
 	Sleep func(ctx context.Context, d time.Duration) error
 
 	requests atomic.Int64
+	answered bucketCounts
 }
 
 // APIError is a non-retryable error response from the Web API.
@@ -57,10 +58,13 @@ func IsNotFound(err error) bool {
 // RateLimitError means Spotify asked us to stop for longer than we are
 // willing to wait, or the developer account's quota is used up
 // (Quota is true when the 429 carried QUOTA_EXCEEDED). RetryAfter is zero
-// when Spotify did not say how long to wait.
+// when Spotify did not say how long to wait. Bucket is the quota bucket a
+// quota error concerns; it is empty for a rate limit, which covers every
+// request.
 type RateLimitError struct {
 	RetryAfter time.Duration
 	Quota      bool
+	Bucket     string
 	Message    string
 }
 
@@ -68,6 +72,9 @@ func (e *RateLimitError) Error() string {
 	what := "rate limited"
 	if e.Quota {
 		what = "quota exceeded"
+		if e.Bucket != "" {
+			what += " (" + e.Bucket + ")"
+		}
 	}
 	if e.RetryAfter > 0 {
 		return fmt.Sprintf("spotify %s; retry after %s", what, e.RetryAfter.Round(time.Second))
@@ -181,6 +188,9 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		if err != nil {
 			return err
 		}
+		if resp.StatusCode != http.StatusTooManyRequests {
+			c.answered.add(BucketOf(path))
+		}
 		switch {
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
 			if out == nil || len(bytes.TrimSpace(data)) == 0 {
@@ -201,7 +211,7 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		case resp.StatusCode == http.StatusTooManyRequests:
 			header := retryAfter(resp.Header.Get("Retry-After"))
 			if bytes.Contains(data, []byte("QUOTA_EXCEEDED")) {
-				return &RateLimitError{RetryAfter: header, Quota: true, Message: errorMessage(data)}
+				return &RateLimitError{RetryAfter: header, Quota: true, Bucket: BucketOf(path), Message: errorMessage(data)}
 			}
 			wait := header
 			if wait == 0 {

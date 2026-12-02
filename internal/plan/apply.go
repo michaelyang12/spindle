@@ -33,6 +33,8 @@ type AppliedPlaylist struct {
 	Changed  bool   `json:"changed"`
 	Snapshot string `json:"snapshot_id"`
 	Tracks   int    `json:"tracks"`
+	// Removed: not in the library after the apply (deleted).
+	Removed bool `json:"removed,omitempty"`
 }
 
 // ApplyError is an apply that stopped part way. Rerunning plan apply
@@ -122,11 +124,18 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 				return nil, a.fail(err)
 			}
 		}
-		if err := a.do(ctx, r); err != nil {
+		// Consecutive deletes (or restores) go to Spotify together.
+		n := LibraryRun(st.Requests, a.done)
+		if isLibrary(r) {
+			err = a.setInLibrary(ctx, a.done, n)
+		} else {
+			err = a.do(ctx, r)
+		}
+		if err != nil {
 			return nil, a.stop(ctx, err)
 		}
 		st.Unsure = false
-		a.done++
+		a.done += n
 		if err := a.save("running", ""); err != nil {
 			return nil, a.fail(err)
 		}
@@ -174,9 +183,7 @@ func (a *applier) stop(ctx context.Context, err error) error {
 	case errors.As(err, &rl):
 		err = errors.Join(err, syncer.RecordRateLimit(a.bg, a.db, rl))
 	case ctx.Err() == nil:
-		for _, id := range a.touched() {
-			syncer.RefreshPlaylist(ctx, a.db, a.api, id)
-		}
+		syncer.RefreshPlaylists(ctx, a.db, a.api, a.touched())
 	}
 	return a.fail(err)
 }
@@ -244,6 +251,10 @@ func (a *applier) verify(ctx context.Context) error {
 	if err := a.pendingCreate(ctx); err != nil {
 		return err
 	}
+	metas, err := syncer.PlaylistMetas(ctx, a.db, a.api, a.touched())
+	if err != nil {
+		return err
+	}
 	for _, id := range a.touched() {
 		info, err := store.GetPlaylistInfo(ctx, a.db, id)
 		if err != nil {
@@ -256,11 +267,7 @@ func (a *applier) verify(ctx context.Context) error {
 		case info.RemovedAt != "" && !a.changesLibrary(id):
 			return &StateError{Msg: fmt.Sprintf("%s (%s) is no longer in your library", info.Name, id), Fix: "spindle plan check " + store.ShellQuote(a.file)}
 		}
-		meta, err := a.api.Playlist(ctx, id)
-		if err != nil {
-			return err
-		}
-		if meta.SnapshotID == a.snapshot(id) {
+		if metas[id].SnapshotID == a.snapshot(id) {
 			continue
 		}
 		if err := a.reconcile(ctx, id, info.Name); err != nil {
@@ -496,10 +503,6 @@ func (a *applier) do(ctx context.Context, r Request) error {
 		if err = a.api.ChangeDetails(ctx, id, r.Name, r.Description, nil); err == nil {
 			next, err = a.currentSnapshot(ctx, id)
 		}
-	case "delete":
-		return a.setInLibrary(ctx, id, false, r.Private)
-	case "restore":
-		return a.setInLibrary(ctx, id, true, r.Public)
 	default:
 		return fmt.Errorf("unknown request %q", r.Kind)
 	}
@@ -509,45 +512,70 @@ func (a *applier) do(ctx context.Context, r Request) error {
 	return err
 }
 
-// setInLibrary removes a playlist from the library (delete) or adds it back
-// (restore), and records that. visibility makes it private before a delete,
-// so its link stops opening for others, or public after a restore. Spotify
-// has no real delete: a removed playlist still exists, which is what lets
-// a restore bring it back.
-func (a *applier) setInLibrary(ctx context.Context, id string, in, visibility bool) error {
-	uris := []string{spotify.PlaylistURI(id)}
-	if !in && visibility {
-		f := false
-		if err := a.api.ChangeDetails(ctx, id, nil, nil, &f); err != nil {
+// setInLibrary sends the n delete (or restore) requests from start
+// together: one library request for up to spotify.MaxLibraryURIs
+// playlists. A delete first makes each public playlist private, so its
+// link stops opening for others; a restore makes those asked public again
+// afterwards. Spotify has no real delete: a removed playlist still exists,
+// which is what lets a restore bring it back. Every step is safe to repeat,
+// so a stopped batch is resent whole.
+func (a *applier) setInLibrary(ctx context.Context, start, n int) error {
+	group := a.st.Requests[start : start+n]
+	in := group[0].Kind == "restore"
+	uris := make([]string, len(group))
+	for i, r := range group {
+		uris[i] = spotify.PlaylistURI(a.id(r.Playlist))
+	}
+	setPublic := func(id string, public bool) error {
+		return a.api.ChangeDetails(ctx, id, nil, nil, &public)
+	}
+	if !in {
+		for _, r := range group {
+			if r.Private {
+				if err := setPublic(a.id(r.Playlist), false); err != nil {
+					return err
+				}
+			}
+		}
+		if err := a.api.RemoveFromLibrary(ctx, uris); err != nil {
 			return err
 		}
-	}
-	var err error
-	if in {
-		err = a.api.SaveToLibrary(ctx, uris)
-	} else {
-		err = a.api.RemoveFromLibrary(ctx, uris)
-	}
-	if err != nil {
+	} else if err := a.api.SaveToLibrary(ctx, uris); err != nil {
 		return err
 	}
-	if in && visibility {
-		t := true
-		if err := a.api.ChangeDetails(ctx, id, nil, nil, &t); err != nil {
+	for _, r := range group {
+		id := a.id(r.Playlist)
+		if in && r.Public {
+			if err := setPublic(id, true); err != nil {
+				return err
+			}
+			// Later requests on it (a set after an undo's restore) need
+			// its snapshot.
+			if a.changedAfter(id, start+n) {
+				next, err := a.currentSnapshot(ctx, id)
+				if err != nil {
+					return err
+				}
+				a.st.Current[id] = next
+			}
+		}
+		if err := store.SetPlaylistRemoved(a.bg, a.db, id, !in); err != nil {
 			return err
 		}
-	}
-	if err := store.SetPlaylistRemoved(a.bg, a.db, id, !in); err != nil {
-		return err
-	}
-	if visibility {
-		next, err := a.currentSnapshot(ctx, id)
-		if err != nil {
-			return err
-		}
-		a.st.Current[id] = next
 	}
 	return nil
+}
+
+// changedAfter reports whether a request from index i on changes the
+// playlist's entries or details.
+func (a *applier) changedAfter(id string, i int) bool {
+	return slices.ContainsFunc(a.st.Requests[i:], func(r Request) bool { return a.id(r.Playlist) == id && !isLibrary(r) })
+}
+
+// onlyLibrary reports whether every request on the playlist key is a
+// delete or restore: its entries are as the check saw them.
+func (a *applier) onlyLibrary(key string) bool {
+	return !slices.ContainsFunc(a.st.Requests, func(r Request) bool { return r.Playlist == key && !isLibrary(r) })
 }
 
 // currentSnapshot reads a playlist's snapshot after a details change,
@@ -586,15 +614,22 @@ func readBackWait() time.Duration {
 // false when it never did; meta is then the stale playlist.
 func (a *applier) readBack(ctx context.Context, pid string) (*spotify.Playlist, bool, error) {
 	want := a.st.Current[pid]
-	return awaitRead(ctx, a.db, a.api, pid, func(s string) bool { return want != "" && s != want })
+	return awaitRead(ctx, a.db, a.api, pid, func(s string) bool { return want != "" && s != want }, nil)
 }
 
 // awaitRead refreshes a playlist's stored copy, reading it again while stale
 // says Spotify still serves an outdated snapshot. caughtUp is false when it
 // never moved on; meta is then the stale playlist.
-func awaitRead(ctx context.Context, db *store.DB, api *spotify.Client, pid string, stale func(string) bool) (meta *spotify.Playlist, caughtUp bool, err error) {
+// awaitRead re-reads a playlist until stale no longer holds for its
+// snapshot, waiting longer each time. first, if not nil, is a read already
+// made, which counts as the first.
+func awaitRead(ctx context.Context, db *store.DB, api *spotify.Client, pid string, stale func(string) bool, first *spotify.Playlist) (meta *spotify.Playlist, caughtUp bool, err error) {
 	for i := 0; ; i++ {
-		meta, err = syncer.RefreshPlaylist(ctx, db, api, pid)
+		if i == 0 && first != nil {
+			meta = first
+		} else {
+			meta, err = syncer.RefreshPlaylist(ctx, db, api, pid)
+		}
 		if err != nil || !stale(meta.SnapshotID) {
 			return meta, true, err
 		}
@@ -657,12 +692,14 @@ func (a *applier) finish(ctx context.Context, hash string) (*Applied, error) {
 	for n, key := range keys {
 		pid := a.id(key)
 		ap := AppliedPlaylist{ID: pid, Name: a.st.Names[key], New: strings.HasPrefix(key, "new:"), Changed: n < changed}
-		if !ap.Changed {
+		// A playlist the plan only deleted or restored kept its entries:
+		// there is nothing to read back (sync stores its new snapshot).
+		if !ap.Changed || a.onlyLibrary(key) {
 			info, err := store.GetPlaylistInfo(ctx, a.db, pid)
 			if err != nil {
 				return nil, err
 			}
-			ap.Snapshot, ap.Tracks = info.SnapshotID, info.Tracks
+			ap.Snapshot, ap.Tracks, ap.Removed = info.SnapshotID, info.Tracks, info.RemovedAt != ""
 			out.Playlists = append(out.Playlists, ap)
 			continue
 		}

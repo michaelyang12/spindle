@@ -70,7 +70,10 @@ Spotify Premium.
 
 6. Keep it current (macOS): an hourly launchd job runs
    `spindle sync --quiet --backup`. Spotify only exposes your last 50 plays,
-   so play history depends on syncing regularly.
+   so play history depends on syncing regularly. Each run reads plays (one
+   request); saved items and playlists are re-read at most every 12 hours,
+   top items every 20, to spare the quota. `--only <step>` or `--full` runs
+   a step now.
 
    ```sh
    spindle schedule install
@@ -356,10 +359,19 @@ refused batch or plan (each with `where`, `error` and its own `fix`).
 | 69 | not available on this platform (`schedule install` on Linux) |
 | 75 | try again later: Spotify asked spindle to back off (the error says until when), Last.fm is rate limiting or down, another sync or apply is running, or `plan check` found Spotify still showing a playlist as it was before the last apply |
 
-After a 429 from Spotify (including `QUOTA_EXCEEDED`, counted per developer
-account), spindle records the back-off and every command that would call
-Spotify, except `auth status`, refuses with exit 75 until it ends; `--force`
-overrides it.
+After a 429 from Spotify, spindle records the back-off until the time
+Spotify gave. A rate limit pauses every command that would call Spotify
+(except `auth status`). A `QUOTA_EXCEEDED` (counted per developer account,
+over what behaves like a rolling 24 hours) pauses only what uses that quota
+bucket: `playlists` (playlist sync, `plan check`, `plan apply`, `undo`),
+`library` (saved items; also `plan apply` of a delete or restore), `plays`,
+`top`, or `catalog` (artist lookups, `resolve`); other sync steps still run.
+Paused commands exit 75; `spindle sync status` lists each back-off, and
+`--force` overrides them.
+
+spindle keeps requests down: playlists are re-read only when their snapshot
+changed, plan check and apply read many playlists from the playlist list
+(50 a request), and deletes and restores go to Spotify 40 at a time.
 
 ## Files
 

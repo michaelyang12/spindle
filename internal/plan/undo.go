@@ -46,11 +46,12 @@ func (u UndoInfo) changes() bool {
 // Changed lists the playlists an apply made requests to, in request order.
 // The request a stopped apply failed on counts when Spotify may have made
 // it, as does the next request of an apply that never finished recording
-// (status running: it crashed, or is running now).
+// (status running: it crashed, or is running now). For a batch of deletes
+// or restores, that is the whole batch.
 func Changed(st *State, done int, status string) []string {
 	upto := done
 	if (status == "running" || status == "partial" && st.Unsure) && done < len(st.Requests) {
-		upto++
+		upto += LibraryRun(st.Requests, done)
 	}
 	var ids []string
 	for _, r := range st.Requests[:min(upto, len(st.Requests))] {

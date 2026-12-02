@@ -190,6 +190,15 @@ func SaveItems(ctx context.Context, q execer, playlistID, snapshotID string, ite
 	return err
 }
 
+// ListedPlaylistPages estimates how many pages of pageSize the user's
+// playlist list takes: the playlists the last sync listed (owned ones in
+// the library; followed ones are not stored), plus one page for those.
+func (db *DB) ListedPlaylistPages(ctx context.Context, pageSize int) (int, error) {
+	var n int
+	err := db.QueryRowContext(ctx, `SELECT count(*) FROM playlists WHERE removed_at IS NULL`).Scan(&n)
+	return n/pageSize + 2, err
+}
+
 // MarkPlaylistsRemoved flags stored playlists that are no longer in the
 // user's library. Their rows and last stored items are kept, so tags and
 // notes on them still resolve.

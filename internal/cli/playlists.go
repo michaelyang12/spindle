@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -220,12 +221,12 @@ items first. Agents: managing a playlist is the user's decision; ask first.`,
 
 // spotifyGate refuses to call Spotify while it asked spindle to back off,
 // unless force is set.
-func spotifyGate(ctx context.Context, db *store.DB, force bool, fix string) error {
-	until, reason, err := syncer.RateLimitedUntil(ctx, db)
-	if err != nil || until.IsZero() || force {
+func spotifyGate(ctx context.Context, db *store.DB, force bool, fix string, buckets ...string) error {
+	b, ok, err := syncer.BackedOff(ctx, db, buckets...)
+	if err != nil || !ok || force {
 		return err
 	}
-	return &cliError{err: fmt.Errorf("not calling Spotify until %s (%s)", until.Local().Format("2006-01-02 15:04"), reason),
+	return &cliError{err: fmt.Errorf("not calling Spotify until %s (%s)", b.Until.Local().Format("2006-01-02 15:04"), b.Reason),
 		fix: fix, note: "Spotify asked spindle to back off; --force ignores that and may spend more quota", code: exitRateLimit}
 }
 
@@ -236,10 +237,20 @@ func noteRateLimit(ctx context.Context, db *store.DB, api *spotify.Client, err e
 	switch {
 	case errors.As(err, &rl):
 		return errors.Join(err, syncer.RecordRateLimit(ctx, db, rl))
-	case err == nil && api.Requests() > 0:
-		return syncer.ClearRateLimit(ctx, db)
+	case err == nil:
+		return syncer.ClearRateLimits(ctx, db, api)
 	}
 	return err
+}
+
+// planBuckets lists the quota buckets applying p uses: library too when it
+// deletes or restores a playlist.
+func planBuckets(p *plan.Plan) []string {
+	buckets := []string{spotify.BucketPlaylists}
+	if slices.ContainsFunc(p.Ops, func(o plan.Op) bool { return o.Op == "delete" || o.Op == "restore" }) {
+		buckets = append(buckets, spotify.BucketLibrary)
+	}
+	return buckets
 }
 
 func readPlanFile(cmd *cobra.Command, file string) (*plan.Plan, error) {
@@ -287,7 +298,7 @@ func planError(err error) error {
 			code = exitNotFound
 		case errors.As(se.Err, &inv):
 			code = exitUsage
-		case errors.Is(se.Err, plan.ErrStaleRead):
+		case errors.Is(se.Err, plan.ErrStaleRead), errors.Is(se.Err, plan.ErrBackedOff):
 			code = exitRateLimit
 		}
 		return &cliError{err: se, fix: se.Fix, note: se.Note, code: code}
@@ -331,14 +342,14 @@ is changed. The check is recorded; plan apply runs exactly what it showed.
 			if err != nil {
 				return err
 			}
-			if err := spotifyGate(ctx, db, force, "spindle plan check --force "+store.ShellQuote(args[0])); err != nil {
+			if err := spotifyGate(ctx, db, force, "spindle plan check --force "+store.ShellQuote(args[0]), spotify.BucketPlaylists); err != nil {
 				return err
 			}
 			api, err := a.spotifyClient()
 			if err != nil {
 				return err
 			}
-			res, err := plan.Check(ctx, db, api, args[0], p)
+			res, err := plan.Check(ctx, db, api, args[0], p, plan.CheckOptions{Force: force})
 			if err := noteRateLimit(ctx, db, api, err); err != nil {
 				return planError(err)
 			}
@@ -456,7 +467,7 @@ was not made; otherwise you get a duplicate to delete).`,
 			if err != nil {
 				return err
 			}
-			if err := spotifyGate(ctx, db, force, "spindle plan apply --force "+store.ShellQuote(file)); err != nil {
+			if err := spotifyGate(ctx, db, force, "spindle plan apply --force "+store.ShellQuote(file), planBuckets(p)...); err != nil {
 				return err
 			}
 			api, err := a.spotifyClient()
@@ -504,6 +515,8 @@ was not made; otherwise you get a duplicate to delete).`,
 				switch {
 				case p.New:
 					note = "new"
+				case p.Removed:
+					note = "deleted"
 				case !p.Changed:
 					note = "unchanged"
 				}
@@ -615,18 +628,16 @@ to your library first.`,
 				ids = []string{id}
 				retry = "spindle undo --force " + id + " -o " + store.ShellQuote(output)
 			}
-			if err := spotifyGate(ctx, db, force, retry); err != nil {
+			if err := spotifyGate(ctx, db, force, retry, spotify.BucketPlaylists); err != nil {
 				return err
 			}
 			api, err := a.spotifyClient()
 			if err != nil {
 				return err
 			}
-			for _, id := range ids {
-				_, err = syncer.RefreshPlaylist(ctx, db, api, id)
-				if err := noteRateLimit(ctx, db, api, err); err != nil {
-					return err
-				}
+			_, err = syncer.RefreshPlaylists(ctx, db, api, ids)
+			if err := noteRateLimit(ctx, db, api, err); err != nil {
+				return err
 			}
 			var p *plan.Plan
 			var infos []plan.UndoInfo

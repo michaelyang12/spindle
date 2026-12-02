@@ -17,6 +17,7 @@ import (
 
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
+	"github.com/michaelyang12/spindle/internal/syncer"
 )
 
 // Plan is a list of playlist changes, applied in order.
@@ -224,6 +225,22 @@ type Request struct {
 	Private     bool     `json:"private,omitempty"`
 }
 
+func isLibrary(r Request) bool { return r.Kind == "delete" || r.Kind == "restore" }
+
+// LibraryRun is how many requests from i on apply sends together: a run of
+// consecutive deletes (or restores), at most spotify.MaxLibraryURIs; 1 for
+// any other request.
+func LibraryRun(reqs []Request, i int) int {
+	if i >= len(reqs) || !isLibrary(reqs[i]) {
+		return 1
+	}
+	n := 1
+	for i+n < len(reqs) && reqs[i+n].Kind == reqs[i].Kind && n < spotify.MaxLibraryURIs {
+		n++
+	}
+	return n
+}
+
 // State is what a check hands to apply, kept in plan_log.
 type State struct {
 	Before   map[string]Before   `json:"before"`
@@ -351,7 +368,19 @@ type checker struct {
 	lookups int
 	// skip marks ops refused before simulation (a rename to a taken name).
 	skip map[int]bool
+	file string
+	opts CheckOptions
 }
+
+// CheckOptions adjusts Check. Force looks up tracks not stored locally
+// even while Spotify's catalog quota is backed off.
+type CheckOptions struct {
+	Force bool
+}
+
+// ErrBackedOff means a check needed Spotify requests that a recorded
+// back-off holds back.
+var ErrBackedOff = errors.New("spotify asked spindle to back off")
 
 func (c *checker) problem(i int, msg, fix string) {
 	c.probs = append(c.probs, Problem{Op: i + 1, Kind: c.plan.Ops[i].Op, Message: msg, Fix: fix})
@@ -360,8 +389,8 @@ func (c *checker) problem(i int, msg, fix string) {
 // Check validates a plan against the current state of its playlists (each
 // refreshed from Spotify), simulates it, and records the check in plan_log.
 // Problems come back together in an *InvalidPlanError.
-func Check(ctx context.Context, db *store.DB, api *spotify.Client, file string, p *Plan) (*Checked, error) {
-	c := &checker{db: db, api: api, plan: p, targets: map[string]*target{}, info: map[string]trackInfo{}, skip: map[int]bool{}}
+func Check(ctx context.Context, db *store.DB, api *spotify.Client, file string, p *Plan, opts CheckOptions) (*Checked, error) {
+	c := &checker{db: db, api: api, plan: p, targets: map[string]*target{}, info: map[string]trackInfo{}, skip: map[int]bool{}, file: file, opts: opts}
 	// Ops on playlists that did not resolve are skipped, so the rest are
 	// still checked and every problem is reported at once.
 	if err := c.resolve(ctx); err != nil {
@@ -371,12 +400,26 @@ func Check(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 	if err != nil {
 		return nil, err
 	}
+	var ids []string
+	for _, key := range c.order {
+		if t := c.targets[key]; !t.isNew {
+			ids = append(ids, t.id)
+		}
+	}
+	// One pass reads every playlist's metadata in as few requests as it
+	// can; only one Spotify still serves as it was before an apply is
+	// polled on its own.
+	metas, err := syncer.RefreshPlaylists(ctx, db, api, ids)
+	if err != nil {
+		return nil, err
+	}
 	for _, key := range c.order {
 		t := c.targets[key]
 		if t.isNew {
 			continue
 		}
-		meta, caughtUp, err := awaitRead(ctx, db, api, t.id, func(s string) bool { return old[t.id][s] })
+		stale := func(s string) bool { return old[t.id][s] }
+		meta, caughtUp, err := awaitRead(ctx, db, api, t.id, stale, metas[t.id])
 		if err != nil {
 			return nil, err
 		}
@@ -638,6 +681,16 @@ func (c *checker) lookupTracks(ctx context.Context) error {
 	if len(remote) > MaxLookups {
 		c.probs = append(c.probs, Problem{Message: fmt.Sprintf("%d tracks are not stored locally and would each need a Spotify lookup; split the plan so one check looks up at most %d", len(remote), MaxLookups)})
 		return nil
+	}
+	if len(remote) > 0 && !c.opts.Force {
+		b, ok, err := syncer.BackedOff(ctx, c.db, spotify.BucketCatalog)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return &StateError{Msg: fmt.Sprintf("%d tracks are not stored locally and need a Spotify lookup, which waits until %s (%s)", len(remote), b.Until.Local().Format("2006-01-02 15:04"), b.Reason),
+				Fix: "spindle plan check --force " + store.ShellQuote(c.file), Note: "--force looks them up anyway and may spend more quota", Err: ErrBackedOff}
+		}
 	}
 	for _, id := range remote {
 		t, err := c.api.Track(ctx, id)

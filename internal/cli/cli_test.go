@@ -458,13 +458,17 @@ func TestSyncLockPreventsOverlap(t *testing.T) {
 	}
 }
 
+// rateLimit429 is a 429 without a quota reason: a rate limit, which covers
+// every request.
+const rateLimit429 = `{"error": {"status": 429, "message": "API rate limit exceeded"}}`
+
 func TestRateLimitIsRespectedUntilForced(t *testing.T) {
 	e := newCLI(t)
 	e.login()
 	e.seedLibrary()
-	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: map[string]string{"Retry-After": "7200"}})
+	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: rateLimit429, Header: map[string]string{"Retry-After": "7200"}})
 	r := e.fail("sync")
-	if r.code != exitRateLimit || !strings.Contains(r.stderr, "quota") {
+	if r.code != exitRateLimit || !strings.Contains(r.stderr, "rate limited") {
 		t.Fatalf("first sync: %d %s", r.code, r.stderr)
 	}
 	before := len(e.fake.RequestLog())
@@ -476,6 +480,48 @@ func TestRateLimitIsRespectedUntilForced(t *testing.T) {
 		t.Fatal("sync called Spotify during the back-off")
 	}
 	e.ok("sync", "--force")
+}
+
+// A quota error pauses only its bucket: later syncs skip that step, run the
+// rest and succeed; plan check, which reads playlists, is not blocked by a
+// library quota.
+func TestQuotaPausesOnlyItsBucket(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: map[string]string{"Retry-After": "7200"}})
+	if r := e.fail("sync"); r.code != exitRateLimit || !strings.Contains(r.stderr, "quota exceeded (library)") {
+		t.Fatalf("first sync: %d %s", r.code, r.stderr)
+	}
+	before := e.fake.CountRequests("GET /v1/me/tracks")
+	var res struct {
+		Steps []syncer.StepResult `json:"steps"`
+	}
+	// A plain sync skips the library and succeeds; naming it fails with 75.
+	e.jsonOK(&res, "sync")
+	if e.fake.CountRequests("GET /v1/me/tracks") != before || !strings.Contains(res.Steps[1].Skipped, "not calling Spotify") || res.Steps[0].Skipped != "" {
+		t.Fatalf("second sync: %+v", res.Steps)
+	}
+	if r := e.fail("sync", "--only", "library"); r.code != exitRateLimit || !strings.Contains(r.stderr, "fix: spindle sync --force") {
+		t.Fatalf("sync --only library: %d %s", r.code, r.stderr)
+	}
+	var st syncer.Status
+	e.jsonOK(&st, "sync", "status")
+	if len(st.Backoffs) != 1 || st.Backoffs[0].Bucket != "library" {
+		t.Fatalf("status backoffs = %+v", st.Backoffs)
+	}
+	if text := e.ok("sync", "status"); !strings.Contains(text, "library until") {
+		t.Fatalf("status text:\n%s", text)
+	}
+	e.ok("playlist", "manage", sundayID)
+	p := e.writePlan("p.json", map[string]any{"ops": []map[string]any{{"op": "rename", "playlist": sundayID, "name": "Sunday Slower"}}})
+	e.ok("plan", "check", p)
+	// A plan that deletes needs the library bucket too.
+	d := e.writePlan("d.json", map[string]any{"ops": []map[string]any{{"op": "delete", "playlist": sundayID}}})
+	e.ok("plan", "check", d)
+	if r := e.fail("plan", "apply", d); r.code != exitRateLimit || !strings.Contains(r.stderr, "not calling Spotify") {
+		t.Fatalf("apply of a delete during a library quota: %d %s", r.code, r.stderr)
+	}
 }
 
 func TestForbiddenPointsAtAccountSetup(t *testing.T) {
@@ -1696,8 +1742,9 @@ func TestLastfmNamesSeedsAndBackoff(t *testing.T) {
 		t.Fatalf("negative --tag-lookups: %d", r.code)
 	}
 
-	// A quota back-off stops Spotify calls, but the Last.fm tags step runs.
-	e.fake.Queue("GET", "/v1/me/player/recently-played", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: map[string]string{"Retry-After": "7200"}})
+	// A rate-limit back-off stops Spotify calls, but the Last.fm tags step
+	// runs.
+	e.fake.Queue("GET", "/v1/me/player/recently-played", fakespotify.Response{Status: 429, Body: rateLimit429, Header: map[string]string{"Retry-After": "7200"}})
 	if r := e.fail("sync"); r.code != exitRateLimit {
 		t.Fatalf("quota: %d %s", r.code, r.stderr)
 	}

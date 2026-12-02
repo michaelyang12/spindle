@@ -40,12 +40,13 @@ Migration 0009
 ## Milestones
 - [x] M1: current-state storage, plan-log undo, migration 0009 (syncer, store, plan, undo, CLI, schema docs, AGENTS.md, SKILL.md, README, tests)
 - [x] M2: delete and restore ops (Spotify client, fakespotify, check/apply/undo, docs, tests)
+- [x] M2b: quota: per-bucket back-off; library and playlists sync every 12 h (plays hourly); check/apply read playlist metadata from the list (50 a request); library writes batched 40 a request; no read-back for deleted playlists. 45 deletes: ~8 requests each before, 49 total now.
 - [ ] M2 live test on `Untitled Playlist` (3HAtuWlj8Y4jhQh4kyJNf8): auth login for the new scope, delete, look for it on Recover playlists, undo
 - [ ] M3: cleanup, after Spotify's back-off clears. Plan A: create `retire me` (136 tracks), `gym` (54), `dance` (95); delete finding-1 playlists (13), dropped memory playlists (8), gym sources (7), dance sources (6). Plan B: delete the 41 playlists of 5 tracks or fewer. 75 deletes total; scope in ~/.local/share/spindle/plans/cleanup-scope-2026-12-02.json.
 
 ## Open Questions
 - Does PUT /me/library restore an owned deleted playlist with its tracks? Do API-removed playlists show on Recover playlists? Does GET /playlists/{id} still read one (check and undo rely on it)?
-- One request per deleted playlist (two when public): fine for 75, or batch library removals 40 at a time?
+- Quota (measured 2026-12-02): per developer account, rolling 24 h, per bucket; the playlist bucket ran out after ~800 requests.
 - Keep the playlist_current view name as an alias for existing `spindle sql` queries, or drop it?
 - 30-day retention for unapplied check rows: right number?
 - laterPolicy: undo --plan over later applies warns (current) or refuses?

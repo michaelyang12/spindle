@@ -453,11 +453,11 @@ recorded (override with --force), and records one when it is rate-limited.`,
 			db, dbErr := a.existingDB()
 			if dbErr == nil {
 				r.DB = db
-				if until, reason, err := syncer.RateLimitedUntil(ctx, db); err != nil {
+				if b, ok, err := syncer.BackedOff(ctx, db, spotify.BucketCatalog); err != nil {
 					return err
-				} else if !until.IsZero() && !force {
+				} else if ok && !force {
 					backoff = &cliError{
-						err:  fmt.Errorf("not calling Spotify until %s (%s); queries outside your library are listed as remaining", until.Local().Format("2006-01-02 15:04"), reason),
+						err:  fmt.Errorf("not calling Spotify until %s (%s); queries outside your library are listed as remaining", b.Until.Local().Format("2006-01-02 15:04"), b.Reason),
 						fix:  `spindle resolve --force "<artist> - <title>"`,
 						note: "Spotify asked spindle to back off; --force ignores that and may spend more quota",
 						code: exitRateLimit,

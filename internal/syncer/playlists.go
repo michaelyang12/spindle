@@ -141,6 +141,73 @@ func RefreshPlaylist(ctx context.Context, db *store.DB, api *spotify.Client, id 
 	if err != nil {
 		return nil, err
 	}
+	return refreshWith(ctx, db, api, meta)
+}
+
+// RefreshPlaylists does RefreshPlaylist for several playlists, reading
+// their metadata in as few requests as it can (PlaylistMetas); items are
+// read only for playlists whose snapshot changed.
+func RefreshPlaylists(ctx context.Context, db *store.DB, api *spotify.Client, ids []string) (map[string]*spotify.Playlist, error) {
+	metas, err := PlaylistMetas(ctx, db, api, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]*spotify.Playlist, len(metas))
+	for _, id := range ids {
+		if out[id], err = refreshWith(ctx, db, api, metas[id]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// PlaylistMetas reads the metadata (snapshot, name, description,
+// visibility) of the given playlists. When there are more of them than
+// pages in the user's playlist list, it reads the list (50 playlists a
+// request) and then, one by one, only those it does not hold, such as
+// playlists removed from the library; otherwise it reads each.
+func PlaylistMetas(ctx context.Context, db *store.DB, api *spotify.Client, ids []string) (map[string]*spotify.Playlist, error) {
+	out := map[string]*spotify.Playlist{}
+	want := map[string]bool{}
+	for _, id := range ids {
+		want[id] = true
+	}
+	pages, err := db.ListedPlaylistPages(ctx, spotify.LibraryPageSize)
+	if err != nil {
+		return nil, err
+	}
+	if len(want) > pages {
+		for offset := 0; ; {
+			page, err := api.MyPlaylists(ctx, offset)
+			if err != nil {
+				return nil, err
+			}
+			for i := range page.Items {
+				if p := page.Items[i]; want[p.ID] {
+					out[p.ID] = &p
+				}
+			}
+			if page.Next == "" || len(page.Items) == 0 || len(out) == len(want) {
+				break
+			}
+			offset += len(page.Items)
+		}
+	}
+	for _, id := range ids {
+		if out[id] != nil {
+			continue
+		}
+		meta, err := api.Playlist(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = meta
+	}
+	return out, nil
+}
+
+func refreshWith(ctx context.Context, db *store.DB, api *spotify.Client, meta *spotify.Playlist) (*spotify.Playlist, error) {
+	id := meta.ID
 	stored, err := db.StoredSnapshot(ctx, id)
 	if err != nil {
 		return nil, err

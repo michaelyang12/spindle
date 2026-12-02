@@ -86,6 +86,9 @@ func countsText(step string, counts map[string]int) string {
 // requests it made and how long it took.
 func stepLine(s style, r syncer.StepResult) string {
 	name := s.bold(pad(r.Step, 10, false))
+	if r.Skipped != "" {
+		return name + " " + s.dim("skipped: "+r.Skipped)
+	}
 	what := countsText(r.Step, r.Counts)
 	if what == "" {
 		what = "nothing to do"

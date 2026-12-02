@@ -42,7 +42,17 @@ func newEnv(t *testing.T) *env {
 		Tokens:  &spotify.TokenStore{Path: tokPath, Auth: &spotify.Auth{ClientID: "c", AccountsURL: fake.AccountsURL()}},
 		Sleep:   func(context.Context, time.Duration) error { return nil },
 	}
-	return &env{fake: fake, db: db, s: &syncer.Syncer{DB: db, API: client, ArtistLookups: 100, ForceArtistLookups: true}}
+	return &env{fake: fake, db: db, s: &syncer.Syncer{DB: db, API: client, ArtistLookups: 100, ForceArtistLookups: true, Explicit: true}}
+}
+
+// backedOff reports the back-off blocking any of buckets, if one does.
+func backedOff(t *testing.T, db *store.DB, buckets ...string) (syncer.Backoff, bool) {
+	t.Helper()
+	b, ok, err := syncer.BackedOff(context.Background(), db, buckets...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, ok
 }
 
 func (e *env) run(t *testing.T, steps ...string) []syncer.StepResult {
@@ -306,16 +316,39 @@ func TestPlaylistItemsPaginate(t *testing.T) {
 	}
 }
 
-func TestQuotaStopsRunAndIsRecorded(t *testing.T) {
+// A quota error stops only its bucket: the library step fails and is
+// recorded, the playlists step still runs, and a later run skips only the
+// library. A rate limit (no quota reason) stops every Spotify step.
+func TestQuotaStopsItsBucketAndIsRecorded(t *testing.T) {
 	e := newEnv(t)
 	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json"))})
 	res, err := e.s.Run(context.Background(), []string{"library", "playlists"})
 	var rl *spotify.RateLimitError
-	if !errors.As(err, &rl) || !rl.Quota {
+	if !errors.As(err, &rl) || !rl.Quota || rl.Bucket != spotify.BucketLibrary {
 		t.Fatalf("err = %v", err)
 	}
-	if len(res) != 1 || res[0].Error == "" {
+	if len(res) != 2 || res[0].Error == "" || res[1].Error != "" || res[1].Skipped != "" {
 		t.Fatalf("results = %+v", res)
+	}
+	// Named steps held back are an error; in a plain run they are not.
+	res, err = e.s.Run(context.Background(), []string{"plays", "library", "playlists"})
+	var be *syncer.BackedOffError
+	if !errors.As(err, &be) || be.Step != "library" || res[0].Skipped != "" || !strings.Contains(res[1].Skipped, "not calling Spotify") || res[2].Skipped != "" {
+		t.Fatalf("next run = %v %+v", err, res)
+	}
+	e.s.Explicit = false
+	if res := e.run(t, "plays", "library"); res[1].Skipped == "" {
+		t.Fatalf("plain run = %+v", res)
+	}
+	e.s.Explicit = true
+
+	e.fake.Queue("GET", "/v1/me/player/recently-played", fakespotify.Response{Status: 429, Header: map[string]string{"Retry-After": "600"}, Body: `{"error":{"status":429,"message":"API rate limit exceeded"}}`})
+	res, err = e.s.Run(context.Background(), []string{"plays", "playlists"})
+	if !errors.As(err, &rl) || rl.Quota || len(res) != 1 {
+		t.Fatalf("rate limit: err %v, results %+v", err, res)
+	}
+	if b, ok := backedOff(t, e.db, spotify.BucketTop); !ok || b.Bucket != "" {
+		t.Fatalf("a rate limit does not block every bucket: %+v %v", b, ok)
 	}
 	v, _ := e.db.GetState(context.Background(), "step.library.last_run")
 	if !strings.Contains(v, "quota") {
@@ -600,11 +633,17 @@ func TestSuccessfulRunClearsRateLimit(t *testing.T) {
 	e := newEnv(t)
 	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json"))})
 	e.s.Run(context.Background(), []string{"library"})
-	if until, _, _ := syncer.RateLimitedUntil(context.Background(), e.db); until.IsZero() {
+	if _, ok := backedOff(t, e.db, spotify.BucketLibrary); !ok {
 		t.Fatal("rate limit not recorded")
 	}
+	// Later runs skip the library until then; a forced one that gets
+	// answers clears it.
+	if res, _ := e.s.Run(context.Background(), []string{"library"}); res[0].Skipped == "" {
+		t.Fatalf("backed-off step ran: %+v", res[0])
+	}
+	e.s.Force = true
 	e.run(t, "library")
-	if until, _, _ := syncer.RateLimitedUntil(context.Background(), e.db); !until.IsZero() {
+	if _, ok := backedOff(t, e.db, spotify.BucketLibrary); ok {
 		t.Fatal("rate limit not cleared after a successful run")
 	}
 }
@@ -636,9 +675,12 @@ func TestRateLimitIsRemembered(t *testing.T) {
 	if _, err := e.s.Run(context.Background(), []string{"library"}); err == nil {
 		t.Fatal("expected error")
 	}
-	until, reason, err := syncer.RateLimitedUntil(context.Background(), e.db)
-	if err != nil || until.Before(time.Now().Add(50*time.Minute)) || !strings.Contains(reason, "quota") {
-		t.Fatalf("until=%v reason=%q err=%v", until, reason, err)
+	b, ok := backedOff(t, e.db, spotify.BucketLibrary)
+	if !ok || b.Bucket != spotify.BucketLibrary || b.Until.Before(time.Now().Add(50*time.Minute)) || !strings.Contains(b.Reason, "quota") {
+		t.Fatalf("backoff = %+v, %v", b, ok)
+	}
+	if _, ok := backedOff(t, e.db, spotify.BucketPlays); ok {
+		t.Fatal("a library quota error blocks plays")
 	}
 }
 
@@ -830,7 +872,7 @@ func TestTagsStep(t *testing.T) {
 	if _, err = e.s.Run(context.Background(), []string{"tags"}); err == nil {
 		t.Fatal("Last.fm rate limit not reported")
 	}
-	if until, _, _ := syncer.RateLimitedUntil(context.Background(), e.db); !until.IsZero() {
+	if _, ok := backedOff(t, e.db); ok {
 		t.Fatal("a Last.fm rate limit set the Spotify back-off")
 	}
 	lfm.Lock()
@@ -887,5 +929,29 @@ func TestTagsStepStopsOnOutageAndSkipsBadTargets(t *testing.T) {
 	lfm.Unlock()
 	if _, err := e.s.Run(context.Background(), []string{"tags"}); err == nil || !strings.Contains(err.Error(), "3 lookups failed in a row") {
 		t.Fatalf("bad responses: %v", err)
+	}
+}
+
+// Without Explicit or Full, library and playlists run at most every 12
+// hours; plays run every time.
+func TestStepsRunWhenDue(t *testing.T) {
+	e := newEnv(t)
+	e.run(t, "plays", "library", "playlists")
+	e.s.Explicit = false
+	before := len(e.fake.RequestLog())
+	res := e.run(t, "plays", "library", "playlists")
+	if res[0].Skipped != "" || !strings.Contains(res[1].Skipped, "runs every 12h0m0s") || !strings.Contains(res[2].Skipped, "--only playlists") {
+		t.Fatalf("results = %+v", res)
+	}
+	if got := e.fake.RequestLog()[before:]; len(got) != 1 || !strings.Contains(got[0], "recently-played") {
+		t.Fatalf("requests = %v", got)
+	}
+	// Due again once 12 hours have passed since the last success.
+	old := time.Now().Add(-syncer.PlaylistsEvery - time.Minute).UTC().Format(time.RFC3339)
+	if _, err := e.db.ExecContext(context.Background(), `UPDATE sync_state SET value = ? WHERE key = 'step.playlists.ok_at'`, old); err != nil {
+		t.Fatal(err)
+	}
+	if res := e.run(t, "library", "playlists"); res[0].Skipped == "" || res[1].Skipped != "" {
+		t.Fatalf("after 12h = %+v", res)
 	}
 }

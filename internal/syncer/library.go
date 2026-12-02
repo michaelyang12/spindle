@@ -320,7 +320,19 @@ func (s *Syncer) syncFollowed(ctx context.Context, st *step) error {
 	return nil
 }
 
+// me returns the user, from the database when a sync already stored them
+// (unless Full), else from Spotify.
 func (s *Syncer) me(ctx context.Context) (*spotify.User, error) {
+	if !s.Full {
+		id, err := s.DB.GetState(ctx, "me.id")
+		if err != nil {
+			return nil, err
+		}
+		if id != "" {
+			name, err := s.DB.GetState(ctx, "me.display_name")
+			return &spotify.User{ID: id, DisplayName: name}, err
+		}
+	}
 	u, err := s.API.Me(ctx)
 	if err != nil {
 		return nil, err

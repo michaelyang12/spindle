@@ -46,6 +46,11 @@ type Syncer struct {
 	// Full ignores incremental shortcuts, re-reads everything and rewrites
 	// every stored row from what Spotify returns.
 	Full bool
+	// Force ignores recorded back-offs.
+	Force bool
+	// Explicit means the steps were named (sync --only): they run even when
+	// not due.
+	Explicit bool
 	// ArtistLookups caps GET /artists/{id} calls per run (0 disables them),
 	// since development mode has no batch lookup and quota is per developer
 	// account. Artists left over are looked up on later runs.
@@ -60,6 +65,10 @@ type Syncer struct {
 	TagLookups int
 
 	lookupsDone int
+	// blocked marks buckets Spotify reported used up during this run;
+	// recorded lists the back-offs recorded during it.
+	blocked  map[string]bool
+	recorded []string
 }
 
 type StepResult struct {
@@ -70,6 +79,8 @@ type StepResult struct {
 	Duration   string         `json:"duration"`
 	FinishedAt string         `json:"finished_at"`
 	Error      string         `json:"error,omitempty"`
+	// Skipped says why the step did not run (a back-off, or not due).
+	Skipped string `json:"skipped,omitempty"`
 }
 
 // step collects one step's counts and warnings.
@@ -116,19 +127,57 @@ func (s *Syncer) logf(format string, args ...any) {
 	}
 }
 
+// stepBucket is the quota bucket each Spotify step reads from (artist
+// lookups, in every step, read from spotify.BucketCatalog).
+var stepBucket = map[string]string{
+	"plays":     spotify.BucketPlays,
+	"library":   spotify.BucketLibrary,
+	"playlists": spotify.BucketPlaylists,
+	"top":       spotify.BucketTop,
+}
+
+// LibraryEvery and PlaylistsEvery are how often a plain sync re-reads saved
+// items and playlists; plays run every time, since Spotify only keeps the
+// last 50, and top items follow TopEvery. Plan check, apply and undo read
+// the playlists they change themselves.
+const (
+	LibraryEvery   = 12 * time.Hour
+	PlaylistsEvery = 12 * time.Hour
+)
+
+var stepEvery = map[string]time.Duration{"library": LibraryEvery, "playlists": PlaylistsEvery}
+
 // Run executes the given steps. A failing step is recorded and the next one
-// still runs, except after a rate-limit, quota or login error, which stops
-// the Spotify steps (and, for rate limits, records when Spotify may be
-// called again); the Last.fm tags step still runs. API may be nil when only
-// the tags step runs.
+// still runs. A rate limit stops the Spotify steps; a quota error stops only
+// the steps reading from that quota bucket. Either is recorded, and later
+// runs skip what it blocks until then (unless Force). Steps not due yet
+// (stepEvery) are skipped unless Full or Explicit. After a login error only
+// the Last.fm tags step runs. API may be nil when only the tags step runs.
 func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) {
 	var results []StepResult
 	var errs []error
-	limited, stopped := false, false
-	var spotifyRequests int64
-	s.lookupsDone = 0
+	stopped := false
+	s.lookupsDone, s.blocked, s.recorded = 0, map[string]bool{}, nil
 	for _, name := range steps {
 		if stopped && name != "tags" {
+			continue
+		}
+		if why, off, err := s.skip(ctx, name); err != nil {
+			errs = append(errs, err)
+			continue
+		} else if why != "" {
+			// A step asked for by name and held back by Spotify is a
+			// failure to report; one skipped in a plain run is not.
+			if off != nil && s.Explicit {
+				errs = append(errs, &BackedOffError{Step: name, Backoff: *off})
+			}
+			res := StepResult{Step: name, Counts: map[string]int{}, Skipped: why, FinishedAt: store.Now()}
+			results = append(results, res)
+			if s.OnDone != nil {
+				s.OnDone(res)
+			} else {
+				s.logf("%-10s skipped: %s", name, why)
+			}
 			continue
 		}
 		if s.OnStart != nil {
@@ -149,9 +198,6 @@ func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) 
 			Duration:   time.Since(start).Round(time.Millisecond).String(),
 			FinishedAt: store.Now(),
 		}
-		if name != "tags" {
-			spotifyRequests += res.Requests
-		}
 		if err != nil {
 			res.Error = err.Error()
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
@@ -167,10 +213,10 @@ func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) 
 		}
 		var rl *spotify.RateLimitError
 		if errors.As(err, &rl) {
-			limited, stopped = true, true
-			if serr := s.recordRateLimit(ctx, rl); serr != nil {
+			if serr := s.noteLimit(ctx, rl); serr != nil {
 				errs = append(errs, serr)
 			}
+			stopped = rl.Bucket == ""
 		}
 		if errors.Is(err, spotify.ErrNotLoggedIn) || errors.Is(err, spotify.ErrReauth) {
 			stopped = true
@@ -179,12 +225,76 @@ func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) 
 			break
 		}
 	}
-	if !limited && spotifyRequests > 0 {
-		if err := s.clearRateLimit(ctx); err != nil {
-			errs = append(errs, err)
-		}
+	if err := ClearRateLimits(ctx, s.DB, s.API, s.recorded...); err != nil {
+		errs = append(errs, err)
 	}
 	return results, errors.Join(errs...)
+}
+
+// BackedOffError is a step named to run (sync --only) that a recorded
+// back-off held back.
+type BackedOffError struct {
+	Step    string
+	Backoff Backoff
+}
+
+func (e *BackedOffError) Error() string {
+	return fmt.Sprintf("%s: not calling Spotify until %s (%s)", e.Step, e.Backoff.Until.Local().Format("2006-01-02 15:04"), e.Backoff.Reason)
+}
+
+// skip says why a step should not run now, or "" if it should; off is the
+// back-off holding it back, if that is why.
+func (s *Syncer) skip(ctx context.Context, name string) (why string, off *Backoff, err error) {
+	bucket := stepBucket[name]
+	if bucket == "" {
+		return "", nil, nil
+	}
+	if s.blocked[bucket] {
+		return "Spotify reported its " + bucket + " quota used up earlier in this run", nil, nil
+	}
+	if !s.Force {
+		b, ok, err := BackedOff(ctx, s.DB, bucket)
+		if err != nil {
+			return "", nil, err
+		}
+		if ok {
+			return fmt.Sprintf("not calling Spotify until %s (%s); --force overrides", b.Until.Local().Format("2006-01-02 15:04"), b.Reason), &b, nil
+		}
+	}
+	every := stepEvery[name]
+	if every == 0 || s.Full || s.Explicit {
+		return "", nil, nil
+	}
+	ok, err := s.DB.GetState(ctx, "step."+name+".ok_at")
+	if err != nil {
+		return "", nil, err
+	}
+	if t, err := time.Parse(time.RFC3339, ok); err == nil && time.Since(t) < every {
+		return fmt.Sprintf("synced %s ago; runs every %s (--only %s runs it now)", time.Since(t).Round(time.Minute), every, name), nil, nil
+	}
+	return "", nil, nil
+}
+
+// noteLimit records a rate limit or quota error, and for a quota error
+// blocks its bucket for the rest of the run.
+func (s *Syncer) noteLimit(ctx context.Context, rl *spotify.RateLimitError) error {
+	s.recorded = append(s.recorded, rl.Bucket)
+	if rl.Bucket != "" {
+		s.blocked[rl.Bucket] = true
+	}
+	return RecordRateLimit(ctx, s.DB, rl)
+}
+
+// catalogBlocked reports whether artist lookups must wait.
+func (s *Syncer) catalogBlocked(ctx context.Context) (bool, error) {
+	if s.blocked[spotify.BucketCatalog] {
+		return true, nil
+	}
+	if s.Force {
+		return false, nil
+	}
+	_, ok, err := BackedOff(ctx, s.DB, spotify.BucketCatalog)
+	return ok, err
 }
 
 func (s *Syncer) requests() int64 {
@@ -192,19 +302,6 @@ func (s *Syncer) requests() int64 {
 		return 0
 	}
 	return s.API.Requests()
-}
-
-// clearRateLimit forgets a recorded back-off once Spotify answers normally
-// again (for example after sync --force).
-func (s *Syncer) clearRateLimit(ctx context.Context) error {
-	return ClearRateLimit(ctx, s.DB)
-}
-
-// ClearRateLimit forgets a recorded back-off; call it after Spotify answered
-// requests normally.
-func ClearRateLimit(ctx context.Context, db *store.DB) error {
-	_, err := db.ExecContext(ctx, `DELETE FROM sync_state WHERE key IN ('ratelimit.until', 'ratelimit.reason')`)
-	return err
 }
 
 func summarize(r StepResult) string {
@@ -284,47 +381,6 @@ func (s *Syncer) recordStep(ctx context.Context, r StepResult) error {
 	})
 }
 
-// recordRateLimit remembers when Spotify may be called again, so the next
-// run (scheduled or not) does not spend quota during a lockout. Without a
-// Retry-After, quota lockouts wait an hour and rate limits a minute.
-func (s *Syncer) recordRateLimit(ctx context.Context, rl *spotify.RateLimitError) error {
-	return RecordRateLimit(ctx, s.DB, rl)
-}
-
-// RecordRateLimit stores when Spotify may be called again after rl, which
-// sync (and resolve) respect until then.
-func RecordRateLimit(ctx context.Context, db *store.DB, rl *spotify.RateLimitError) error {
-	wait := rl.RetryAfter
-	if wait == 0 {
-		wait = time.Minute
-		if rl.Quota {
-			wait = time.Hour
-		}
-	}
-	until := time.Now().Add(wait).UTC().Format(time.RFC3339)
-	return db.Tx(ctx, func(tx *sql.Tx) error {
-		if err := store.SetState(ctx, tx, "ratelimit.until", until); err != nil {
-			return err
-		}
-		return store.SetState(ctx, tx, "ratelimit.reason", rl.Error())
-	})
-}
-
-// RateLimitedUntil returns the time before which Spotify asked not to be
-// called, if that time is still in the future.
-func RateLimitedUntil(ctx context.Context, db *store.DB) (time.Time, string, error) {
-	v, err := db.GetState(ctx, "ratelimit.until")
-	if err != nil || v == "" {
-		return time.Time{}, "", err
-	}
-	t, err := time.Parse(time.RFC3339, v)
-	if err != nil || !t.After(time.Now()) {
-		return time.Time{}, "", nil
-	}
-	reason, err := db.GetState(ctx, "ratelimit.reason")
-	return t, reason, err
-}
-
 // skippable reports whether err concerns a single item (bad ID, gone,
 // forbidden, or a server error that outlasted the client's retries), so the
 // step can record it and move on. Rate limits, auth and network errors stay
@@ -345,6 +401,12 @@ func (s *Syncer) lookupArtists(ctx context.Context, st *step) error {
 	remaining := s.ArtistLookups - s.lookupsDone
 	if remaining <= 0 {
 		return nil
+	}
+	if blocked, err := s.catalogBlocked(ctx); err != nil || blocked {
+		if blocked {
+			st.counts["artist_lookups_skipped"] = 1
+		}
+		return err
 	}
 	if !s.ForceArtistLookups {
 		empty, err := s.DB.GenresLookEmpty(ctx)
@@ -370,6 +432,12 @@ func (s *Syncer) lookupArtists(ctx context.Context, st *step) error {
 		case skippable(err):
 			st.warn("artist %s: %v", id, err)
 			err = store.MarkLookupFailed(ctx, s.DB, id)
+		case isQuota(err, spotify.BucketCatalog):
+			// The step's own data is stored; lookups wait for the quota.
+			st.warn("artist lookups paused: %v", err)
+			var rl *spotify.RateLimitError
+			errors.As(err, &rl)
+			return s.noteLimit(ctx, rl)
 		case err != nil:
 			return err
 		default:
@@ -392,13 +460,16 @@ type StepStatus struct {
 }
 
 type Status struct {
-	User             string       `json:"user,omitempty"`
-	Steps            []StepStatus `json:"steps"`
-	RateLimitedUntil string       `json:"rate_limited_until,omitempty"`
-	RateLimitReason  string       `json:"rate_limit_reason,omitempty"`
-	ArtistsPending   int          `json:"artists_pending"`
-	LastPlay         string       `json:"last_play,omitempty"`
-	TopCapturedAt    string       `json:"top_captured_at,omitempty"`
+	User  string       `json:"user,omitempty"`
+	Steps []StepStatus `json:"steps"`
+	// RateLimitedUntil and RateLimitReason are the latest-ending back-off;
+	// Backoffs lists each (per quota bucket, or app-wide).
+	RateLimitedUntil string    `json:"rate_limited_until,omitempty"`
+	RateLimitReason  string    `json:"rate_limit_reason,omitempty"`
+	Backoffs         []Backoff `json:"backoffs"`
+	ArtistsPending   int       `json:"artists_pending"`
+	LastPlay         string    `json:"last_play,omitempty"`
+	TopCapturedAt    string    `json:"top_captured_at,omitempty"`
 }
 
 // ReadStatus summarizes what the last runs of each step recorded.
@@ -432,13 +503,23 @@ func ReadStatus(ctx context.Context, db *store.DB) (*Status, error) {
 	if err != nil {
 		return nil, err
 	}
-	until, reason, err := RateLimitedUntil(ctx, db)
-	if err != nil {
+	if st.Backoffs, err = Backoffs(ctx, db); err != nil {
 		return nil, err
 	}
-	if !until.IsZero() {
-		st.RateLimitedUntil, st.RateLimitReason = until.UTC().Format(time.RFC3339), reason
+	for _, b := range st.Backoffs {
+		if u := b.Until.UTC().Format(time.RFC3339); u > st.RateLimitedUntil {
+			st.RateLimitedUntil, st.RateLimitReason = u, b.Reason
+		}
+	}
+	if st.Backoffs == nil {
+		st.Backoffs = []Backoff{}
 	}
 	st.ArtistsPending, err = db.CountArtistsToFetch(ctx)
 	return st, err
+}
+
+// isQuota reports whether err is a quota error for bucket.
+func isQuota(err error, bucket string) bool {
+	var rl *spotify.RateLimitError
+	return errors.As(err, &rl) && rl.Quota && rl.Bucket == bucket
 }

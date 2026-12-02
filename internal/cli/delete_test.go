@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -125,4 +127,102 @@ func TestPlanDeleteResumes(t *testing.T) {
 	if gone, _ := e.fakeLibraryState(sundayID); !gone || !app.Resumed || !e.storedRemoved(sundayID) {
 		t.Fatalf("resume: unfollowed %v, %+v", gone, app)
 	}
+}
+
+// Deleting many playlists costs a few requests, not several per playlist:
+// check and apply read metadata from the playlist list (50 a request),
+// library removals go 40 a request, and deleted playlists are not read
+// back. Undo restores them the same way.
+func TestPlanDeleteManyIsBatched(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.fake.Lock()
+	var ids []string
+	for i := range 45 {
+		id := fmt.Sprintf("Bulk%018d", i)
+		ids = append(ids, id)
+		e.fake.Playlists = append(e.fake.Playlists, &fakespotify.Playlist{ID: id, Name: fmt.Sprintf("bulk %d", i), OwnerID: fakespotify.MeID, Public: true,
+			Snapshot: "s" + id, Items: []fakespotify.Item{{URI: uri(fakespotify.TrackMaria), AddedAt: "2026-10-01T00:00:00Z", AddedBy: fakespotify.MeID}}})
+	}
+	e.fake.Unlock()
+	e.ok("sync")
+	e.ok(append([]string{"playlist", "manage"}, ids...)...)
+	var ops []map[string]any
+	for _, id := range ids {
+		ops = append(ops, map[string]any{"op": "delete", "playlist": id})
+	}
+	del := e.writePlan("delete.json", map[string]any{"ops": ops})
+
+	before := len(e.fake.RequestLog())
+	e.ok("plan", "check", del)
+	var app plan.Applied
+	e.jsonOK(&app, "plan", "apply", del)
+	reqs := e.fake.RequestLog()[before:]
+	count := func(prefix string) int {
+		n := 0
+		for _, r := range reqs {
+			if strings.HasPrefix(r, prefix) {
+				n++
+			}
+		}
+		return n
+	}
+	// Per playlist only the PUT making it private remains.
+	if got := count("GET /v1/playlists/"); got != 0 {
+		t.Fatalf("%d single-playlist reads:\n%s", got, strings.Join(reqs, "\n"))
+	}
+	if count("DELETE /v1/me/library") != 2 || count("PUT /v1/playlists/") != 45 || count("GET /v1/me/playlists") > 4 {
+		t.Fatalf("requests:\n%s", strings.Join(reqs, "\n"))
+	}
+	t.Logf("check + apply of 45 deletes: %d requests", len(reqs))
+	if len(reqs) > 45+2+4 {
+		t.Fatalf("%d requests for 45 deletes", len(reqs))
+	}
+	for _, p := range app.Playlists {
+		if !p.Removed {
+			t.Fatalf("apply result = %+v", app.Playlists)
+		}
+	}
+	for _, id := range []string{ids[0], ids[44]} {
+		if gone, public := e.fakeLibraryState(id); !gone || public || !e.storedRemoved(id) {
+			t.Fatalf("%s after delete: unfollowed %v public %v", id, gone, public)
+		}
+	}
+
+	undoPath := t.TempDir() + "/undo.json"
+	before = len(e.fake.RequestLog())
+	e.ok("undo", "--plan", strconv.FormatInt(app.PlanID, 10), "-o", undoPath)
+	e.ok("plan", "check", undoPath)
+	e.ok("plan", "apply", undoPath)
+	reqs = e.fake.RequestLog()[before:]
+	t.Logf("undo + check + apply of 45 restores: %d requests", len(reqs))
+	if count("PUT /v1/me/library") != 2 || count("PUT /v1/playlists/") != 45 {
+		t.Fatalf("undo requests:\n%s", strings.Join(reqs, "\n"))
+	}
+	for _, id := range []string{ids[0], ids[44]} {
+		if gone, public := e.fakeLibraryState(id); gone || !public || e.storedRemoved(id) {
+			t.Fatalf("%s after undo: unfollowed %v public %v", id, gone, public)
+		}
+	}
+}
+
+// plan check looks up tracks not stored locally in the catalog bucket: a
+// catalog quota holds the check back (exit 75) until --force, and does not
+// stop checks that need no lookup.
+func TestPlanCheckRespectsCatalogBackoff(t *testing.T) {
+	e := managedSunday(t)
+	fresh := e.fake.AddSynthTracks(1)[0]
+	e.fake.Queue("GET", "/v1/tracks/"+fresh, fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: map[string]string{"Retry-After": "7200"}})
+	add := e.writePlan("add.json", map[string]any{"ops": []map[string]any{{"op": "add", "playlist": sundayID, "tracks": []string{uri(fresh)}}}})
+	if r := e.fail("plan", "check", add); r.code != exitRateLimit || !strings.Contains(r.stderr, "quota exceeded (catalog)") {
+		t.Fatalf("first check: %d %s", r.code, r.stderr)
+	}
+	before := e.fake.CountRequests("GET /v1/tracks/")
+	if r := e.fail("plan", "check", add); r.code != exitRateLimit || !strings.Contains(r.stderr, "need a Spotify lookup") || e.fake.CountRequests("GET /v1/tracks/") != before {
+		t.Fatalf("check during the back-off: %d %s", r.code, r.stderr)
+	}
+	stored := e.writePlan("stored.json", map[string]any{"ops": []map[string]any{{"op": "rename", "playlist": sundayID, "name": "Sunday Slower"}}})
+	e.ok("plan", "check", stored)
+	e.ok("plan", "check", add, "--force")
 }
