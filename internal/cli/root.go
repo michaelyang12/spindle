@@ -69,6 +69,15 @@ func Execute() int {
 
 func (a *app) run(ctx context.Context, args []string) int {
 	root := a.rootCmd()
+	// Errors cobra raises before parsing flags must honour --json too.
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "--json" || arg == "--json=true" {
+			a.jsonOut = true
+		}
+	}
 	root.SetArgs(args)
 	root.SetOut(a.stdout)
 	root.SetErr(a.stderr)

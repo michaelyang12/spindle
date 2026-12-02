@@ -101,6 +101,7 @@ func (s *Syncer) logf(format string, args ...any) {
 func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) {
 	var results []StepResult
 	var errs []error
+	limited := false
 	s.lookupsDone = 0
 	for _, name := range steps {
 		start := time.Now()
@@ -129,6 +130,7 @@ func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) 
 		s.logf("%-10s %s", name, summarize(res))
 		var rl *spotify.RateLimitError
 		if errors.As(err, &rl) {
+			limited = true
 			if serr := s.recordRateLimit(ctx, rl); serr != nil {
 				errs = append(errs, serr)
 			}
@@ -138,7 +140,19 @@ func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) 
 			break
 		}
 	}
+	if !limited && len(results) > 0 {
+		if err := s.clearRateLimit(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return results, errors.Join(errs...)
+}
+
+// clearRateLimit forgets a recorded back-off once Spotify answers normally
+// again (for example after sync --force).
+func (s *Syncer) clearRateLimit(ctx context.Context) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM sync_state WHERE key IN ('ratelimit.until', 'ratelimit.reason')`)
+	return err
 }
 
 func summarize(r StepResult) string {
@@ -237,10 +251,12 @@ func RateLimitedUntil(ctx context.Context, db *store.DB) (time.Time, string, err
 }
 
 // skippable reports whether err concerns a single item (bad ID, gone,
-// forbidden), so the step can record it and move on.
+// forbidden, or a server error that outlasted the client's retries), so the
+// step can record it and move on. Rate limits, auth and network errors stay
+// fatal.
 func skippable(err error) bool {
 	var ae *spotify.APIError
-	return errors.As(err, &ae) && (ae.Status == 400 || ae.Status == 403 || ae.Status == 404)
+	return errors.As(err, &ae) && (ae.Status == 400 || ae.Status == 403 || ae.Status == 404 || ae.Status >= 500)
 }
 
 // lookupArtists fetches full artist objects (genres, images) for artists

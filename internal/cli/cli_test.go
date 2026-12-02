@@ -200,6 +200,17 @@ func TestErrorsNameTheFix(t *testing.T) {
 	}
 }
 
+func TestJSONErrorsBeforeFlagParsing(t *testing.T) {
+	e := newCLI(t)
+	for _, args := range [][]string{{"bogus", "--json"}, {"sync", "--bogus", "--json"}} {
+		r := e.fail(args...)
+		var ej errorJSON
+		if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || ej.Code != exitUsage {
+			t.Errorf("%v: %q", args, r.stderr)
+		}
+	}
+}
+
 func TestUsageErrorsNameHelp(t *testing.T) {
 	e := newCLI(t)
 	cases := map[string][]string{
@@ -354,8 +365,8 @@ func TestSyncShowSQLSchema(t *testing.T) {
 		Columns []string         `json:"columns"`
 		Items   []map[string]any `json:"items"`
 	}
-	e.jsonOK(&dup, "sql", "SELECT 1 AS name, 2 AS name")
-	if len(dup.Columns) != 2 || dup.Columns[1] != "name_2" || dup.Items[0]["name_2"].(float64) != 2 {
+	e.jsonOK(&dup, "sql", "SELECT 1 AS name, 2 AS name, 3 AS name_2")
+	if strings.Join(dup.Columns, ",") != "name,name_3,name_2" || dup.Items[0]["name_3"].(float64) != 2 || dup.Items[0]["name_2"].(float64) != 3 {
 		t.Fatalf("duplicate columns = %+v", dup)
 	}
 	if n := e.ok("sql", "SELECT count(*) FROM saved_tracks"); !strings.Contains(n, "4") {

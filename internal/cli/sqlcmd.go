@@ -168,14 +168,21 @@ func firstWord(s string) string {
 // uniqueNames suffixes repeated column names (name, name_2) so JSON objects
 // keep every column.
 func uniqueNames(cols []string) []string {
-	seen := map[string]int{}
+	taken := map[string]bool{}
+	for _, c := range cols {
+		taken[c] = true
+	}
+	used := map[string]bool{}
 	out := make([]string, len(cols))
 	for i, c := range cols {
-		seen[c]++
-		out[i] = c
-		if n := seen[c]; n > 1 {
-			out[i] = fmt.Sprintf("%s_%d", c, n)
+		name := c
+		for n := 2; used[name]; n++ {
+			if cand := fmt.Sprintf("%s_%d", c, n); !taken[cand] && !used[cand] {
+				name = cand
+			}
 		}
+		used[name] = true
+		out[i] = name
 	}
 	return out
 }

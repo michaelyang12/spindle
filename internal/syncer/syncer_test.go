@@ -524,8 +524,86 @@ func TestFailingArtistLookupGoesToTheBack(t *testing.T) {
 		t.Fatalf("result = %+v", res[0])
 	}
 	res = e.run(t, "library")
+	if c := res[0].Counts; c["artist_lookups"] != 0 || c["artists_pending"] != 1 {
+		t.Fatalf("failed lookup retried too soon: %v", c)
+	}
+	if _, err := e.db.Exec(`UPDATE artists SET lookup_failed_at = '2000-01-01T00:00:00Z' WHERE lookup_failed_at IS NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
+	res = e.run(t, "library")
 	if c := res[0].Counts; c["artist_lookups"] != 1 || c["artists_pending"] != 0 {
 		t.Fatalf("retry counts = %v", c)
+	}
+}
+
+func TestServerErrorSkipsOneArtist(t *testing.T) {
+	e := newEnv(t)
+	e.fake.SavedTracks = []fakespotify.Saved{
+		{ID: fakespotify.TrackKerala, AddedAt: savedAt(1)},
+		{ID: fakespotify.TrackComing, AddedAt: savedAt(2)},
+	}
+	for range 10 {
+		e.fake.Queue("GET", "/v1/artists/"+fakespotify.ArtistBonobo, fakespotify.Response{Status: 500, Body: `{"error":{"status":500,"message":"Server error"}}`})
+	}
+	res, err := e.s.Run(context.Background(), []string{"library"})
+	if err != nil || res[0].Error != "" || len(res[0].Warnings) != 1 || res[0].Counts["artist_lookups"] != 2 {
+		t.Fatalf("err=%v result=%+v", err, res[0])
+	}
+}
+
+func TestPlaylistServerErrorIsSkipped(t *testing.T) {
+	e := newEnv(t)
+	e.fake.Playlists = playlistsFixture()
+	for range 10 {
+		e.fake.Queue("GET", "/v1/playlists/6aWdjOr3Bf3yLeNhHnXmV1/items", fakespotify.Response{Status: 502, Body: `{"error":{"status":502,"message":"Bad gateway"}}`})
+	}
+	res := e.run(t, "playlists")
+	if res[0].Counts["playlist_errors"] != 1 {
+		t.Fatalf("result = %+v", res[0])
+	}
+}
+
+func TestPermanentTotalMismatchStillAppliesRemovals(t *testing.T) {
+	e := newEnv(t)
+	ids := e.fake.AddSynthTracks(120)
+	for i, id := range ids {
+		e.fake.SavedTracks = append(e.fake.SavedTracks, fakespotify.Saved{ID: id, AddedAt: savedAt(i + 1)})
+	}
+	// Spotify lists one entry twice: total says 121, only 120 distinct.
+	e.fake.SavedTracks = append(e.fake.SavedTracks, e.fake.SavedTracks[5])
+	res := e.run(t, "library")
+	if n := len(e.savedSet(t)); n != 120 || len(res[0].Warnings) != 1 {
+		t.Fatalf("saved = %d, result = %+v", n, res[0])
+	}
+	before := len(e.fake.RequestLog())
+	e.run(t, "library")
+	if n := len(e.requestsSince(before, "GET /v1/me/tracks")); n != 1 {
+		t.Fatalf("unchanged run read %d pages", n)
+	}
+	e.fake.Lock()
+	e.fake.SavedTracks = append(e.fake.SavedTracks[:20:20], e.fake.SavedTracks[21:]...)
+	e.fake.Unlock()
+	before = len(e.fake.RequestLog())
+	res = e.run(t, "library")
+	if n := len(e.savedSet(t)); n != 119 || res[0].Counts["tracks_removed"] != 1 {
+		t.Fatalf("after unsave: saved = %d, result = %+v", n, res[0])
+	}
+	// One incremental page plus one full pass, not two.
+	if n := len(e.requestsSince(before, "GET /v1/me/tracks")); n != 4 {
+		t.Fatalf("pages = %d", n)
+	}
+}
+
+func TestSuccessfulRunClearsRateLimit(t *testing.T) {
+	e := newEnv(t)
+	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json"))})
+	e.s.Run(context.Background(), []string{"library"})
+	if until, _, _ := syncer.RateLimitedUntil(context.Background(), e.db); until.IsZero() {
+		t.Fatal("rate limit not recorded")
+	}
+	e.run(t, "library")
+	if until, _, _ := syncer.RateLimitedUntil(context.Background(), e.db); !until.IsZero() {
+		t.Fatal("rate limit not cleared after a successful run")
 	}
 }
 

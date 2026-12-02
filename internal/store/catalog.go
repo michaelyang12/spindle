@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/michaelyang12/spindle/internal/spotify"
 )
@@ -142,18 +143,25 @@ func MarkLookupFailed(ctx context.Context, q execer, id string) error {
 
 // ArtistsToFetch returns artists never looked up individually: never-failed
 // ones first, those on the most tracks first, then earlier failures.
+// ArtistsToFetch returns artists still lacking a full object, most-credited
+// first. An artist whose lookup failed is retried after a day, after the
+// others.
 func (db *DB) ArtistsToFetch(ctx context.Context, limit int) ([]string, error) {
+	retryBefore := time.Now().Add(-LookupRetryAfter).UTC().Format(time.RFC3339)
 	rows, err := db.QueryContext(ctx, `SELECT a.id FROM artists a
 		LEFT JOIN track_artists ta ON ta.artist_id = a.id
-		WHERE a.fetched_at IS NULL
+		WHERE a.fetched_at IS NULL AND (a.lookup_failed_at IS NULL OR a.lookup_failed_at < ?)
 		GROUP BY a.id
 		ORDER BY a.lookup_failed_at IS NOT NULL, a.lookup_failed_at, count(ta.track_id) DESC, a.id
-		LIMIT ?`, limit)
+		LIMIT ?`, retryBefore, limit)
 	if err != nil {
 		return nil, err
 	}
 	return scanStrings(rows)
 }
+
+// LookupRetryAfter is how long a failed artist lookup waits before a retry.
+const LookupRetryAfter = 24 * time.Hour
 
 func (db *DB) CountArtistsToFetch(ctx context.Context) (int, error) {
 	var n int

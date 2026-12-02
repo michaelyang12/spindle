@@ -191,12 +191,13 @@ func applyMigration(ctx context.Context, db *sql.DB, m migration) error {
 	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
 		return err
 	}
-	if err := runMigration(ctx, conn, m); err != nil {
-		conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
-		return err
+	migErr := runMigration(ctx, conn, m)
+	if _, err := conn.ExecContext(context.Background(), `PRAGMA foreign_keys = ON`); err != nil {
+		// Never hand a connection without foreign keys back to the pool.
+		conn.Raw(func(any) error { return driver.ErrBadConn })
+		return errors.Join(migErr, err)
 	}
-	_, err = conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
-	return err
+	return migErr
 }
 
 func runMigration(ctx context.Context, conn *sql.Conn, m migration) error {
@@ -215,14 +216,26 @@ func runMigration(ctx context.Context, conn *sql.Conn, m migration) error {
 	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	rows, err := tx.QueryContext(ctx, `SELECT "table", rowid, parent FROM pragma_foreign_key_check`)
 	if err != nil {
 		return err
 	}
-	bad := rows.Next()
+	var broken []string
+	for rows.Next() && len(broken) < 5 {
+		var table, parent string
+		var rowid sql.NullInt64
+		if err := rows.Scan(&table, &rowid, &parent); err != nil {
+			rows.Close()
+			return err
+		}
+		broken = append(broken, fmt.Sprintf("%s rowid %d -> %s", table, rowid.Int64, parent))
+	}
 	rows.Close()
-	if bad {
-		return errors.New("foreign key check failed")
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(broken) > 0 {
+		return fmt.Errorf("migration %04d_%s breaks foreign keys: %s", m.version, m.name, strings.Join(broken, "; "))
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, m.version)); err != nil {
 		return err

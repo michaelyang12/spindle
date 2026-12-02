@@ -3,6 +3,7 @@ package syncer
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"strconv"
 
 	"github.com/michaelyang12/spindle/internal/spotify"
@@ -99,10 +100,14 @@ type passResult struct {
 //
 // A full pass deletes local rows Spotify no longer lists, but only if the
 // read was consistent: the total did not move while paging and every entry
-// was seen exactly once. Otherwise it retries once and then leaves deletions
-// for a later run.
+// was seen exactly once (allowing for a known gap, below). Otherwise it
+// reads again. If the second read sees exactly what the first did, the list
+// did not change and Spotify's total simply disagrees with what it lists (a
+// duplicate or hidden entry); that gap is remembered so later passes accept
+// it, and deletions go ahead.
 func (s *Syncer) syncSaved(ctx context.Context, st *step, src savedSource) error {
 	totalKey := "saved." + src.name + ".total"
+	gapKey := "saved." + src.name + ".gap"
 	if !s.Full {
 		storedTotal, ok, err := s.intState(ctx, totalKey)
 		if err != nil {
@@ -121,14 +126,29 @@ func (s *Syncer) syncSaved(ctx context.Context, st *step, src savedSource) error
 			}
 		}
 	}
+	gap, _, err := s.intState(ctx, gapKey)
+	if err != nil {
+		return err
+	}
+	var prev *passResult
+	var prevSeen map[string]bool
 	for attempt := 0; attempt < 2; attempt++ {
 		seen := map[string]bool{}
 		pass, err := s.savedPass(ctx, st, src, true, seen)
 		if err != nil {
 			return err
 		}
-		if pass.firstTotal != pass.lastTotal || len(seen)+pass.skipped != pass.firstTotal {
+		steady := pass.firstTotal == pass.lastTotal
+		observedGap := pass.firstTotal - len(seen) - pass.skipped
+		repeated := prev != nil && steady && prev.firstTotal == pass.firstTotal && prev.lastTotal == pass.lastTotal &&
+			prev.skipped == pass.skipped && maps.Equal(prevSeen, seen)
+		if !steady || (observedGap != gap && !repeated) {
+			prev, prevSeen = &pass, seen
 			continue
+		}
+		if observedGap != gap {
+			gap = observedGap
+			st.warn("Spotify reports %d saved %s but lists %d; treating the difference as permanent", pass.firstTotal, src.name, len(seen)+pass.skipped)
 		}
 		ids, err := s.DB.SavedIDs(ctx, src.kind)
 		if err != nil {
@@ -142,6 +162,9 @@ func (s *Syncer) syncSaved(ctx context.Context, st *step, src savedSource) error
 		}
 		err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
 			if err := store.DeleteSaved(ctx, tx, src.kind, gone); err != nil {
+				return err
+			}
+			if err := store.SetState(ctx, tx, gapKey, strconv.Itoa(gap)); err != nil {
 				return err
 			}
 			return store.SetState(ctx, tx, totalKey, strconv.Itoa(pass.firstTotal))
