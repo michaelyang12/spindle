@@ -180,7 +180,13 @@ func (s *Syncer) requests() int64 {
 // clearRateLimit forgets a recorded back-off once Spotify answers normally
 // again (for example after sync --force).
 func (s *Syncer) clearRateLimit(ctx context.Context) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM sync_state WHERE key IN ('ratelimit.until', 'ratelimit.reason')`)
+	return ClearRateLimit(ctx, s.DB)
+}
+
+// ClearRateLimit forgets a recorded back-off; call it after Spotify answered
+// requests normally.
+func ClearRateLimit(ctx context.Context, db *store.DB) error {
+	_, err := db.ExecContext(ctx, `DELETE FROM sync_state WHERE key IN ('ratelimit.until', 'ratelimit.reason')`)
 	return err
 }
 

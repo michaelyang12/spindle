@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -433,5 +434,63 @@ func TestLoginIgnoresStrayCallbacks(t *testing.T) {
 	defer cancel()
 	if _, err := auth.Login(ctx, 0, open, io.Discard); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type staticToken struct{}
+
+func (staticToken) AccessToken(context.Context) (string, error)          { return "t", nil }
+func (staticToken) ForceRefresh(context.Context, string) (string, error) { return "t", nil }
+
+// TestPlaylistWriteShapes pins the documented request bodies of the
+// February 2026 playlist write endpoints, and that writes are not retried
+// after a server error (Spotify may have applied them).
+func TestPlaylistWriteShapes(t *testing.T) {
+	var got []string
+	status := 200
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = append(got, r.Method+" "+r.URL.Path+" "+string(body))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if r.URL.Path == "/me/playlists" {
+			io.WriteString(w, `{"id": "p2", "name": "New", "snapshot_id": "s0", "owner": {"id": "me"}}`)
+			return
+		}
+		if r.Method != http.MethodPut || strings.HasSuffix(r.URL.Path, "/items") {
+			io.WriteString(w, `{"snapshot_id": "s1"}`)
+		}
+	}))
+	defer srv.Close()
+	c := &spotify.Client{BaseURL: srv.URL, Tokens: staticToken{}, Sleep: func(context.Context, time.Duration) error { return nil }}
+	ctx := context.Background()
+	pos := 3
+	if s, err := c.AddItems(ctx, "p1", []string{"spotify:track:a", "spotify:track:b"}, &pos); err != nil || s != "s1" {
+		t.Fatal(s, err)
+	}
+	c.AddItems(ctx, "p1", []string{"spotify:track:c"}, nil)
+	c.RemoveItems(ctx, "p1", []string{"spotify:track:a"}, "s1")
+	c.MoveItems(ctx, "p1", 4, 0, 2, "s1")
+	name := "Renamed"
+	if err := c.ChangeDetails(ctx, "p1", &name, nil); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := c.CreatePlaylist(ctx, "New", "", false); err != nil || p.ID != "p2" || p.SnapshotID != "s0" {
+		t.Fatal(p, err)
+	}
+	want := []string{
+		`POST /playlists/p1/items {"position":3,"uris":["spotify:track:a","spotify:track:b"]}`,
+		`POST /playlists/p1/items {"uris":["spotify:track:c"]}`,
+		`DELETE /playlists/p1/items {"items":[{"uri":"spotify:track:a"}],"snapshot_id":"s1"}`,
+		`PUT /playlists/p1/items {"insert_before":0,"range_length":2,"range_start":4,"snapshot_id":"s1"}`,
+		`PUT /playlists/p1 {"name":"Renamed"}`,
+		`POST /me/playlists {"description":"","name":"New","public":false}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("requests:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	got, status = nil, 502
+	if _, err := c.AddItems(ctx, "p1", []string{"spotify:track:a"}, nil); err == nil || len(got) != 1 {
+		t.Fatalf("write after 502: %v, %d requests", err, len(got))
 	}
 }

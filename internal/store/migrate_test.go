@@ -32,7 +32,7 @@ func TestTableRebuildMigrationKeepsChildren(t *testing.T) {
 			source      TEXT NOT NULL DEFAULT 'sync' CHECK (source IN ('sync', 'apply', 'undo')),
 			PRIMARY KEY (playlist_id, snapshot_id)
 		);
-		INSERT INTO playlist_snapshots_new SELECT * FROM playlist_snapshots;
+		INSERT INTO playlist_snapshots_new SELECT playlist_id, snapshot_id, captured_at, source FROM playlist_snapshots;
 		DROP TABLE playlist_snapshots;
 		ALTER TABLE playlist_snapshots_new RENAME TO playlist_snapshots;`}
 	if err := migrateWith(ctx, db.DB, append(ms, rebuild)); err != nil {

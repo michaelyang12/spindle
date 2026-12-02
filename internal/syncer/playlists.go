@@ -132,3 +132,38 @@ func fetchItems(ctx context.Context, api *spotify.Client, id string) ([]spotify.
 		offset += len(page.Items)
 	}
 }
+
+// RefreshPlaylist brings one playlist's stored copy up to date: its
+// metadata always, its items when the snapshot changed (stored with source
+// as the snapshot's source). It returns the metadata, with the snapshot the
+// stored items belong to.
+func RefreshPlaylist(ctx context.Context, db *store.DB, api *spotify.Client, id, source string) (*spotify.Playlist, error) {
+	meta, err := api.Playlist(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := db.StoredSnapshot(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var snapshot string
+	var items []spotify.PlaylistItem
+	if stored != meta.SnapshotID {
+		if snapshot, items, err = FetchSnapshot(ctx, api, id, meta.SnapshotID); err != nil {
+			return nil, err
+		}
+	}
+	err = db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := store.UpsertPlaylist(ctx, tx, meta); err != nil {
+			return err
+		}
+		if snapshot == "" {
+			return nil
+		}
+		return store.SaveSnapshot(ctx, tx, id, snapshot, source, items)
+	})
+	if snapshot != "" {
+		meta.SnapshotID = snapshot
+	}
+	return meta, err
+}

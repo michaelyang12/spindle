@@ -112,3 +112,68 @@ func (c *Client) SearchTracks(ctx context.Context, query string, limit int) ([]T
 	}
 	return resp.Tracks.Items, nil
 }
+
+// MaxItemsPerWrite is the most items one add or remove request takes.
+const MaxItemsPerWrite = 100
+
+type snapshotResp struct {
+	SnapshotID string `json:"snapshot_id"`
+}
+
+// AddItems inserts uris (at most 100) at position, or appends them when
+// position is nil, and returns the new snapshot.
+func (c *Client) AddItems(ctx context.Context, id string, uris []string, position *int) (string, error) {
+	body := map[string]any{"uris": uris}
+	if position != nil {
+		body["position"] = *position
+	}
+	var r snapshotResp
+	err := c.Do(ctx, http.MethodPost, "/playlists/"+url.PathEscape(id)+"/items", nil, body, &r)
+	return r.SnapshotID, err
+}
+
+// RemoveItems removes every occurrence of each uri (at most 100).
+func (c *Client) RemoveItems(ctx context.Context, id string, uris []string, snapshot string) (string, error) {
+	items := make([]map[string]string, len(uris))
+	for i, u := range uris {
+		items[i] = map[string]string{"uri": u}
+	}
+	body := map[string]any{"items": items}
+	if snapshot != "" {
+		body["snapshot_id"] = snapshot
+	}
+	var r snapshotResp
+	err := c.Do(ctx, http.MethodDelete, "/playlists/"+url.PathEscape(id)+"/items", nil, body, &r)
+	return r.SnapshotID, err
+}
+
+// MoveItems moves length items starting at start to before insertBefore
+// (positions in the list before the move). Each item keeps its added_at.
+func (c *Client) MoveItems(ctx context.Context, id string, start, insertBefore, length int, snapshot string) (string, error) {
+	body := map[string]any{"range_start": start, "insert_before": insertBefore, "range_length": length}
+	if snapshot != "" {
+		body["snapshot_id"] = snapshot
+	}
+	var r snapshotResp
+	err := c.Do(ctx, http.MethodPut, "/playlists/"+url.PathEscape(id)+"/items", nil, body, &r)
+	return r.SnapshotID, err
+}
+
+// CreatePlaylist creates a playlist owned by the user.
+func (c *Client) CreatePlaylist(ctx context.Context, name, description string, public bool) (*Playlist, error) {
+	var p Playlist
+	body := map[string]any{"name": name, "description": description, "public": public}
+	return &p, c.Do(ctx, http.MethodPost, "/me/playlists", nil, body, &p)
+}
+
+// ChangeDetails sets a playlist's name and description (nil leaves one as is).
+func (c *Client) ChangeDetails(ctx context.Context, id string, name, description *string) error {
+	body := map[string]any{}
+	if name != nil {
+		body["name"] = *name
+	}
+	if description != nil {
+		body["description"] = *description
+	}
+	return c.Do(ctx, http.MethodPut, "/playlists/"+url.PathEscape(id), nil, body, nil)
+}
