@@ -37,14 +37,20 @@ Spotify Premium.
    spindle config set lastfm_api_key <API key>
    ```
 
-   Without a key, sync skips the tags step with a warning, and `similar` and
-   `discover` exit 4 naming the fix.
+   The key can also come from the `SPINDLE_LASTFM_API_KEY` environment
+   variable. Without a key, sync skips the tags step (`profile` says so),
+   and `similar` and `discover` exit 4 naming the fix.
 
 5. Sync:
 
    ```sh
    spindle sync
    ```
+
+   Each run tags up to 300 artists and tracks through Last.fm (about 5
+   requests a second). For a faster first backfill of a large library, run
+   `spindle sync --only tags --tag-lookups 2000` once; the tags step needs
+   no Spotify login and runs even while Spotify asks spindle to back off.
 
 6. Keep it current (macOS): an hourly launchd job runs
    `spindle sync --quiet --backup`. Spotify only exposes your last 50 plays,
@@ -74,7 +80,24 @@ spindle resolve "Men I Trust - Show Me How" # library first, then Spotify search
 ```
 
 Last.fm answers are cached in the database (similar lists for 30 days, tags
-for 180), so repeating a command costs no requests; `--refresh` fetches again.
+for 180), so repeating `similar` or `discover` costs no requests; `--refresh`
+fetches the similar lists and candidate tags again.
+
+- Names: a library ID, URI or URL, or a name. A name that matches a library
+  artist (case and accents aside) uses the library spelling; any other name
+  goes to Last.fm as written. IDs only work for what is in your library.
+- `discover` score: for each candidate, the sum over seeds of seed weight x
+  Last.fm match (0-1), so candidates several seeds point at rank first; it
+  has no fixed maximum. Default seeds (your top artists or tracks) are
+  weighted by rank; `--seed` values weigh 1. Seeds are never candidates.
+  Tags for the shown candidates cost at most 50 Last.fm lookups per run.
+- `resolve` quality: `exact` means the title, an artist and version words
+  (live, remix, acoustic, ...) all match; `close` means the same title in
+  another version, or a query without an artist; `weak` means only Spotify's
+  ranking. Library tracks need no request; anything else costs one or two
+  Spotify searches per query, uncached, at most 50 queries per run.
+  Like `sync`, it respects a recorded rate-limit back-off (`--force` to
+  override).
 
 ## Judgments
 

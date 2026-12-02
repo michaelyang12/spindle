@@ -150,7 +150,8 @@ func (a *app) topCmd() *cobra.Command {
 		Short: "Show your Spotify top artists, tracks or tags for a time range",
 		Long: `Shows the latest capture of Spotify's top items. --range is short (~4 weeks),
 medium (~6 months, the default) or long (~1 year). MOVE compares with the
-previous capture: +3 means up three places, new means not in it.`,
+previous capture: +3 means up three places, new means not in it. For artists,
+detail is their top three Last.fm tags, or Spotify genres when they have none.`,
 	}
 	cmd.PersistentFlags().StringVar(&rng, "range", "medium", "time range: short, medium or long")
 	cmd.PersistentFlags().IntVar(&limit, "limit", defaultLimit, "maximum rows to show (0 for all)")
@@ -210,7 +211,12 @@ previous capture: +3 means up three places, new means not in it.`,
 	cmd.AddCommand(&cobra.Command{
 		Use:   "tags",
 		Short: "Tags (Last.fm) and genres (Spotify) of your top artists, weighted by rank",
-		Args:  cobra.NoArgs,
+		Long: `Scores each tag over your top artists: an artist at rank r adds
+(51 - r) / 50 times the tag's weight, which is the Last.fm tag count / 100
+(0-1) or 1 for a Spotify genre (the larger when both name the tag). Scores
+compare tags within one range; they have no fixed maximum. sources says
+where a tag came from.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			r, err := parseRange(cmd, rng)
 			if err != nil {
@@ -242,7 +248,7 @@ previous capture: +3 means up three places, new means not in it.`,
 			}
 			rows := make([][]string, len(tags.Items))
 			for i, t := range tags.Items {
-				rows[i] = []string{t.Tag, strconv.FormatFloat(t.Score, 'f', 2, 64), strconv.Itoa(t.Artists), t.Example, t.Sources}
+				rows[i] = []string{t.Tag, strconv.FormatFloat(t.Score, 'f', 2, 64), strconv.Itoa(t.Artists), t.Example, strings.Join(t.Sources, ",")}
 			}
 			a.printRows([]string{"TAG", "SCORE", "ARTISTS", "EXAMPLES", "SOURCES"}, rows, tags.Total, hint)
 			return nil

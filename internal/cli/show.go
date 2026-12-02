@@ -64,6 +64,7 @@ func (a *app) showTrackCmd() *cobra.Command {
 				"playlists", strings.Join(pls, "; "),
 				"plays", plays(t),
 				"affinity", strconv.FormatFloat(t.Affinity, 'f', 2, 64)+" (spindle schema track_affinity)",
+				"lastfm tags", tagCounts(t.LastfmTags),
 				"tags", judgedTags(t.Tags),
 			)
 			a.printNotes(t.Notes)
@@ -99,14 +100,10 @@ func (a *app) showArtistCmd() *cobra.Command {
 			if genres == "" {
 				genres = "(none from Spotify)"
 			}
-			lfm := make([]string, len(ar.LastfmTags))
-			for i, t := range ar.LastfmTags {
-				lfm[i] = fmt.Sprintf("%s (%d)", t.Name, t.Count)
-			}
 			a.printFields(
 				"artist", ar.Name,
 				"id", ar.ID,
-				"lastfm tags", strings.Join(lfm, ", "),
+				"lastfm tags", tagCounts(ar.LastfmTags),
 				"genres", genres,
 				"followed", yesNo(ar.Followed),
 				"saved tracks", strconv.Itoa(ar.SavedTracks),
@@ -199,6 +196,14 @@ func plays(t *store.TrackDetail) string {
 }
 
 // judgedTags renders tags recorded with spindle tag, with their kinds.
+func tagCounts(tags []store.TagCount) string {
+	out := make([]string, len(tags))
+	for i, t := range tags {
+		out[i] = fmt.Sprintf("%s (%d)", t.Name, t.Count)
+	}
+	return strings.Join(out, ", ")
+}
+
 func judgedTags(tags []store.CurrentTag) string {
 	parts := make([]string, len(tags))
 	for i, t := range tags {

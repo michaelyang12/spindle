@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"slices"
 	"time"
 
@@ -76,28 +77,45 @@ func (f *Finder) Similar(ctx context.Context, artist, track string) ([]store.Sim
 	return items, err
 }
 
+// MaxTagLookups bounds the Last.fm tag requests one AddTags call makes;
+// further candidates get tags only from the cache.
+const MaxTagLookups = 50
+
 // ArtistTags returns Last.fm tags for artist names, fetching (and storing)
-// those never looked up. Failures leave a name without tags.
-func (f *Finder) ArtistTags(ctx context.Context, names []string) (map[string][]store.TagCount, error) {
+// those never looked up, or looked up before the refresh age (or any, with
+// Refresh), at most lookups of them. A rate limit stops further fetching;
+// it is returned as warning, not as an error. Other failures leave a name
+// without tags.
+func (f *Finder) ArtistTags(ctx context.Context, names []string, lookups int) (map[string][]store.TagCount, string, error) {
 	keys := make([]string, len(names))
+	warning := ""
 	for i, n := range names {
 		keys[i] = store.Fold(n)
-		if f.LastFM == nil {
+		if f.LastFM == nil || warning != "" || lookups <= 0 {
 			continue
 		}
-		if _, ok, err := store.GetFetch(ctx, f.DB, store.MethodArtistTags, keys[i]); err != nil || ok {
-			if err != nil {
-				return nil, err
-			}
+		fetch, ok, err := store.GetFetch(ctx, f.DB, store.MethodArtistTags, keys[i])
+		if err != nil {
+			return nil, "", err
+		}
+		if ok && !f.Refresh && time.Since(fetch.FetchedAt) < store.TagsRefreshAfter {
 			continue
 		}
+		lookups--
 		tags, name, err := f.LastFM.ArtistTopTags(ctx, n)
-		status := "ok"
+		var rl *lastfm.RateLimitError
 		switch {
 		case lastfm.IsNotFound(err):
-			status = "not_found"
+			// Keep any tags from an earlier lookup, as the sync step does.
+			if err := store.RecordFetch(ctx, f.DB, store.MethodArtistTags, keys[i], "not_found", ""); err != nil {
+				return nil, "", err
+			}
+			continue
 		case errors.Is(err, lastfm.ErrBadKey), ctx.Err() != nil:
-			return nil, err
+			return nil, "", err
+		case errors.As(err, &rl), lastfm.IsUnavailable(err):
+			warning = "Last.fm stopped answering while fetching tags, so some candidates have none; rerun later"
+			continue
 		case err != nil:
 			continue
 		}
@@ -109,13 +127,14 @@ func (f *Finder) ArtistTags(ctx context.Context, names []string) (map[string][]s
 			if err := store.SaveArtistTags(ctx, tx, keys[i], tc); err != nil {
 				return err
 			}
-			return store.RecordFetch(ctx, tx, store.MethodArtistTags, keys[i], status, name)
+			return store.RecordFetch(ctx, tx, store.MethodArtistTags, keys[i], "ok", name)
 		})
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
-	return store.ArtistTags(ctx, f.DB, keys)
+	tags, err := store.ArtistTags(ctx, f.DB, keys)
+	return tags, warning, err
 }
 
 // Seed is an artist (Track == "") or track to find music similar to.
@@ -135,12 +154,13 @@ func (s Seed) Label() string {
 // Candidate is an artist (or track) outside the library, scored by how
 // strongly the seeds point at it.
 type Candidate struct {
-	Artist  string           `json:"artist"`
-	Track   string           `json:"track,omitempty"`
-	Score   float64          `json:"score"`
-	Seeds   int              `json:"seeds"`
-	Because []string         `json:"because"`
-	Tags    []store.TagCount `json:"tags"`
+	Artist string `json:"artist"`
+	// Track is empty when discovering artists.
+	Track     string           `json:"track"`
+	Score     float64          `json:"score"`
+	SeedCount int              `json:"seed_count"`
+	Because   []string         `json:"because"`
+	Tags      []store.TagCount `json:"lastfm_tags"`
 }
 
 // Options controls Discover.
@@ -152,19 +172,35 @@ type Options struct {
 	KeepKnownArtists bool
 }
 
+// SeedStatus is a seed and what Last.fm returned for it.
+type SeedStatus struct {
+	Seed
+	// Similar is how many similar entries Last.fm has (0 when it does not
+	// know the seed).
+	Similar int `json:"similar"`
+	// Error is set when the lookup failed.
+	Error string `json:"error,omitempty"`
+}
+
 type Result struct {
-	Seeds      []Seed      `json:"seeds"`
-	Candidates []Candidate `json:"candidates"`
-	// SeedErrors lists seeds whose lookup failed.
-	SeedErrors []string `json:"seed_errors,omitempty"`
+	Seeds      []SeedStatus `json:"seeds"`
+	Candidates []Candidate  `json:"candidates"`
 }
 
 // Discover gathers similar artists or tracks for every seed and keeps those
 // not in the library, scoring each by the sum of seed weight x match. Seed
-// lookups that fail are reported and skipped; key and rate-limit errors stop
-// the search.
+// lookups that fail are reported and skipped; key, rate-limit and outage
+// errors stop the search. Seeds themselves are never candidates.
 func (f *Finder) Discover(ctx context.Context, seeds []Seed, opt Options) (*Result, error) {
-	res := &Result{Seeds: seeds}
+	res := &Result{}
+	seedKeys := map[string]bool{}
+	for _, sd := range seeds {
+		if opt.Tracks {
+			seedKeys[store.SimilarKey(sd.Artist, sd.Track)] = true
+		} else {
+			seedKeys[store.SimilarKey(sd.Artist, "")] = true
+		}
+	}
 	type acc struct {
 		Candidate
 		contrib map[string]float64
@@ -179,14 +215,18 @@ func (f *Finder) Discover(ctx context.Context, seeds []Seed, opt Options) (*Resu
 		items, err := f.Similar(ctx, sd.Artist, track)
 		var rl *lastfm.RateLimitError
 		switch {
-		case errors.Is(err, lastfm.ErrBadKey), errors.Is(err, lastfm.ErrNoKey), errors.As(err, &rl), ctx.Err() != nil:
+		case errors.Is(err, lastfm.ErrBadKey), errors.Is(err, lastfm.ErrNoKey), errors.As(err, &rl), lastfm.IsUnavailable(err), ctx.Err() != nil:
 			return nil, err
 		case err != nil:
-			res.SeedErrors = append(res.SeedErrors, sd.Label()+": "+err.Error())
+			res.Seeds = append(res.Seeds, SeedStatus{Seed: sd, Error: err.Error()})
 			continue
 		}
+		res.Seeds = append(res.Seeds, SeedStatus{Seed: sd, Similar: len(items)})
 		for _, it := range items {
 			key := store.SimilarKey(it.Artist, it.Track)
+			if seedKeys[key] {
+				continue
+			}
 			a, ok := byKey[key]
 			if !ok {
 				a = &acc{Candidate: Candidate{Artist: it.Artist, Track: it.Track}, contrib: map[string]float64{}}
@@ -220,14 +260,14 @@ func (f *Finder) Discover(ctx context.Context, seeds []Seed, opt Options) (*Resu
 		} else if artistKnown {
 			continue
 		}
-		a.Seeds = len(a.contrib)
+		a.SeedCount = len(a.contrib)
 		a.Because = topContributors(a.contrib, 3)
-		a.Score = round2(a.Score)
+		a.Score = math.Round(a.Score*100) / 100
 		a.Tags = []store.TagCount{}
 		res.Candidates = append(res.Candidates, a.Candidate)
 	}
 	slices.SortStableFunc(res.Candidates, func(x, y Candidate) int {
-		return cmp.Or(cmp.Compare(y.Score, x.Score), cmp.Compare(y.Seeds, x.Seeds))
+		return cmp.Or(cmp.Compare(y.Score, x.Score), cmp.Compare(y.SeedCount, x.SeedCount))
 	})
 	if res.Candidates == nil {
 		res.Candidates = []Candidate{}
@@ -235,15 +275,17 @@ func (f *Finder) Discover(ctx context.Context, seeds []Seed, opt Options) (*Resu
 	return res, nil
 }
 
-// AddTags fills Tags for the given candidates from Last.fm (cached).
-func (f *Finder) AddTags(ctx context.Context, cands []Candidate, max int) error {
+// AddTags fills Tags for the given candidates from Last.fm (cached), at
+// most max tags each and MaxTagLookups requests in all. It returns a
+// warning when a rate limit cut the fetching short.
+func (f *Finder) AddTags(ctx context.Context, cands []Candidate, max int) (string, error) {
 	names := make([]string, len(cands))
 	for i, c := range cands {
 		names[i] = c.Artist
 	}
-	tags, err := f.ArtistTags(ctx, names)
+	tags, warning, err := f.ArtistTags(ctx, names, MaxTagLookups)
 	if err != nil {
-		return err
+		return "", err
 	}
 	for i := range cands {
 		t := tags[store.Fold(cands[i].Artist)]
@@ -254,7 +296,7 @@ func (f *Finder) AddTags(ctx context.Context, cands []Candidate, max int) error 
 			cands[i].Tags = t
 		}
 	}
-	return nil
+	return warning, nil
 }
 
 func topContributors(m map[string]float64, n int) []string {
@@ -267,8 +309,4 @@ func topContributors(m map[string]float64, n int) []string {
 		keys = keys[:n]
 	}
 	return keys
-}
-
-func round2(f float64) float64 {
-	return float64(int64(f*100+0.5)) / 100
 }

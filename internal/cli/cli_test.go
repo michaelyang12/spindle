@@ -24,6 +24,7 @@ import (
 	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
+	"github.com/michaelyang12/spindle/internal/syncer"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -1007,7 +1008,7 @@ func TestTagsStepAndTagViews(t *testing.T) {
 		} `json:"steps"`
 	}
 	e.jsonOK(&res, "sync")
-	if tags := res.Steps[4]; tags.Step != "tags" || tags.Counts["tags_skipped"] != 1 || !strings.Contains(strings.Join(tags.Warnings, ""), "lastfm_api_key") {
+	if tags := res.Steps[4]; tags.Step != "tags" || tags.Counts["tags_skipped"] != 1 || len(tags.Warnings) != 0 {
 		t.Fatalf("tags without key = %+v", tags)
 	}
 	r := e.fail("sync", "--only", "tags")
@@ -1105,11 +1106,11 @@ func TestSimilarDiscoverResolve(t *testing.T) {
 		Items []struct {
 			Artist  string   `json:"artist"`
 			Score   float64  `json:"score"`
-			Seeds   int      `json:"seeds"`
+			Seeds   int      `json:"seed_count"`
 			Because []string `json:"because"`
 			Tags    []struct {
 				Tag string `json:"tag"`
-			} `json:"tags"`
+			} `json:"lastfm_tags"`
 		} `json:"items"`
 	}
 	e.jsonOK(&disc, "discover")
@@ -1422,5 +1423,132 @@ func TestTagNoteVocabExport(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || wrote.Judgments != 10 || !json.Valid(data) {
 		t.Fatalf("export file: %+v %v", wrote, err)
+	}
+}
+
+func TestLastfmNamesSeedsAndBackoff(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	e.withLastfm()
+
+	var sim struct {
+		SeedArtist string `json:"seed_artist"`
+		Note       string `json:"note"`
+	}
+	e.jsonOK(&sim, "similar", "artist", "Leon")
+	if sim.SeedArtist != "Leon" {
+		t.Fatalf("partial name was swapped for a library artist: %+v", sim)
+	}
+	e.jsonOK(&sim, "similar", "artist", "men", "i", "trust")
+	if sim.SeedArtist != "men i trust" {
+		t.Fatalf("unquoted words: %+v", sim)
+	}
+	r := e.fail("similar", "artist", "spotify:artist:0000000000000000000000")
+	if r.code != exitNotFound || !strings.Contains(r.stderr, "IDs and URIs only work") {
+		t.Fatalf("unknown URI: %d %s", r.code, r.stderr)
+	}
+	if out := e.ok("similar", "artist", "khruangbin", "--new"); strings.Contains(out, "--new to hide") {
+		t.Fatalf("hint repeats --new:\n%s", out)
+	}
+
+	var disc struct {
+		Seeds []struct {
+			Artist  string `json:"artist"`
+			Similar int    `json:"similar"`
+		} `json:"seeds"`
+		Note  string `json:"note"`
+		Items []struct {
+			Artist string `json:"artist"`
+		} `json:"items"`
+	}
+	e.jsonOK(&disc, "discover", "--seed", "Khruangbin", "--seed", "Men I Trust", "--no-tags")
+	for _, c := range disc.Items {
+		if c.Artist == "Men I Trust" || c.Artist == "Khruangbin" {
+			t.Fatalf("seed listed as a candidate: %+v", disc.Items)
+		}
+	}
+	e.jsonOK(&disc, "discover", "--seed", "Totally Unknown Band", "--no-tags")
+	if len(disc.Items) != 0 || disc.Seeds[0].Similar != 0 || !strings.Contains(disc.Note, "Last.fm has nothing similar to Totally Unknown Band") {
+		t.Fatalf("unknown seed = %+v", disc)
+	}
+	if r := e.fail("discover", "--known-artists"); r.code != exitUsage {
+		t.Fatalf("--known-artists without --tracks: %d", r.code)
+	}
+	if r := e.fail("discover", "--default-seeds", "0"); r.code != exitUsage {
+		t.Fatalf("--default-seeds 0: %d", r.code)
+	}
+	if r := e.fail("sync", "--tag-lookups", "-1"); r.code != exitUsage {
+		t.Fatalf("negative --tag-lookups: %d", r.code)
+	}
+
+	// A quota back-off stops Spotify calls, but the Last.fm tags step runs.
+	e.fake.Queue("GET", "/v1/me/player/recently-played", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: map[string]string{"Retry-After": "7200"}})
+	if r := e.fail("sync"); r.code != exitRateLimit {
+		t.Fatalf("quota: %d %s", r.code, r.stderr)
+	}
+	before := len(e.fake.RequestLog())
+	var res struct {
+		Steps []syncer.StepResult `json:"steps"`
+	}
+	r = e.fail("sync", "--json")
+	if r.code != exitRateLimit || json.Unmarshal([]byte(r.stdout), &res) != nil || len(res.Steps) != 1 || res.Steps[0].Step != "tags" {
+		t.Fatalf("sync during back-off: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	e.ok("sync", "--only", "tags", "--force")
+	if len(e.fake.RequestLog()) != before {
+		t.Fatal("Spotify called during the back-off")
+	}
+	if r := e.fail("sync"); r.code != exitRateLimit {
+		t.Fatalf("tags-only --force cleared the back-off: %d", r.code)
+	}
+
+	// resolve respects the back-off too.
+	r = e.fail("resolve", "Leon Bridges - Coming Home")
+	if r.code != exitRateLimit || !strings.Contains(r.stderr, "spindle resolve --force") || len(e.fake.RequestLog()) != before {
+		t.Fatalf("resolve during back-off: %d %s", r.code, r.stderr)
+	}
+}
+
+func TestTagsStepWithoutSpotifyLogin(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync", "--only", "library")
+	e.ok("auth", "logout")
+	e.withLastfm()
+	var res struct {
+		Steps []syncer.StepResult `json:"steps"`
+	}
+	e.jsonOK(&res, "sync", "--only", "tags")
+	if len(res.Steps) != 1 || res.Steps[0].Counts["artist_tags_fetched"] == 0 {
+		t.Fatalf("tags without login = %+v", res.Steps)
+	}
+}
+
+func TestResolveKeepsResultsOnRateLimit(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	e.fake.Queue("GET", "/v1/search", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: map[string]string{"Retry-After": "7200"}})
+	r := e.fail("resolve", "--json", "Khruangbin - Maria También", "Leon Bridges - Coming Home", "Tycho - Awake")
+	var out struct {
+		Items []struct {
+			Query string `json:"query"`
+		} `json:"items"`
+		Total     int      `json:"total"`
+		Shown     int      `json:"shown"`
+		Remaining []string `json:"remaining"`
+	}
+	if r.code != exitRateLimit || json.Unmarshal([]byte(r.stdout), &out) != nil {
+		t.Fatalf("resolve: %d %q %s", r.code, r.stdout, r.stderr)
+	}
+	if len(out.Items) != 1 || out.Total != 3 || out.Shown != 1 || len(out.Remaining) != 2 || out.Remaining[0] != "Leon Bridges - Coming Home" {
+		t.Fatalf("partial results = %+v", out)
+	}
+	if r := e.fail("resolve", "Leon Bridges - Coming Home"); r.code != exitRateLimit || !strings.Contains(r.stderr, "not calling Spotify") {
+		t.Fatalf("back-off not recorded: %d %s", r.code, r.stderr)
 	}
 }

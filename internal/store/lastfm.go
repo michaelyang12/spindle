@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +28,9 @@ type SimilarItem struct {
 	Track  string  `json:"track,omitempty"`
 	Match  float64 `json:"match"`
 }
+
+// TagsRefreshAfter is when stored Last.fm tags are looked up again.
+const TagsRefreshAfter = 180 * 24 * time.Hour
 
 // MaxTagsKept and MinTagCount bound what is stored per artist or track:
 // Last.fm returns up to 100 tags, most of them noise.
@@ -195,6 +200,7 @@ func TracksNeedingTags(ctx context.Context, q Querier, staleBefore time.Time, li
 		if err := rows.Scan(&t.Key, &t.Track, &t.Artist); err != nil {
 			return nil, err
 		}
+		t.Track = CleanTitle(t.Track)
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -279,23 +285,168 @@ func LocalArtistsByKey(ctx context.Context, q Querier, keys []string) (map[strin
 	return out, nil
 }
 
-// LocalTrackByName finds a library track by folded artist and title.
-func LocalTrackByName(ctx context.Context, q Querier, artist, title string) (string, bool, error) {
-	var id string
-	err := q.QueryRowContext(ctx, `SELECT t.id FROM tracks t
-		JOIN track_artists ta ON ta.track_id = t.id JOIN artists a ON a.id = ta.artist_id
-		WHERE t.name_key = ? AND a.name_key = ?
-		ORDER BY EXISTS (SELECT 1 FROM saved_tracks s WHERE s.track_id = t.id) DESC, t.id LIMIT 1`, Fold(title), Fold(artist)).Scan(&id)
-	if err == sql.ErrNoRows {
-		return "", false, nil
+// LastfmArtist turns an artist ref into the name to ask Last.fm about: the
+// library artist's name for an ID, URI or URL (which must be in the
+// library) or for an exact name match (case and accents aside); anything
+// else is used as written.
+func LastfmArtist(ctx context.Context, q Querier, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if id, ok := ParseRef("artist", ref); ok {
+		var name string
+		err := q.QueryRowContext(ctx, `SELECT name FROM artists WHERE id = ?`, id).Scan(&name)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", &NotFoundError{Kind: "artist", Query: ref, ByID: true}
+		}
+		return name, err
 	}
-	return id, err == nil, err
+	var name string
+	err := q.QueryRowContext(ctx, `SELECT a.name FROM artists a WHERE a.name_key = ?
+		ORDER BY (SELECT count(*) FROM track_artists ta JOIN saved_tracks s ON s.track_id = ta.track_id WHERE ta.artist_id = a.id) DESC, a.id
+		LIMIT 1`, Fold(ref)).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ref, nil
+	}
+	return name, err
 }
 
-// MainArtist returns the first credited artist of a track.
+// LastfmTrack turns a track ref into the artist and title to ask Last.fm
+// about: the library track's main artist and cleaned title for an ID, URI
+// or URL (which must be in the library), for "artist - title" matching a
+// library track, or for a title alone matching exactly one library title;
+// other "artist - title" refs are used as written. A title alone that is not
+// in the library is a NotFoundError, as Last.fm needs the artist.
+func LastfmTrack(ctx context.Context, q Querier, ref string) (artist, title string, err error) {
+	ref = strings.TrimSpace(ref)
+	if id, ok := ParseRef("track", ref); ok {
+		artist, title, err = MainArtist(ctx, q, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", &NotFoundError{Kind: "track", Query: ref, ByID: true}
+		}
+		return artist, title, err
+	}
+	a, t, split := strings.Cut(ref, " - ")
+	a, t = strings.TrimSpace(a), strings.TrimSpace(t)
+	if split {
+		id, ok, err := LocalTrackByName(ctx, q, a, t)
+		if err != nil || ok {
+			if err != nil {
+				return "", "", err
+			}
+			return MainArtist(ctx, q, id)
+		}
+	}
+	rows, err := q.QueryContext(ctx, `SELECT t.id, `+trackLabel+` FROM tracks t
+		LEFT JOIN saved_tracks s ON s.track_id = t.id
+		WHERE t.name_key = ? ORDER BY s.added_at IS NULL, t.id LIMIT ?`, Fold(ref), maxCandidates)
+	if err != nil {
+		return "", "", err
+	}
+	var cands []Candidate
+	for rows.Next() {
+		var c Candidate
+		if err := rows.Scan(&c.ID, &c.Label); err != nil {
+			rows.Close()
+			return "", "", err
+		}
+		cands = append(cands, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return "", "", err
+	}
+	switch {
+	case len(cands) == 1:
+		return MainArtist(ctx, q, cands[0].ID)
+	case len(cands) > 1:
+		return "", "", &AmbiguousError{Kind: "track", Query: ref, Candidates: cands}
+	case split:
+		return a, t, nil
+	}
+	return "", "", &NotFoundError{Kind: "track", Query: ref}
+}
+
+// LocalTrackByName finds a library track by artist and title, comparing
+// titles with NormTitle and TitleVersions, so "Texas Sun - Remastered 2020"
+// matches "Texas Sun" but "Kerala (Live)" does not match "Kerala". Saved
+// tracks win.
+func LocalTrackByName(ctx context.Context, q Querier, artist, title string) (string, bool, error) {
+	want, versions := NormTitle(title), TitleVersions(title)
+	if want == "" {
+		return "", false, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT DISTINCT t.id, t.name FROM tracks t
+		JOIN track_artists ta ON ta.track_id = t.id JOIN artists a ON a.id = ta.artist_id
+		WHERE a.name_key = ?
+		ORDER BY EXISTS (SELECT 1 FROM saved_tracks s WHERE s.track_id = t.id) DESC, t.name_key <> ?, t.id`, Fold(artist), Fold(title))
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return "", false, err
+		}
+		if NormTitle(name) == want && slices.Equal(TitleVersions(name), versions) {
+			return id, true, rows.Err()
+		}
+	}
+	return "", false, rows.Err()
+}
+
+var (
+	bracketed = regexp.MustCompile(`\([^)]*\)|\[[^\]]*\]`)
+	nonWord   = regexp.MustCompile(`[^\p{L}\p{N}]+`)
+	// titleNoise is a trailing " - Remastered 2011" or "(feat. X)" style
+	// part that Spotify adds and Last.fm does not use.
+	titleNoise = regexp.MustCompile(`(?i)\s+(-\s+[^-]*\b(remaster(ed)?|version|edit|mono|stereo|deluxe|single|radio|bonus|anniversary|mix)\b[^-]*|[(\[][^)\]]*\b(remaster(ed)?|version|edit|mono|stereo|deluxe|single|radio|bonus|anniversary|feat\.?|ft\.?|with)\b[^)\]]*[)\]])\s*$`)
+)
+
+// NormTitle reduces a title to its core words for comparison: folded,
+// without bracketed parts or a " - Remastered 2011" style suffix, "&" as
+// "and", punctuation as spaces.
+func NormTitle(s string) string {
+	s = Fold(s)
+	if i := strings.Index(s, " - "); i > 0 {
+		s = s[:i]
+	}
+	s = bracketed.ReplaceAllString(s, " ")
+	s = strings.ReplaceAll(s, "&", " and ")
+	return strings.Join(strings.Fields(nonWord.ReplaceAllString(s, " ")), " ")
+}
+
+var versionRe = regexp.MustCompile(`\b(live|remix|mix|edit|karaoke|instrumental|acoustic|cover|demo|sped up|slowed)\b`)
+
+// TitleVersions lists the version words (live, remix, ...) in a title as
+// whole words, sorted and without duplicates.
+func TitleVersions(title string) []string {
+	v := versionRe.FindAllString(Fold(title), -1)
+	slices.Sort(v)
+	return slices.Compact(v)
+}
+
+// StripVersions removes version words from a NormTitle result.
+func StripVersions(norm string) string {
+	return strings.Join(strings.Fields(versionRe.ReplaceAllString(norm, " ")), " ")
+}
+
+// CleanTitle drops trailing remaster, edition and featuring notes from a
+// Spotify title, keeping its case, for sending to Last.fm.
+func CleanTitle(s string) string {
+	for {
+		c := titleNoise.ReplaceAllString(s, "")
+		if c == s || c == "" {
+			return s
+		}
+		s = c
+	}
+}
+
+// MainArtist returns the first credited artist of a track and its title
+// cleaned for Last.fm.
 func MainArtist(ctx context.Context, q Querier, trackID string) (artist, title string, err error) {
 	err = q.QueryRowContext(ctx, `SELECT a.name, t.name FROM tracks t
 		JOIN track_artists ta ON ta.track_id = t.id AND ta.position = 0 JOIN artists a ON a.id = ta.artist_id
 		WHERE t.id = ?`, trackID).Scan(&artist, &title)
-	return
+	return artist, CleanTitle(title), err
 }

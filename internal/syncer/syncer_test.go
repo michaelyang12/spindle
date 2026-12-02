@@ -780,7 +780,7 @@ func (e *env) withLastfm(t *testing.T) *fakelastfm.Server {
 func TestTagsStep(t *testing.T) {
 	e := newEnv(t)
 	res := e.run(t, "tags")
-	if c := res[0].Counts; c["tags_skipped"] != 1 || len(res[0].Warnings) != 1 {
+	if c := res[0].Counts; c["tags_skipped"] != 1 || len(res[0].Warnings) != 0 {
 		t.Fatalf("without Last.fm = %+v", res[0])
 	}
 	for i, id := range []string{fakespotify.TrackMaria, fakespotify.TrackKerala, fakespotify.TrackComing, fakespotify.TrackPromises} {
@@ -840,5 +840,41 @@ func TestTagsStep(t *testing.T) {
 	if res[0].Counts["tag_errors"] != 1 || res[0].Counts["artists_untagged"] != 1 || len(res[0].Warnings) != 1 ||
 		!strings.HasSuffix(res[0].Warnings[0], `"Bonobo": Last.fm error 8`) {
 		t.Fatalf("temporary error on one lookup = %+v", res[0])
+	}
+}
+
+func TestTagsStepStopsOnOutageAndSkipsBadTargets(t *testing.T) {
+	e := newEnv(t)
+	e.fake.SavedTracks = append(e.fake.SavedTracks, fakespotify.Saved{ID: fakespotify.TrackMaria, AddedAt: savedAt(1)},
+		fakespotify.Saved{ID: fakespotify.TrackKerala, AddedAt: savedAt(2)})
+	e.run(t, "library")
+	lfm := e.withLastfm(t)
+
+	// Two lookups in a row failing on Last.fm's side end the step.
+	lfm.Lock()
+	for range 10 {
+		lfm.FailNext = append(lfm.FailNext, 16)
+	}
+	lfm.Unlock()
+	res, err := e.s.Run(context.Background(), []string{"tags"})
+	if err == nil || !strings.Contains(err.Error(), "Last.fm unavailable") {
+		t.Fatalf("outage: %v", err)
+	}
+	if n := len(lfm.RequestLog()); n != 10 {
+		t.Fatalf("requests during outage = %d, want 10 (two lookups' retries)", n)
+	}
+	if res[0].Counts["tag_errors"] != 2 {
+		t.Fatalf("counts = %+v", res[0].Counts)
+	}
+
+	// A response of the wrong shape is skipped, not fatal, so it cannot
+	// block the queue.
+	lfm.Lock()
+	lfm.FailNext = nil
+	lfm.RawNext = []string{`{"toptags":{"tag":{"name":7}}}`}
+	lfm.Unlock()
+	res = e.run(t, "tags")
+	if c := res[0].Counts; c["tag_errors"] != 1 || c["artist_tags_fetched"] == 0 {
+		t.Fatalf("after bad response = %+v %v", c, res[0].Warnings)
 	}
 }

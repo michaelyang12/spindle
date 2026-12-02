@@ -33,21 +33,33 @@ type syncOptions struct {
 	lastfm              *lastfm.Client
 }
 
-// runSync runs the steps unless Spotify asked for a back-off, filling
-// out["steps"].
+// spotifySteps reports whether any step calls Spotify (all but tags).
+func spotifySteps(steps []string) bool {
+	return slices.ContainsFunc(steps, func(s string) bool { return s != "tags" })
+}
+
+// runSync runs the steps, filling out["steps"]. While Spotify's back-off
+// lasts (unless forced) only the Last.fm tags step runs, and the back-off
+// is returned as the error. client may be nil when only tags run.
 func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, steps []string, log io.Writer, out map[string]any, o syncOptions) error {
 	ctx := cmd.Context()
+	var backoff error
 	if until, reason, err := syncer.RateLimitedUntil(ctx, db); err != nil {
 		return err
-	} else if !until.IsZero() && !o.force {
-		return &cliError{
+	} else if !until.IsZero() && !o.force && spotifySteps(steps) {
+		backoff = &cliError{
 			err:  fmt.Errorf("not calling Spotify until %s (%s)", until.Local().Format("2006-01-02 15:04"), reason),
 			fix:  "spindle sync --force",
 			note: "Spotify asked spindle to back off; --force ignores that and may spend more quota",
 			code: exitRateLimit,
 		}
+		if !slices.Contains(steps, "tags") {
+			return backoff
+		}
+		steps = []string{"tags"}
+		client = nil
 	}
-	if log != nil {
+	if log != nil && client != nil {
 		client.OnWait = func(d time.Duration, reason string) {
 			fmt.Fprintf(log, "%s; waiting %s\n", reason, d.Round(time.Second))
 		}
@@ -64,6 +76,9 @@ func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, 
 	}
 	results, runErr := s.Run(ctx, steps)
 	out["steps"] = results
+	if backoff != nil {
+		runErr = errors.Join(backoff, runErr)
+	}
 	if o.quiet && !a.jsonOut {
 		for _, r := range results {
 			for _, w := range r.Warnings {
@@ -97,7 +112,9 @@ key). --full re-reads and rewrites everything and removes what Spotify no
 longer lists.
 
 After Spotify rate-limits or reports the quota used up, sync refuses to call
-it again until the requested time has passed (override with --force).
+it again until the requested time has passed (override with --force); in the
+meantime only the Last.fm tags step runs, and sync still exits 75. The tags
+step alone (--only tags) needs no Spotify login.
 
 --backup also copies the database to the backups directory once a day,
 keeping the last 7; the scheduled job (spindle schedule install) uses it.
@@ -109,6 +126,9 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 			steps, err := syncer.ValidateSteps(only)
 			if err != nil {
 				return usageError(cmd, err)
+			}
+			if lookups < 0 || tagLookups < 0 {
+				return usageError(cmd, errors.New("--artist-lookups and --tag-lookups must be 0 or more"))
 			}
 			if quiet {
 				a.logStamp = time.Now().Format(time.RFC3339) + " "
@@ -127,9 +147,13 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 				return err
 			}
 			defer unlock()
-			// Without a login the run fails, but the daily backup of an
-			// existing database still happens.
-			client, clientErr := a.spotifyClient()
+			// Without a login the run fails (unless only tags run), but the
+			// daily backup of an existing database still happens.
+			var client *spotify.Client
+			var clientErr error
+			if spotifySteps(steps) {
+				client, clientErr = a.spotifyClient()
+			}
 			if clientErr != nil && !backup {
 				return clientErr
 			}
@@ -141,12 +165,19 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 				return err
 			}
 			var db *store.DB
-			if clientErr != nil {
+			switch {
+			case clientErr != nil:
 				if db, err = a.existingDB(); err != nil {
 					return clientErr
 				}
-			} else if db, err = a.openDB(); err != nil {
-				return err
+			case client == nil:
+				if db, err = a.existingDB(); err != nil {
+					return err
+				}
+			default:
+				if db, err = a.openDB(); err != nil {
+					return err
+				}
 			}
 			var log io.Writer = a.stderr
 			if quiet || a.jsonOut {

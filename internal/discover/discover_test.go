@@ -2,7 +2,9 @@ package discover
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +28,14 @@ func TestQuality(t *testing.T) {
 		{"", "Texas Sun", "Texas Sun", []string{"Khruangbin"}, Close},
 		{"Bonobo", "Kerala", "Kerala", []string{"Someone Else"}, Weak},
 		{"Bonobo", "Kerala", "Cirrus", []string{"Bonobo"}, Weak},
+		{"Pearl Jam", "Alive", "Alive - Live", []string{"Pearl Jam"}, Close},
+		{"Tycho", "Awake", "Awakening", []string{"Tycho"}, Weak},
+		{"Imagine Dragons", "Demons", "Demons - Demo", []string{"Imagine Dragons"}, Close},
+		{"Bonobo", "Kerala", "Kerala Live", []string{"Bonobo"}, Close},
+		{"Bonobo", "Kerala (Live)", "Kerala (Live) [Remastered]", []string{"Bonobo"}, Exact},
+		{"Daft Punk & Pharrell Williams", "Get Lucky", "Get Lucky", []string{"Daft Punk", "Pharrell Williams", "Nile Rodgers"}, Exact},
+		{"Tycho", "Go", "Going to Space", []string{"Tycho"}, Weak},
+		{"", "Song", "Song", []string{"!!!"}, Close},
 	}
 	for _, c := range cases {
 		if got := quality(c.artist, c.title, c.got, c.gotArtists); got != c.want {
@@ -91,16 +101,16 @@ func TestDiscoverScoresAcrossSeeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.SeedErrors) != 0 {
-		t.Fatalf("seed errors: %v", res.SeedErrors)
+	if len(res.Seeds) != 3 || res.Seeds[0].Similar == 0 || res.Seeds[2].Similar != 0 || res.Seeds[2].Error != "" {
+		t.Fatalf("seed statuses: %+v", res.Seeds)
 	}
 	top := res.Candidates[0]
 	// Tycho: 1*0.4 + 0.5*1.0; Men I Trust: 1*1.0.
-	if top.Artist != "Men I Trust" || top.Score != 1 || res.Candidates[1].Artist != "Tycho" || res.Candidates[1].Score != 0.9 || res.Candidates[1].Seeds != 2 {
+	if top.Artist != "Men I Trust" || top.Score != 1 || res.Candidates[1].Artist != "Tycho" || res.Candidates[1].Score != 0.9 || res.Candidates[1].SeedCount != 2 {
 		t.Fatalf("candidates = %+v", res.Candidates)
 	}
-	if err := f.AddTags(ctx, res.Candidates[:2], 1); err != nil {
-		t.Fatal(err)
+	if w, err := f.AddTags(ctx, res.Candidates[:2], 1); err != nil || w != "" {
+		t.Fatal(w, err)
 	}
 	if len(res.Candidates[0].Tags) != 1 || res.Candidates[0].Tags[0].Name != "dream pop" {
 		t.Fatalf("tags = %+v", res.Candidates[0].Tags)
@@ -112,5 +122,48 @@ func TestDiscoverScoresAcrossSeeds(t *testing.T) {
 	f.LastFM.Sleep = func(context.Context, time.Duration) error { return nil }
 	if _, err := f.Discover(ctx, []Seed{{Artist: "Khruangbin", Weight: 1}}, Options{}); err == nil {
 		t.Fatal("rate limit not reported")
+	}
+}
+
+func TestDiscoverSkipsSeedsAndBoundsTagLookups(t *testing.T) {
+	f, fake := newFinder(t)
+	ctx := context.Background()
+	res, err := f.Discover(ctx, []Seed{{Artist: "Khruangbin", Weight: 1}, {Artist: "men i trust", Weight: 1}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range res.Candidates {
+		if store.Fold(c.Artist) == "men i trust" || store.Fold(c.Artist) == "khruangbin" {
+			t.Fatalf("seed listed as candidate: %+v", res.Candidates)
+		}
+	}
+
+	// A rate limit while fetching tags is a warning, and stops fetching.
+	f.Refresh = true
+	f.LastFM.Sleep = func(context.Context, time.Duration) error { return nil }
+	fake.Lock()
+	fake.FailNext = []int{29, 29, 29, 29, 29}
+	fake.Unlock()
+	before := fake.CountMethod("artist.getTopTags")
+	cands := []Candidate{{Artist: "Tycho"}, {Artist: "Bonobo"}, {Artist: "Men I Trust"}}
+	w, err := f.AddTags(ctx, cands, 3)
+	if err != nil || !strings.Contains(w, "rerun later") {
+		t.Fatalf("warning = %q, %v", w, err)
+	}
+	if n := fake.CountMethod("artist.getTopTags") - before; n != 5 {
+		t.Fatalf("tag requests after rate limit = %d, want 5 (one lookup's retries)", n)
+	}
+
+	// At most MaxTagLookups requests per call; the rest only from cache.
+	names := make([]string, MaxTagLookups+10)
+	for i := range names {
+		names[i] = fmt.Sprintf("Unknown %d", i)
+	}
+	before = fake.CountMethod("artist.getTopTags")
+	if _, _, err := f.ArtistTags(ctx, names, MaxTagLookups); err != nil {
+		t.Fatal(err)
+	}
+	if n := fake.CountMethod("artist.getTopTags") - before; n != MaxTagLookups {
+		t.Fatalf("tag lookups = %d, want %d", n, MaxTagLookups)
 	}
 }

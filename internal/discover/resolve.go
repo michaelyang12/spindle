@@ -23,7 +23,7 @@ type Match struct {
 	Name       string `json:"name"`
 	Artists    string `json:"artists"`
 	Album      string `json:"album"`
-	Year       string `json:"year,omitempty"`
+	Year       string `json:"year"`
 	DurationMS int    `json:"duration_ms"`
 	Quality    string `json:"quality"`
 	Source     string `json:"source"`
@@ -123,22 +123,10 @@ func fieldQuery(artist, title string) string {
 }
 
 var (
-	bracketed = regexp.MustCompile(`\([^)]*\)|\[[^\]]*\]`)
-	nonWord   = regexp.MustCompile(`[^\p{L}\p{N}]+`)
-	versionRe = regexp.MustCompile(`\b(live|remix|mix|edit|karaoke|instrumental|acoustic|cover|demo|sped up|slowed)\b`)
+	nonWord = regexp.MustCompile(`[^\p{L}\p{N}]+`)
+	// artistSep splits a query's "A & B" or "A, B feat. C" artist list.
+	artistSep = regexp.MustCompile(`(?i)\s*(,|&|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b)\s*`)
 )
-
-// normTitle reduces a title to its core words: folded, without bracketed
-// parts or a " - Remastered 2011" style suffix, punctuation as spaces.
-func normTitle(s string) string {
-	s = store.Fold(s)
-	if i := strings.Index(s, " - "); i > 0 {
-		s = s[:i]
-	}
-	s = bracketed.ReplaceAllString(s, " ")
-	s = strings.ReplaceAll(s, "&", " and ")
-	return strings.Join(strings.Fields(nonWord.ReplaceAllString(s, " ")), " ")
-}
 
 func normName(s string) string {
 	s = strings.ReplaceAll(store.Fold(s), "&", " and ")
@@ -146,23 +134,29 @@ func normName(s string) string {
 	return s
 }
 
+// quality grades a search result against the query: exact when the core
+// title, an artist and the version words (live, remix, ...) all match; close
+// when the title matches apart from version words, or the query gave no
+// artist; weak otherwise.
 func quality(artist, title, gotTitle string, gotArtists []string) string {
-	titleOK := normTitle(title) == normTitle(gotTitle) && normTitle(title) != ""
+	want, got := store.NormTitle(title), store.NormTitle(gotTitle)
+	if want == "" {
+		return Weak
+	}
 	artistOK := false
-	for _, a := range gotArtists {
-		if normName(a) == normName(artist) {
-			artistOK = true
+	for _, want := range append([]string{artist}, artistSep.Split(artist, -1)...) {
+		for _, a := range gotArtists {
+			if n := normName(a); n != "" && n == normName(want) {
+				artistOK = true
+			}
 		}
 	}
-	// A live or remixed version the query did not ask for, or the original
-	// when it asked for a version, is only close.
-	got, want := versionRe.FindString(store.Fold(gotTitle)), versionRe.FindString(store.Fold(title))
-	unasked := got != "" && !strings.Contains(store.Fold(title), got) || want != "" && !strings.Contains(store.Fold(gotTitle), want)
+	sameVersions := slices.Equal(store.TitleVersions(title), store.TitleVersions(gotTitle))
+	core := store.StripVersions(want)
 	switch {
-	case titleOK && artistOK && !unasked:
+	case want == got && artistOK && sameVersions:
 		return Exact
-	case titleOK && artistOK, titleOK && artist == "",
-		artistOK && strings.Contains(normTitle(gotTitle), normTitle(title)) && normTitle(title) != "":
+	case (want == got || core != "" && core == store.StripVersions(got)) && (artistOK || artist == ""):
 		return Close
 	}
 	return Weak

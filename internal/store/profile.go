@@ -142,7 +142,7 @@ func BuildProfile(ctx context.Context, q Querier, n int) (*Profile, error) {
 	for _, r := range TopRanges {
 		if p.TopArtists[r], err = section(ctx, q, asRank,
 			`SELECT count(*) FROM top_current WHERE kind = 'artist' AND range = ?`,
-			`SELECT a.id, a.name, `+artistGenresSQL+`, t.rank FROM top_current t JOIN artists a ON a.id = t.item_id
+			`SELECT a.id, a.name, `+artistTagsSQL+`, t.rank FROM top_current t JOIN artists a ON a.id = t.item_id
 			WHERE t.kind = 'artist' AND t.range = ? ORDER BY t.rank LIMIT ?`, n, r); err != nil {
 			return nil, err
 		}
@@ -225,9 +225,6 @@ func BuildProfile(ctx context.Context, q Querier, n int) (*Profile, error) {
 	}
 	return p, nil
 }
-
-// artistGenresSQL lists the genres of artist alias a.
-const artistGenresSQL = `(SELECT group_concat(value, ', ') FROM json_each(a.genres))`
 
 // Per-run lookup budgets; sync uses these defaults and messages here cite
 // them.

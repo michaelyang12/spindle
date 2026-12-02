@@ -4,22 +4,25 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/michaelyang12/spindle/internal/discover"
+	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
+	"github.com/michaelyang12/spindle/internal/syncer"
 )
 
-// finder needs the database and a Last.fm key.
+// finder needs a synced database and a Last.fm key.
 func (a *app) finder(refresh bool) (*discover.Finder, *store.DB, error) {
 	lf, err := a.lastfmClient()
 	if err != nil {
 		return nil, nil, err
 	}
-	db, err := a.openDB()
+	db, err := a.existingDB()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -27,14 +30,16 @@ func (a *app) finder(refresh bool) (*discover.Finder, *store.DB, error) {
 }
 
 type similarRow struct {
-	Rank      int     `json:"rank"`
-	Artist    string  `json:"artist"`
-	Track     string  `json:"track,omitempty"`
+	Rank   int    `json:"rank"`
+	Artist string `json:"artist"`
+	// Track is empty for similar artists.
+	Track     string  `json:"track"`
 	Match     float64 `json:"match"`
 	InLibrary bool    `json:"in_library"`
-	// ID is the library artist or track, when there is one.
-	ID          string `json:"id,omitempty"`
-	SavedTracks int    `json:"saved_tracks,omitempty"`
+	// ID is the library artist or track ("" when not in the library).
+	ID string `json:"id"`
+	// SavedTracks counts your liked songs by a similar artist.
+	SavedTracks int `json:"saved_tracks"`
 }
 
 func (a *app) similarCmd() *cobra.Command {
@@ -44,37 +49,35 @@ func (a *app) similarCmd() *cobra.Command {
 		Use:   "similar",
 		Short: "List artists or tracks Last.fm considers similar, marking what is already in your library",
 		Long: `Asks Last.fm for similar artists or tracks (cached for 30 days) and marks
-those already in your library. <ref> is a library ID, URI or name; anything
-else is passed to Last.fm as written ("artist - title" for tracks).`,
+those already in your library. <ref> is a library ID, URI or URL, or a name:
+a name matching a library artist (or "artist - title" matching a library
+track) uses the library spelling, and any other name is passed to Last.fm
+as written. A title alone must match a library track.`,
 	}
 	cmd.PersistentFlags().IntVar(&limit, "limit", defaultLimit, "maximum rows to show (0 for all)")
 	cmd.PersistentFlags().BoolVar(&onlyNew, "new", false, "only show what is not in your library")
 	cmd.PersistentFlags().BoolVar(&refresh, "refresh", false, "ignore cached results")
-	const hint = "Pass --new to hide what you have, or --limit N (0 for all)."
+	hint := func() string {
+		if onlyNew {
+			return "Pass --limit N (0 for all)."
+		}
+		return "Pass --new to hide what you have, or --limit N (0 for all)."
+	}
 
 	cmd.AddCommand(&cobra.Command{
 		Use:     "artist <ref>",
 		Short:   "Artists similar to an artist",
 		Example: `  spindle similar artist khruangbin --new`,
-		Args:    cobra.ExactArgs(1),
+		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			f, db, err := a.finder(refresh)
 			if err != nil {
 				return err
 			}
-			name := args[0]
-			id, err := store.ResolveArtist(ctx, db, args[0])
-			var nf *store.NotFoundError
-			switch {
-			case err == nil:
-				ar, err := store.GetArtist(ctx, db, id, 1, "")
-				if err != nil {
-					return err
-				}
-				name = ar.Name
-			case !errors.As(err, &nf):
-				return err
+			name, err := store.LastfmArtist(ctx, db, strings.Join(args, " "))
+			if err != nil {
+				return idsNeedLibrary(err, `spindle similar artist "<name>"`)
 			}
 			items, err := f.Similar(ctx, name, "")
 			if err != nil {
@@ -98,7 +101,7 @@ else is passed to Last.fm as written ("artist - title" for tracks).`,
 					rows = append(rows, r)
 				}
 			}
-			return a.printSimilar(name, "", rows, len(items), limit, hint)
+			return a.printSimilar(name, "", rows, len(items), limit, hint())
 		},
 	})
 
@@ -106,26 +109,21 @@ else is passed to Last.fm as written ("artist - title" for tracks).`,
 		Use:     "track <ref>",
 		Short:   "Tracks similar to a track",
 		Example: `  spindle similar track "Khruangbin - Maria También" --new`,
-		Args:    cobra.ExactArgs(1),
+		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			f, db, err := a.finder(refresh)
 			if err != nil {
 				return err
 			}
-			artist, title := discover.SplitQuery(args[0])
-			id, err := store.ResolveTrack(ctx, db, args[0])
+			artist, title, err := store.LastfmTrack(ctx, db, strings.Join(args, " "))
 			var nf *store.NotFoundError
 			switch {
-			case err == nil:
-				if artist, title, err = store.MainArtist(ctx, db, id); err != nil {
-					return err
-				}
-			case !errors.As(err, &nf):
-				return err
-			case artist == "":
+			case errors.As(err, &nf) && !nf.ByID:
 				return &cliError{err: err, fix: `spindle similar track "<artist> - <title>"`,
 					note: "a track outside your library needs the artist name too", code: exitNotFound}
+			case err != nil:
+				return idsNeedLibrary(err, `spindle similar track "<artist> - <title>"`)
 			}
 			items, err := f.Similar(ctx, artist, title)
 			if err != nil {
@@ -143,10 +141,21 @@ else is passed to Last.fm as written ("artist - title" for tracks).`,
 					rows = append(rows, r)
 				}
 			}
-			return a.printSimilar(artist, title, rows, len(items), limit, hint)
+			return a.printSimilar(artist, title, rows, len(items), limit, hint())
 		},
 	})
 	return cmd
+}
+
+// idsNeedLibrary explains that an ID or URI only names something in the
+// library; Last.fm takes names.
+func idsNeedLibrary(err error, fix string) error {
+	var nf *store.NotFoundError
+	if errors.As(err, &nf) && nf.ByID {
+		return &cliError{err: err, fix: fix, code: exitNotFound,
+			note: "IDs and URIs only work for what is in your library; pass the name instead"}
+	}
+	return err
 }
 
 // printSimilar prints rows (already filtered by --new) out of found results.
@@ -202,19 +211,34 @@ func (a *app) discoverCmd() *cobra.Command {
 		Use:   "discover",
 		Short: "Find artists (or tracks) you do not have, through Last.fm similarity to your favourites",
 		Long: `Collects Last.fm similar artists for each seed and keeps those not in your
-library, scored by seed weight x match summed over seeds. Without --seed, the
-seeds are your current top artists (or tracks with --tracks), falling back to
-your most-liked artists. Shown candidates get their Last.fm tags.
+library. score sums, over the seeds, seed weight x Last.fm match (0-1); it
+has no upper bound, so a candidate several seeds point at ranks first. A
+default seed's weight comes from its rank in your top items (1 for --seed).
+
+Without --seed, the seeds are your current top artists (or tracks with
+--tracks), falling back to your most-liked artists. Seeds are never listed
+as candidates. Shown candidates get their Last.fm tags (at most 50 lookups
+per run; the rest come from the cache).
 
 Seeds: --seed "<artist>" or, with --tracks, --seed "<artist> - <title>".
-Library IDs and names resolve too. Pass resolve the "artist - title" of a
-track candidate to get its Spotify URI.`,
+Library IDs and exact library names resolve to the library spelling; other
+names go to Last.fm as written. Pass resolve the "artist - title" of a track
+candidate to get its Spotify URI.`,
 		Example: `  spindle discover
   spindle discover --seed "Pharoah Sanders" --seed "Floating Points"
   spindle discover --tracks --limit 30`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
+			if keepKnown && !tracks {
+				return usageError(cmd, errors.New("--known-artists only applies with --tracks"))
+			}
+			if defaultSeeds < 1 {
+				return usageError(cmd, errors.New("--default-seeds must be at least 1"))
+			}
+			if limit < 0 {
+				return usageError(cmd, errors.New("--limit must be 0 (all) or more"))
+			}
 			f, db, err := a.finder(refresh)
 			if err != nil {
 				return err
@@ -248,26 +272,38 @@ track candidate to get its Spotify URI.`,
 			if limit > 0 && len(res.Candidates) > limit {
 				res.Candidates = res.Candidates[:limit]
 			}
+			warning := ""
 			if !noTags {
-				if err := f.AddTags(ctx, res.Candidates, 5); err != nil {
+				if warning, err = f.AddTags(ctx, res.Candidates, 5); err != nil {
 					return err
 				}
 			}
-			const hint = "Pass --limit N (0 for all), or narrow with --seed."
+			note := discoverNote(res, tracks)
+			const hint = "Pass --limit N for more, or narrow with --seed."
 			if a.jsonOut {
 				return a.writeJSON(struct {
-					Seeds      []discover.Seed `json:"seeds"`
-					SeedErrors []string        `json:"seed_errors,omitempty"`
+					Seeds   []discover.SeedStatus `json:"seeds"`
+					Note    string                `json:"note,omitempty"`
+					Warning string                `json:"warning,omitempty"`
 					store.List[discover.Candidate]
-				}{res.Seeds, res.SeedErrors, store.NewList(res.Candidates, total, hint)})
+				}{res.Seeds, note, warning, store.NewList(res.Candidates, total, hint)})
 			}
 			labels := make([]string, len(ds))
 			for i, s := range ds {
 				labels[i] = s.Label()
 			}
 			fmt.Fprintf(a.stdout, "Seeds: %s\n", clip(strings.Join(labels, "; "), 200))
-			for _, e := range res.SeedErrors {
-				fmt.Fprintf(a.stdout, "warning: %s\n", e)
+			for _, sd := range res.Seeds {
+				if sd.Error != "" {
+					fmt.Fprintf(a.stdout, "warning: %s: %s\n", sd.Label(), sd.Error)
+				}
+			}
+			if warning != "" {
+				fmt.Fprintf(a.stdout, "warning: %s\n", warning)
+			}
+			if note != "" {
+				fmt.Fprintln(a.stdout, strings.ToUpper(note[:1])+note[1:]+".")
+				return nil
 			}
 			rows := make([][]string, len(res.Candidates))
 			for i, c := range res.Candidates {
@@ -285,64 +321,104 @@ track candidate to get its Spotify URI.`,
 			if tracks {
 				col = "TRACK"
 			}
-			a.printRows([]string{col, "SCORE", "BECAUSE", "TAGS"}, rows, total, hint)
+			a.printRows([]string{col, "SCORE", "BECAUSE", "LASTFM_TAGS"}, rows, total, hint)
 			return nil
 		},
 	}
 	cmd.Flags().StringArrayVar(&seeds, "seed", nil, "seed artist, or \"artist - title\" with --tracks (repeatable)")
-	cmd.Flags().IntVar(&defaultSeeds, "seeds", 10, "how many default seeds to use when no --seed is given")
+	cmd.Flags().IntVar(&defaultSeeds, "default-seeds", 10, "how many of your top items to use as seeds when no --seed is given")
 	cmd.Flags().BoolVar(&tracks, "tracks", false, "discover tracks instead of artists")
 	cmd.Flags().BoolVar(&keepKnown, "known-artists", false, "with --tracks, include new tracks by artists you already have")
-	cmd.Flags().BoolVar(&refresh, "refresh", false, "ignore cached Last.fm results")
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "ignore cached Last.fm results (similar lists and tags)")
 	cmd.Flags().BoolVar(&noTags, "no-tags", false, "skip fetching tags for the candidates")
 	addLimitFlag(cmd, &limit)
 	return cmd
 }
 
-// explicitSeed turns a --seed value into a seed, resolving library refs to
-// their names.
+// discoverNote explains an empty result: seeds Last.fm does not know, or
+// everything similar already in the library.
+func discoverNote(res *discover.Result, tracks bool) string {
+	if len(res.Candidates) > 0 {
+		return ""
+	}
+	var unknown []string
+	found := 0
+	for _, sd := range res.Seeds {
+		if sd.Error == "" && sd.Similar == 0 {
+			unknown = append(unknown, sd.Label())
+		}
+		found += sd.Similar
+	}
+	what := "artists"
+	if tracks {
+		what = "tracks"
+	}
+	switch {
+	case found == 0 && len(unknown) > 0:
+		return "Last.fm has nothing similar to " + strings.Join(unknown, "; ") + " (check the spelling, or pass other --seed values)"
+	case found == 0:
+		return "no seed could be looked up"
+	case tracks:
+		return fmt.Sprintf("all %d similar %s are in your library or by artists you have; try --known-artists or other --seed values", found, what)
+	}
+	return fmt.Sprintf("all %d similar %s are in your library; try --tracks or other --seed values", found, what)
+}
+
+// explicitSeed turns a --seed value into a seed, using the library spelling
+// for library refs and exact library names.
 func explicitSeed(cmd *cobra.Command, db *store.DB, s string, tracks bool) (discover.Seed, error) {
 	ctx := cmd.Context()
-	var nf *store.NotFoundError
 	if !tracks {
-		id, err := store.ResolveArtist(ctx, db, s)
-		switch {
-		case err == nil:
-			ar, err := store.GetArtist(ctx, db, id, 1, "")
-			if err != nil {
-				return discover.Seed{}, err
-			}
-			return discover.Seed{Artist: ar.Name, Weight: 1}, nil
-		case errors.As(err, &nf):
-			return discover.Seed{Artist: s, Weight: 1}, nil
-		default:
-			return discover.Seed{}, err
+		name, err := store.LastfmArtist(ctx, db, s)
+		if err != nil {
+			return discover.Seed{}, idsNeedLibrary(err, `spindle discover --seed "<artist name>"`)
 		}
+		return discover.Seed{Artist: name, Weight: 1}, nil
 	}
-	id, err := store.ResolveTrack(ctx, db, s)
+	artist, title, err := store.LastfmTrack(ctx, db, s)
+	var nf *store.NotFoundError
+	var amb *store.AmbiguousError
 	switch {
-	case err == nil:
-		artist, title, err := store.MainArtist(ctx, db, id)
-		return discover.Seed{Artist: artist, Track: title, Weight: 1}, err
-	case !errors.As(err, &nf):
-		return discover.Seed{}, err
-	}
-	artist, title := discover.SplitQuery(s)
-	if artist == "" {
+	case errors.As(err, &nf) && !nf.ByID:
 		return discover.Seed{}, usageError(cmd, fmt.Errorf("track seed %q needs the form \"artist - title\"", s))
+	case errors.As(err, &amb):
+		return discover.Seed{}, &cliError{err: err, fix: "spindle discover --tracks --seed <one of the candidate IDs>", code: exitNotFound}
+	case err != nil:
+		return discover.Seed{}, idsNeedLibrary(err, `spindle discover --tracks --seed "<artist> - <title>"`)
 	}
 	return discover.Seed{Artist: artist, Track: title, Weight: 1}, nil
 }
 
+// maxResolve bounds the queries one resolve run searches for, as each may
+// cost two Spotify requests.
+const maxResolve = 50
+
+type resolveOutput struct {
+	store.List[*discover.Resolution]
+	Unresolved int `json:"unresolved"`
+	// Remaining are queries not run: past the per-run cap, or after Spotify
+	// asked for a back-off.
+	Remaining []string `json:"remaining"`
+}
+
 func (a *app) resolveCmd() *cobra.Command {
+	var force bool
 	cmd := &cobra.Command{
 		Use:   `resolve "<artist> - <title>"...`,
 		Short: "Find the Spotify track URI for \"artist - title\" (library first, then Spotify search)",
 		Long: `Resolves each "artist - title" to a catalog track: from your library when it
-is there, otherwise with Spotify search (development mode returns at most 10
-results). quality is exact (title and artist match), close (a version such as
-live or remix, or the title alone) or weak. Pass - to read queries from stdin,
-one per line.`,
+is there (no request), otherwise with Spotify search: one or two requests per
+query, not cached, so resolve only what you will use. At most 50 queries run
+per call; the rest are listed as remaining.
+
+quality is exact (title, artist and version words such as live or remix all
+match), close (the same title in another version, or a query without an
+artist) or weak (only Spotify's ranking). Titles are compared without
+bracketed parts and " - Remastered" style suffixes. Pass - to read queries
+from stdin, one per line.
+
+Like sync, resolve does not call Spotify while a rate-limit back-off is
+recorded (override with --force), and records one when it is rate-limited.`,
 		Example: `  spindle resolve "Men I Trust - Show Me How"
   printf 'Tycho - Awake\nFour Tet - Baby\n' | spindle resolve - --json`,
 		Args: cobra.MinimumNArgs(1),
@@ -372,41 +448,72 @@ one per line.`,
 				return err
 			}
 			r := &discover.Resolver{API: client}
-			if db, err := a.existingDB(); err == nil {
+			db, dbErr := a.existingDB()
+			if dbErr == nil {
 				r.DB = db
+				if until, reason, err := syncer.RateLimitedUntil(ctx, db); err != nil {
+					return err
+				} else if !until.IsZero() && !force {
+					return &cliError{
+						err:  fmt.Errorf("not calling Spotify until %s (%s)", until.Local().Format("2006-01-02 15:04"), reason),
+						fix:  `spindle resolve --force "<artist> - <title>"`,
+						note: "Spotify asked spindle to back off; --force ignores that and may spend more quota",
+						code: exitRateLimit,
+					}
+				}
 			}
-			var out []*discover.Resolution
-			unresolved := 0
-			for _, q := range queries {
+			out := resolveOutput{Remaining: []string{}}
+			if len(queries) > maxResolve {
+				out.Remaining = queries[maxResolve:]
+				queries = queries[:maxResolve]
+			}
+			var results []*discover.Resolution
+			var runErr error
+			for i, q := range queries {
 				res, err := r.Resolve(ctx, q)
 				if err != nil {
-					return err
+					var rl *spotify.RateLimitError
+					if errors.As(err, &rl) && r.DB != nil {
+						if rerr := syncer.RecordRateLimit(ctx, db, rl); rerr != nil {
+							err = errors.Join(err, rerr)
+						}
+					}
+					runErr = err
+					out.Remaining = append(slices.Clone(queries[i:]), out.Remaining...)
+					break
 				}
 				if res.Best == nil {
-					unresolved++
+					out.Unresolved++
 				}
-				out = append(out, res)
+				results = append(results, res)
 			}
+			total := len(results) + len(out.Remaining)
+			out.List = store.NewList(results, total,
+				fmt.Sprintf("%d queries were not run; rerun resolve with the remaining ones", len(out.Remaining)))
 			if a.jsonOut {
-				if err := a.writeJSON(map[string]any{"items": out, "total": len(out), "unresolved": unresolved}); err != nil {
+				if err := a.writeJSON(out); err != nil {
 					return err
 				}
 			} else {
-				rows := make([][]string, len(out))
-				for i, res := range out {
+				rows := make([][]string, len(results))
+				for i, res := range results {
 					rows[i] = []string{res.Query, "", "none", "", ""}
 					if b := res.Best; b != nil {
 						rows[i] = []string{res.Query, b.URI, b.Quality, b.Artists + " - " + b.Name, b.Album}
 					}
 				}
-				a.printTable([]string{"QUERY", "URI", "QUALITY", "MATCH", "ALBUM"}, rows)
+				a.printRows([]string{"QUERY", "URI", "QUALITY", "MATCH", "ALBUM"}, rows, total, out.Hint)
 			}
-			if unresolved == len(out) {
-				return &cliError{err: fmt.Errorf("no Spotify track found for %d of %d queries", unresolved, len(out)),
+			if runErr != nil {
+				return runErr
+			}
+			if len(results) > 0 && out.Unresolved == len(results) {
+				return &cliError{err: fmt.Errorf("no Spotify track found for %d of %d queries", out.Unresolved, len(results)),
 					fix: `spindle resolve "<artist> - <title>"`, note: "check the spelling, or drop extra words such as (Remastered)", code: exitNotFound}
 			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&force, "force", false, "call Spotify even while a rate-limit back-off is recorded")
 	return cmd
 }

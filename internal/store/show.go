@@ -53,6 +53,8 @@ type TrackDetail struct {
 	Plays       int           `json:"plays"`
 	LastPlayed  string        `json:"last_played,omitempty"`
 	Affinity    float64       `json:"affinity"`
+	// LastfmTags are Last.fm's top tags for the track (from sync).
+	LastfmTags []TagCount `json:"lastfm_tags"`
 	// Tags and Notes are judgments recorded with spindle tag and note.
 	Tags  []CurrentTag `json:"tags"`
 	Notes []Note       `json:"notes"`
@@ -100,6 +102,23 @@ func GetTrack(ctx context.Context, q Querier, id string) (*TrackDetail, error) {
 	}
 	t.LastPlayed = last.String
 	if t.Tags, t.Notes, err = SubjectJudgments(ctx, q, "track", id); err != nil {
+		return nil, err
+	}
+	lrows, err := q.QueryContext(ctx, `SELECT tag, count FROM track_tags WHERE track_id = ? ORDER BY rank`, id)
+	if err != nil {
+		return nil, err
+	}
+	t.LastfmTags = []TagCount{}
+	for lrows.Next() {
+		var tc TagCount
+		if err := lrows.Scan(&tc.Name, &tc.Count); err != nil {
+			lrows.Close()
+			return nil, err
+		}
+		t.LastfmTags = append(t.LastfmTags, tc)
+	}
+	lrows.Close()
+	if err := lrows.Err(); err != nil {
 		return nil, err
 	}
 	rows, err := q.QueryContext(ctx, `SELECT playlist_id, playlist_name, position FROM playlist_current WHERE track_id = ? ORDER BY playlist_name, position`, id)

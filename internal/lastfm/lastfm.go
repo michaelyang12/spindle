@@ -59,10 +59,31 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &e) && e.Code == codeInvalidParams
 }
 
+// DecodeError is a response that did not have the expected shape.
+type DecodeError struct {
+	Method string
+	Err    error
+}
+
+func (e *DecodeError) Error() string { return "decoding Last.fm " + e.Method + ": " + e.Err.Error() }
+func (e *DecodeError) Unwrap() error { return e.Err }
+
+// IsUnavailable reports whether Last.fm kept failing on its side (server
+// errors, "operation failed", "service offline", "temporarily unavailable")
+// through the client's retries.
+func IsUnavailable(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && (e.Status >= 500 || e.Code == codeOperationFailed || e.Code == codeOffline || e.Code == codeTemporary)
+}
+
 // RateLimitError means Last.fm kept refusing requests for being too fast.
 type RateLimitError struct{ Message string }
 
 func (e *RateLimitError) Error() string { return "Last.fm rate limit: " + e.Message }
+
+// DefaultMinInterval keeps to the roughly 5 requests per second Last.fm
+// allows.
+const DefaultMinInterval = 200 * time.Millisecond
 
 type Client struct {
 	BaseURL string
@@ -78,7 +99,7 @@ type Client struct {
 }
 
 func New(apiKey string) *Client {
-	return &Client{BaseURL: DefaultBaseURL, APIKey: apiKey, MinInterval: 200 * time.Millisecond}
+	return &Client{BaseURL: DefaultBaseURL, APIKey: apiKey, MinInterval: DefaultMinInterval}
 }
 
 func (c *Client) Requests() int64 {
@@ -203,7 +224,7 @@ func (c *Client) call(ctx context.Context, method string, params url.Values, out
 			return &Error{Status: resp.StatusCode, Message: strings.TrimSpace(resp.Status + " " + string(bytes.TrimSpace(body)))}
 		}
 		if err := json.Unmarshal(body, out); err != nil {
-			return fmt.Errorf("decoding Last.fm %s: %w", method, err)
+			return &DecodeError{Method: method, Err: err}
 		}
 		return nil
 	}
@@ -211,13 +232,14 @@ func (c *Client) call(ctx context.Context, method string, params url.Values, out
 }
 
 // list decodes a JSON array, or a single object Last.fm sometimes sends in
-// its place when there is exactly one entry.
+// its place when there is exactly one entry. A string (Last.fm sends "" or
+// whitespace for no entries) is an empty list.
 type list[T any] []T
 
 func (l *list[T]) UnmarshalJSON(b []byte) error {
 	b = bytes.TrimSpace(b)
 	switch {
-	case len(b) == 0 || bytes.Equal(b, []byte("null")) || bytes.Equal(b, []byte(`""`)):
+	case len(b) == 0 || bytes.Equal(b, []byte("null")) || b[0] == '"':
 		*l = nil
 		return nil
 	case b[0] == '[':

@@ -185,6 +185,9 @@ func explain(err error, cmdPath string) errorJSON {
 		if errors.As(ce.err, &rl) {
 			out.Code = exitRateLimit
 		}
+		if errors.As(ce.err, &amb) {
+			out.Candidates = amb.Candidates
+		}
 	case errors.Is(err, spotify.ErrNoClientID):
 		out.Fix = "spindle config set client_id <client ID of your Spotify app>"
 		out.Note = "create an app at https://developer.spotify.com/dashboard; see the README"
@@ -229,7 +232,10 @@ func explain(err error, cmdPath string) errorJSON {
 		out.Note = "only your library, your own playlists, plays and top items are stored; run spindle sync if it is new"
 		out.Code = exitNotFound
 	case errors.As(err, &rl):
-		out.Fix = "spindle sync"
+		out.Fix = "spindle sync status"
+		if cmdPath == "spindle sync" {
+			out.Fix = "spindle sync"
+		}
 		out.Note = rateLimitNote(rl)
 		out.Code = exitRateLimit
 	case errors.Is(err, lastfm.ErrNoKey), errors.Is(err, lastfm.ErrBadKey):
@@ -237,7 +243,12 @@ func explain(err error, cmdPath string) errorJSON {
 		out.Note = "get a free API key at https://www.last.fm/api/account/create"
 		out.Code = exitAuth
 	case errors.As(err, &lrl):
-		out.Note = "Last.fm is refusing requests for now; wait a few minutes"
+		out.Fix = cmdPath
+		out.Note = "Last.fm is refusing requests for now; rerun in a few minutes (cached results cost nothing)"
+		out.Code = exitRateLimit
+	case lastfm.IsUnavailable(err):
+		out.Fix = cmdPath
+		out.Note = "Last.fm is not answering properly; rerun later"
 		out.Code = exitRateLimit
 	case errors.As(err, &ae) && ae.Status == 403:
 		out.Fix = "spindle auth status"

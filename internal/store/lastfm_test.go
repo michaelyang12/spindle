@@ -2,7 +2,9 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +48,65 @@ func TestNameKeysAndLocalLookups(t *testing.T) {
 	artist, title, err := store.MainArtist(ctx, db, fakespotify.TrackMaria)
 	if err != nil || artist != "Khruangbin" || title != "Maria También" {
 		t.Fatalf("main artist = %q %q %v", artist, title, err)
+	}
+
+	// Spotify's suffixes do not hide a library track, but a version does.
+	if _, err := db.Exec(`UPDATE tracks SET name = 'Texas Sun - Remastered 2020', name_key = 'texas sun - remastered 2020' WHERE id = ?`, fakespotify.TrackTexasSun); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok, err := store.LocalTrackByName(ctx, db, "Khruangbin", "Texas Sun"); err != nil || !ok || id != fakespotify.TrackTexasSun {
+		t.Fatalf("suffixed title = %q %v %v", id, ok, err)
+	}
+	if _, ok, _ := store.LocalTrackByName(ctx, db, "Khruangbin", "Texas Sun (Live)"); ok {
+		t.Fatal("a live version matched the studio track")
+	}
+	if _, title, _ := store.MainArtist(ctx, db, fakespotify.TrackTexasSun); title != "Texas Sun" {
+		t.Fatalf("title for Last.fm = %q", title)
+	}
+}
+
+func TestLastfmRefs(t *testing.T) {
+	ctx := context.Background()
+	db := openTemp(t)
+	seed(t, db)
+	for ref, want := range map[string]string{
+		"KHRUANGBIN": "Khruangbin",
+		"spotify:artist:" + fakespotify.ArtistBonobo: "Bonobo",
+		"Leon": "Leon",
+		"Air":  "Air",
+	} {
+		if got, err := store.LastfmArtist(ctx, db, ref); err != nil || got != want {
+			t.Errorf("LastfmArtist(%q) = %q, %v; want %q", ref, got, err, want)
+		}
+	}
+	var nf *store.NotFoundError
+	if _, err := store.LastfmArtist(ctx, db, "spotify:artist:0000000000000000000000"); !errors.As(err, &nf) || !nf.ByID {
+		t.Fatalf("unknown artist URI: %v", err)
+	}
+	if a, tr, err := store.LastfmTrack(ctx, db, "maria tambien"); err != nil || a != "Khruangbin" || tr != "Maria También" {
+		t.Fatalf("title only = %q %q %v", a, tr, err)
+	}
+	if a, tr, err := store.LastfmTrack(ctx, db, "Men I Trust - Show Me How"); err != nil || a != "Men I Trust" || tr != "Show Me How" {
+		t.Fatalf("outside the library = %q %q %v", a, tr, err)
+	}
+	if _, _, err := store.LastfmTrack(ctx, db, "Some Unknown Title"); !errors.As(err, &nf) || nf.ByID {
+		t.Fatalf("title only, unknown: %v", err)
+	}
+}
+
+func TestCleanTitle(t *testing.T) {
+	for in, want := range map[string]string{
+		"Texas Sun - Remastered 2020": "Texas Sun",
+		"Get Lucky (feat. Pharrell)":  "Get Lucky",
+		"Song - 2011 Remaster (Mono)": "Song",
+		"Kerala (Live)":               "Kerala (Live)",
+		"Alive - Live":                "Alive - Live",
+		"Mix Tape - Radio Edit":       "Mix Tape",
+		"Hey Jude - Remastered 2015":  "Hey Jude",
+	} {
+		if got := store.CleanTitle(in); got != want {
+			t.Errorf("CleanTitle(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -140,11 +201,11 @@ func TestTopTagsMergeLastfmAndSpotify(t *testing.T) {
 	for _, tg := range tags.Items {
 		switch tg.Tag {
 		case "funk":
-			if tg.Score != 1 || tg.Sources != "lastfm,spotify" {
+			if tg.Score != 1 || strings.Join(tg.Sources, ",") != "lastfm,spotify" {
 				t.Errorf("funk = %+v (the larger weight should win)", tg)
 			}
 		case "psychedelic":
-			if tg.Score != 1 || tg.Sources != "lastfm" {
+			if tg.Score != 1 || strings.Join(tg.Sources, ",") != "lastfm" {
 				t.Errorf("psychedelic = %+v", tg)
 			}
 		}

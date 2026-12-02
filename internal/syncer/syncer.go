@@ -108,15 +108,21 @@ func (s *Syncer) logf(format string, args ...any) {
 
 // Run executes the given steps. A failing step is recorded and the next one
 // still runs, except after a rate-limit, quota or login error, which stops
-// the run (and, for rate limits, records when Spotify may be called again).
+// the Spotify steps (and, for rate limits, records when Spotify may be
+// called again); the Last.fm tags step still runs. API may be nil when only
+// the tags step runs.
 func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) {
 	var results []StepResult
 	var errs []error
-	limited := false
+	limited, stopped := false, false
+	var spotifyRequests int64
 	s.lookupsDone = 0
 	for _, name := range steps {
+		if stopped && name != "tags" {
+			continue
+		}
 		start := time.Now()
-		before := s.API.Requests()
+		before := s.requests()
 		st := &step{counts: map[string]int{}}
 		for _, k := range stepKeys[name] {
 			st.counts[k] = 0
@@ -126,9 +132,12 @@ func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) 
 			Step:       name,
 			Counts:     st.counts,
 			Warnings:   st.warnings,
-			Requests:   s.API.Requests() - before,
+			Requests:   s.requests() - before,
 			Duration:   time.Since(start).Round(time.Millisecond).String(),
 			FinishedAt: store.Now(),
+		}
+		if name != "tags" {
+			spotifyRequests += res.Requests
 		}
 		if err != nil {
 			res.Error = err.Error()
@@ -141,22 +150,31 @@ func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) 
 		s.logf("%-10s %s", name, summarize(res))
 		var rl *spotify.RateLimitError
 		if errors.As(err, &rl) {
-			limited = true
+			limited, stopped = true, true
 			if serr := s.recordRateLimit(ctx, rl); serr != nil {
 				errs = append(errs, serr)
 			}
-			break
 		}
-		if errors.Is(err, spotify.ErrNotLoggedIn) || errors.Is(err, spotify.ErrReauth) || ctx.Err() != nil {
+		if errors.Is(err, spotify.ErrNotLoggedIn) || errors.Is(err, spotify.ErrReauth) {
+			stopped = true
+		}
+		if ctx.Err() != nil {
 			break
 		}
 	}
-	if !limited && len(results) > 0 {
+	if !limited && spotifyRequests > 0 {
 		if err := s.clearRateLimit(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return results, errors.Join(errs...)
+}
+
+func (s *Syncer) requests() int64 {
+	if s.API == nil {
+		return 0
+	}
+	return s.API.Requests()
 }
 
 // clearRateLimit forgets a recorded back-off once Spotify answers normally
@@ -247,6 +265,12 @@ func (s *Syncer) recordStep(ctx context.Context, r StepResult) error {
 // run (scheduled or not) does not spend quota during a lockout. Without a
 // Retry-After, quota lockouts wait an hour and rate limits a minute.
 func (s *Syncer) recordRateLimit(ctx context.Context, rl *spotify.RateLimitError) error {
+	return RecordRateLimit(ctx, s.DB, rl)
+}
+
+// RecordRateLimit stores when Spotify may be called again after rl, which
+// sync (and resolve) respect until then.
+func RecordRateLimit(ctx context.Context, db *store.DB, rl *spotify.RateLimitError) error {
 	wait := rl.RetryAfter
 	if wait == 0 {
 		wait = time.Minute
@@ -255,7 +279,7 @@ func (s *Syncer) recordRateLimit(ctx context.Context, rl *spotify.RateLimitError
 		}
 	}
 	until := time.Now().Add(wait).UTC().Format(time.RFC3339)
-	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	return db.Tx(ctx, func(tx *sql.Tx) error {
 		if err := store.SetState(ctx, tx, "ratelimit.until", until); err != nil {
 			return err
 		}

@@ -33,8 +33,9 @@ type Server struct {
 	TrackSim     map[string][]Similar
 	Corrections  map[string]string // lower-cased name -> Last.fm spelling
 	Requests     []string
-	FailNext     []int // Last.fm error codes to return, in order
-	SingleObject bool  // render one-element lists as a bare object
+	FailNext     []int    // Last.fm error codes to return, in order
+	RawNext      []string // bodies to return as they are, after FailNext
+	SingleObject bool     // render one-element lists as a bare object
 }
 
 func New() *Server {
@@ -117,6 +118,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		code := s.FailNext[0]
 		s.FailNext = s.FailNext[1:]
 		writeError(w, code)
+		return
+	}
+	if len(s.RawNext) > 0 {
+		body := s.RawNext[0]
+		s.RawNext = s.RawNext[1:]
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(body))
 		return
 	}
 	name := artist

@@ -62,7 +62,7 @@ func defaultApp() (*app, error) {
 		stderr:         os.Stderr,
 		openBrowser:    openBrowser,
 		goos:           runtime.GOOS,
-		lastfmInterval: lastfm.New("").MinInterval,
+		lastfmInterval: lastfm.DefaultMinInterval,
 		executable:     os.Executable,
 		newLaunchd:     schedule.NewLaunchd,
 	}, nil

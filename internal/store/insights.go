@@ -96,7 +96,8 @@ type TagScore struct {
 	Score   float64 `json:"score"`
 	Artists int     `json:"artists"`
 	Example string  `json:"example_artists"`
-	Sources string  `json:"sources"`
+	// Sources are where the tag came from: "lastfm", "spotify" or both.
+	Sources []string `json:"sources"`
 }
 
 // artistTagsSQL gives the top three tags of artist alias a: Last.fm tags if
@@ -152,9 +153,11 @@ func topTags(ctx context.Context, q Querier, rng string, limit int, hint string)
 	var items []TagScore
 	for rows.Next() {
 		var t TagScore
-		if err := rows.Scan(&t.Tag, &t.Score, &t.Artists, &t.Example, &t.Sources); err != nil {
+		var sources string
+		if err := rows.Scan(&t.Tag, &t.Score, &t.Artists, &t.Example, &sources); err != nil {
 			return List[TagScore]{}, err
 		}
+		t.Sources = strings.Split(sources, ",")
 		items = append(items, t)
 	}
 	return NewList(items, total, hint), rows.Err()
@@ -368,7 +371,7 @@ func scanWeighted(rows *sql.Rows, tracks bool) ([]WeightedName, error) {
 			continue
 		}
 		if tracks {
-			out = append(out, WeightedName{Artist: second.String, Track: first.String, Weight: w})
+			out = append(out, WeightedName{Artist: second.String, Track: CleanTitle(first.String), Weight: w})
 		} else {
 			out = append(out, WeightedName{Artist: first.String, Weight: w})
 		}
