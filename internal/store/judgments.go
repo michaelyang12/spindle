@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // TagKinds are the vocabulary kinds, in display order.
@@ -26,6 +28,8 @@ type VocabTag struct {
 	Rank        *int     `json:"rank" yaml:"rank,omitempty"`
 	Description string   `json:"description" yaml:"description,omitempty"`
 	Aliases     []string `json:"aliases" yaml:"aliases,omitempty"`
+	// Replaces lists renamed tags that now resolve to this one.
+	Replaces []string `json:"replaces" yaml:"replaces,omitempty"`
 	// Uses counts subjects that currently carry the tag.
 	Uses int `json:"uses" yaml:"-"`
 	// RetiredAt and ReplacedBy are set on renamed or dropped tags, which only
@@ -49,16 +53,35 @@ type VocabError struct {
 
 func (e *VocabError) Error() string { return e.Msg }
 
-// NormalizeTag lower-cases a tag, reads "-" and "_" as spaces and collapses
-// whitespace, so "Late-Night" is "late night".
+// NormalizeTag lower-cases a tag (NFC), reads "-" and "_" as spaces and
+// collapses whitespace, so "Late-Night" is "late night".
 func NormalizeTag(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if r == '-' || r == '_' {
 			return ' '
 		}
 		return r
-	}, strings.ToLower(s))
+	}, strings.ToLower(norm.NFC.String(s)))
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// storedName normalizes a name given for an existing tag or alias. A name
+// stored before "-" and "_" read as spaces ("lo-fi") still matches as
+// written, so it can be used, renamed or removed.
+func storedName(ctx context.Context, q Querier, given string) (string, error) {
+	n := NormalizeTag(given)
+	raw := strings.Join(strings.Fields(strings.ToLower(norm.NFC.String(given))), " ")
+	if raw == n {
+		return n, nil
+	}
+	found, err := lookupString(ctx, q, `SELECT 1 FROM tag_vocab WHERE name = ?1 UNION ALL SELECT 1 FROM tag_alias WHERE alias = ?1`, n)
+	if err != nil || found != "" {
+		return n, err
+	}
+	if found, err = lookupString(ctx, q, `SELECT 1 FROM tag_vocab WHERE name = ?1 UNION ALL SELECT 1 FROM tag_alias WHERE alias = ?1`, raw); err != nil || found == "" {
+		return n, err
+	}
+	return raw, nil
 }
 
 var tagName = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} &']*$`)
@@ -100,13 +123,12 @@ const kindOrder = `CASE v.kind WHEN 'mood' THEN 0 WHEN 'energy' THEN 1 WHEN 'con
 
 // ListVocab returns the vocabulary by kind (TagKinds order), then energy
 // rank, then name. kind "" lists every kind; retired includes renamed and
-// dropped tags. A renamed tag's old name is listed among the new one's
-// aliases.
+// dropped tags. Replaces lists the old names of tags renamed into each.
 func ListVocab(ctx context.Context, q Querier, kind string, retired bool) ([]VocabTag, error) {
 	rows, err := q.QueryContext(ctx, `WITH uses AS (SELECT tag, count(*) AS n FROM current_tags GROUP BY tag)
 		SELECT v.name, v.kind, v.rank, coalesce(v.description, ''),
-			(SELECT json_group_array(x) FROM (SELECT alias AS x FROM tag_alias a WHERE a.tag = v.name
-				UNION SELECT r.name FROM tag_vocab r WHERE r.replaced_by = v.name ORDER BY 1)),
+			(SELECT json_group_array(alias) FROM (SELECT alias FROM tag_alias a WHERE a.tag = v.name ORDER BY alias)),
+			(SELECT json_group_array(name) FROM (SELECT r.name FROM tag_vocab r WHERE r.replaced_by = v.name ORDER BY r.name)),
 			coalesce(u.n, 0), coalesce(v.retired_at, ''), coalesce(v.replaced_by, '')
 		FROM tag_vocab v LEFT JOIN uses u ON u.tag = v.name
 		WHERE (?1 = '' OR v.kind = ?1) AND (?2 OR v.retired_at IS NULL)
@@ -119,8 +141,8 @@ func ListVocab(ctx context.Context, q Querier, kind string, retired bool) ([]Voc
 	for rows.Next() {
 		var v VocabTag
 		var rank sql.NullInt64
-		var aliases string
-		if err := rows.Scan(&v.Name, &v.Kind, &rank, &v.Description, &aliases, &v.Uses, &v.RetiredAt, &v.ReplacedBy); err != nil {
+		var aliases, replaces string
+		if err := rows.Scan(&v.Name, &v.Kind, &rank, &v.Description, &aliases, &replaces, &v.Uses, &v.RetiredAt, &v.ReplacedBy); err != nil {
 			return nil, err
 		}
 		if rank.Valid {
@@ -130,13 +152,16 @@ func ListVocab(ctx context.Context, q Querier, kind string, retired bool) ([]Voc
 		if err := json.Unmarshal([]byte(aliases), &v.Aliases); err != nil {
 			return nil, err
 		}
+		if err := json.Unmarshal([]byte(replaces), &v.Replaces); err != nil {
+			return nil, err
+		}
 		out = append(out, v)
 	}
 	return out, rows.Err()
 }
 
 // AddVocab adds a tag. Energy tags need a rank not used by another energy
-// tag; other kinds take none.
+// tag; other kinds take none. A retired tag of the same kind is revived.
 func AddVocab(ctx context.Context, db *DB, name, kind string, rank *int, description string) (VocabTag, error) {
 	name = NormalizeTag(name)
 	if err := checkTagName("tag", name); err != nil {
@@ -151,45 +176,73 @@ func AddVocab(ctx context.Context, db *DB, name, kind string, rank *int, descrip
 		return VocabTag{}, &InvalidError{Msg: "--rank only applies to energy tags"}
 	}
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
-		if err := nameFree(ctx, tx, name); err != nil {
+		use, oldKind, err := nameUse(ctx, tx, name)
+		if err != nil {
 			return err
 		}
-		if rank != nil {
-			taken, err := lookupString(ctx, tx, `SELECT name FROM tag_vocab WHERE kind = 'energy' AND rank = ? AND retired_at IS NULL`, *rank)
-			if err != nil {
-				return err
-			}
-			if taken != "" {
-				return &VocabError{Msg: fmt.Sprintf("energy rank %d is taken by %q", *rank, taken), Fix: "spindle vocab ls --kind energy"}
-			}
+		if use == "retired" && oldKind != kind {
+			return &VocabError{Msg: fmt.Sprintf("%q was a %s tag (retired); a retired name keeps its kind", name, oldKind), Fix: "spindle vocab ls --retired"}
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO tag_vocab (name, kind, rank, description, created_at) VALUES (?, ?, ?, ?, ?)`,
+		if use != "" && use != "retired" {
+			return nameTaken(name, use, oldKind)
+		}
+		if err := rankFree(ctx, tx, rank); err != nil {
+			return err
+		}
+		if use == "retired" {
+			_, err := tx.ExecContext(ctx, `UPDATE tag_vocab SET retired_at = NULL, replaced_by = NULL, rank = ?, description = coalesce(?, description) WHERE name = ?`,
+				rank, nullString(description), name)
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO tag_vocab (name, kind, rank, description, created_at) VALUES (?, ?, ?, ?, ?)`,
 			name, kind, rank, nullString(description), Now())
 		return err
 	})
-	return VocabTag{Name: name, Kind: kind, Rank: rank, Description: description, Aliases: []string{}}, err
+	return VocabTag{Name: name, Kind: kind, Rank: rank, Description: description, Aliases: []string{}, Replaces: []string{}}, err
 }
 
-// nameFree fails when name is already a tag (live or retired) or an alias.
-func nameFree(ctx context.Context, q Querier, name string) error {
-	var kind, retired string
-	err := q.QueryRowContext(ctx, `SELECT kind, coalesce(retired_at, '') FROM tag_vocab WHERE name = ?`, name).Scan(&kind, &retired)
-	switch {
-	case err == nil && retired != "":
-		return &VocabError{Msg: fmt.Sprintf("%q is a retired tag; pick another name", name), Fix: "spindle vocab ls"}
-	case err == nil:
-		return &VocabError{Msg: fmt.Sprintf("%q is already a %s tag", name, kind), Fix: "spindle vocab ls"}
-	case !errors.Is(err, sql.ErrNoRows):
-		return err
+func rankFree(ctx context.Context, q Querier, rank *int) error {
+	if rank == nil {
+		return nil
 	}
-	of, err := lookupString(ctx, q, `SELECT tag FROM tag_alias WHERE alias = ?`, name)
+	taken, err := lookupString(ctx, q, `SELECT name FROM tag_vocab WHERE kind = 'energy' AND rank = ? AND retired_at IS NULL`, *rank)
 	if err != nil {
 		return err
 	}
-	if of != "" {
-		return &VocabError{Msg: fmt.Sprintf("%q is already an alias of %q", name, of), Fix: "spindle vocab alias rm " + ShellQuote(name)}
+	if taken != "" {
+		return &VocabError{Msg: fmt.Sprintf("energy rank %d is taken by %q", *rank, taken), Fix: "spindle vocab ls --kind energy"}
 	}
 	return nil
+}
+
+// nameUse says what name is in the vocabulary: "" (free), "tag", "retired"
+// or "alias"; what is the tag's kind, or the tag an alias resolves to.
+func nameUse(ctx context.Context, q Querier, name string) (use, what string, err error) {
+	var kind, retired string
+	err = q.QueryRowContext(ctx, `SELECT kind, coalesce(retired_at, '') FROM tag_vocab WHERE name = ?`, name).Scan(&kind, &retired)
+	switch {
+	case err == nil && retired != "":
+		return "retired", kind, nil
+	case err == nil:
+		return "tag", kind, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return "", "", err
+	}
+	of, err := lookupString(ctx, q, `SELECT tag FROM tag_alias WHERE alias = ?`, name)
+	if err != nil || of == "" {
+		return "", "", err
+	}
+	return "alias", of, nil
+}
+
+func nameTaken(name, use, what string) error {
+	switch use {
+	case "alias":
+		return &VocabError{Msg: fmt.Sprintf("%q is already an alias of %q", name, what), Fix: "spindle vocab unalias " + ShellQuote(name)}
+	case "retired":
+		return &VocabError{Msg: fmt.Sprintf("%q is a retired %s tag", name, what), Fix: "spindle vocab add " + ShellQuote(name) + " --kind " + what}
+	}
+	return &VocabError{Msg: fmt.Sprintf("%q is already a %s tag", name, what), Fix: "spindle vocab ls"}
 }
 
 // AddAlias makes alias resolve to tag (itself a tag, an alias or a renamed
@@ -199,12 +252,18 @@ func AddAlias(ctx context.Context, db *DB, alias, tag string) (string, error) {
 	if err := checkTagName("alias", alias); err != nil {
 		return "", err
 	}
-	if err := checkTagName("tag", tag); err != nil {
-		return "", err
+	if strings.TrimSpace(tag) == "" {
+		return "", &InvalidError{Msg: "tag is empty"}
 	}
 	var target string
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
-		if err := nameFree(ctx, tx, alias); err != nil {
+		if use, what, err := nameUse(ctx, tx, alias); err != nil {
+			return err
+		} else if use != "" {
+			return nameTaken(alias, use, what)
+		}
+		tag, err := storedName(ctx, tx, tag)
+		if err != nil {
 			return err
 		}
 		r, ok, err := resolveTag(ctx, tx, tag)
@@ -230,14 +289,22 @@ func AddAlias(ctx context.Context, db *DB, alias, tag string) (string, error) {
 // RemoveAlias deletes an alias; judgments never store aliases, so nothing
 // else changes.
 func RemoveAlias(ctx context.Context, db *DB, alias string) (string, error) {
-	alias = NormalizeTag(alias)
 	var tag string
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
-		var err error
+		alias, err := storedName(ctx, tx, alias)
+		if err != nil {
+			return err
+		}
 		if tag, err = lookupString(ctx, tx, `SELECT tag FROM tag_alias WHERE alias = ?`, alias); err != nil {
 			return err
 		}
 		if tag == "" {
+			if into, err := lookupString(ctx, tx, `SELECT replaced_by FROM tag_vocab WHERE name = ?`, alias); err != nil {
+				return err
+			} else if into != "" {
+				return &VocabError{Msg: fmt.Sprintf("%q is not an alias but a tag renamed to %q, kept for its judgments", alias, into),
+					Fix: "spindle vocab add " + ShellQuote(alias) + " --kind <kind>"}
+			}
 			return &VocabError{Msg: fmt.Sprintf("%q is not an alias", alias), Fix: "spindle vocab ls"}
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM tag_alias WHERE alias = ?`, alias)
@@ -251,8 +318,12 @@ type VocabChange struct {
 	Tag string `json:"tag"`
 	// Action is renamed, merged (into an existing tag), deleted (never
 	// used) or retired (used, so kept in the history).
-	Action string `json:"action"`
-	Into   string `json:"into,omitempty"`
+	// OldName says what the old name is now: "alias" (it was never used, so
+	// it became an alias of the new tag) or "retired" (kept for its
+	// judgments, resolving to the new tag).
+	Action  string `json:"action"`
+	Into    string `json:"into,omitempty"`
+	OldName string `json:"old_name,omitempty"`
 	// Subjects counts subjects re-tagged or untagged, each with judgments.
 	Subjects int `json:"subjects"`
 }
@@ -265,7 +336,7 @@ func liveTag(ctx context.Context, q Querier, name string) (kind string, rank sql
 			return "", rank, desc, aerr
 		}
 		if of != "" {
-			return "", rank, desc, &VocabError{Msg: fmt.Sprintf("%q is an alias of %q, not a tag", name, of), Fix: "spindle vocab alias rm " + ShellQuote(name)}
+			return "", rank, desc, &VocabError{Msg: fmt.Sprintf("%q is an alias of %q, not a tag", name, of), Fix: "spindle vocab rename " + ShellQuote(of) + " " + ShellQuote(name) + " --reason <why>"}
 		}
 		return "", rank, desc, &VocabError{Msg: fmt.Sprintf("%q is not a tag in the vocabulary", name), Fix: "spindle vocab ls"}
 	}
@@ -295,53 +366,71 @@ func insertJudgment(ctx context.Context, tx *sql.Tx, s Subject, op, tag, reason,
 	return err
 }
 
-// RenameTag renames tag old to new, or merges it into new when new is an
-// existing tag of the same kind. Subjects carrying old get a remove of old
-// and an add of new (judgments, with reason); old is retired and resolves to
-// new from then on, and its aliases move to new.
+// RenameTag renames tag old to new, or merges it into new when new is a
+// tag of the same kind. Renaming to one of old's aliases swaps them; a
+// retired tag of the same kind is revived. Subjects carrying old get a
+// remove of old and an add of new (judgments, with reason), and old's
+// aliases move to new. A used old tag is retired and resolves to new; an
+// unused one becomes an alias of new (vocab unalias frees the name).
 func RenameTag(ctx context.Context, db *DB, old, new, reason string) (VocabChange, error) {
-	old, new = NormalizeTag(old), NormalizeTag(new)
+	new = NormalizeTag(new)
 	if err := checkTagName("tag", new); err != nil {
 		return VocabChange{}, err
-	}
-	if old == new {
-		return VocabChange{}, &InvalidError{Msg: "the new name is the same as the old one"}
 	}
 	if strings.TrimSpace(reason) == "" {
 		return VocabChange{}, &InvalidError{Msg: "--reason is required"}
 	}
-	ch := VocabChange{Tag: old, Into: new, Action: "renamed"}
+	ch := VocabChange{Into: new, Action: "renamed"}
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
+		old, err := storedName(ctx, tx, old)
+		if err != nil {
+			return err
+		}
+		ch.Tag = old
+		if old == new {
+			return &InvalidError{Msg: "the new name is the same as the old one"}
+		}
 		kind, rank, desc, err := liveTag(ctx, tx, old)
 		if err != nil {
 			return err
 		}
-		newKind, _, _, err := liveTag(ctx, tx, new)
-		var ve *VocabError
+		use, what, err := nameUse(ctx, tx, new)
+		if err != nil {
+			return err
+		}
 		switch {
-		case err == nil && newKind != kind:
-			return &VocabError{Msg: fmt.Sprintf("%q is a %s tag and %q a %s tag; only tags of one kind merge", old, kind, new, newKind), Fix: "spindle vocab ls"}
-		case err == nil:
-			ch.Action = "merged"
-		case errors.As(err, &ve):
-			if err := nameFree(ctx, tx, new); err != nil {
+		case use == "alias" && what == old:
+			if _, err := tx.ExecContext(ctx, `DELETE FROM tag_alias WHERE alias = ?`, new); err != nil {
 				return err
 			}
-		default:
+			use = ""
+		case use == "alias":
+			return nameTaken(new, use, what)
+		case (use == "tag" || use == "retired") && what != kind:
+			return &VocabError{Msg: fmt.Sprintf("%q is a %s tag and %q a %s tag; only tags of one kind merge", old, kind, new, what), Fix: "spindle vocab ls"}
+		case use == "tag":
+			ch.Action = "merged"
+		}
+		used, err := lookupString(ctx, tx, `SELECT 1 FROM judgments WHERE tag = ? LIMIT 1`, old)
+		if err != nil {
 			return err
 		}
 		now := Now()
+		// Retiring old first frees its energy rank for new.
 		if _, err := tx.ExecContext(ctx, `UPDATE tag_vocab SET retired_at = ? WHERE name = ?`, now, old); err != nil {
 			return err
 		}
-		if ch.Action == "renamed" {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO tag_vocab (name, kind, rank, description, created_at) VALUES (?, ?, ?, ?, ?)`,
-				new, kind, rank, desc, now); err != nil {
-				return err
-			}
+		switch use {
+		case "retired":
+			_, err = tx.ExecContext(ctx, `UPDATE tag_vocab SET retired_at = NULL, replaced_by = NULL, rank = ?, description = coalesce(description, ?) WHERE name = ?`, rank, desc, new)
+		case "":
+			_, err = tx.ExecContext(ctx, `INSERT INTO tag_vocab (name, kind, rank, description, created_at) VALUES (?, ?, ?, ?, ?)`, new, kind, rank, desc, now)
+		}
+		if err != nil {
+			return err
 		}
 		for _, stmt := range []string{
-			`UPDATE tag_vocab SET replaced_by = ?1 WHERE name = ?2 OR replaced_by = ?2`,
+			`UPDATE tag_vocab SET replaced_by = ?1 WHERE replaced_by = ?2`,
 			`UPDATE tag_alias SET tag = ?1 WHERE tag = ?2`,
 		} {
 			if _, err := tx.ExecContext(ctx, stmt, new, old); err != nil {
@@ -371,7 +460,17 @@ func RenameTag(ctx context.Context, db *DB, old, new, reason string) (VocabChang
 			}
 		}
 		ch.Subjects = len(subs)
-		return nil
+		if used != "" {
+			ch.OldName = "retired"
+			_, err = tx.ExecContext(ctx, `UPDATE tag_vocab SET replaced_by = ? WHERE name = ?`, new, old)
+			return err
+		}
+		ch.OldName = "alias"
+		if _, err := tx.ExecContext(ctx, `DELETE FROM tag_vocab WHERE name = ?`, old); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO tag_alias (alias, tag, created_at) VALUES (?, ?, ?)`, old, new, now)
+		return err
 	})
 	return ch, err
 }
@@ -380,12 +479,16 @@ func RenameTag(ctx context.Context, db *DB, old, new, reason string) (VocabChang
 // is deleted with its aliases; a used one is removed from every subject
 // carrying it (judgments, with reason) and kept, retired, for the history.
 func RetireTag(ctx context.Context, db *DB, tag, reason string) (VocabChange, error) {
-	tag = NormalizeTag(tag)
 	if strings.TrimSpace(reason) == "" {
 		return VocabChange{}, &InvalidError{Msg: "--reason is required"}
 	}
-	ch := VocabChange{Tag: tag, Action: "deleted"}
+	ch := VocabChange{Action: "deleted"}
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
+		tag, err := storedName(ctx, tx, tag)
+		if err != nil {
+			return err
+		}
+		ch.Tag = tag
 		if _, _, _, err := liveTag(ctx, tx, tag); err != nil {
 			return err
 		}
@@ -397,6 +500,11 @@ func RetireTag(ctx context.Context, db *DB, tag, reason string) (VocabChange, er
 			return err
 		}
 		if used == "" {
+			// Old names renamed into the tag stay retired, now without a
+			// replacement.
+			if _, err := tx.ExecContext(ctx, `UPDATE tag_vocab SET replaced_by = NULL WHERE replaced_by = ?`, tag); err != nil {
+				return err
+			}
 			_, err := tx.ExecContext(ctx, `DELETE FROM tag_vocab WHERE name = ?`, tag)
 			return err
 		}
@@ -469,9 +577,14 @@ func LookupTags(ctx context.Context, q Querier, names []string) ([]ResolvedTag, 
 	var out []ResolvedTag
 	var unknown []string
 	for _, given := range names {
-		n := NormalizeTag(given)
-		if err := checkTagName("tag", n); err != nil {
+		n, err := storedName(ctx, q, given)
+		if err != nil {
 			return nil, err
+		}
+		if n == NormalizeTag(given) {
+			if err := checkTagName("tag", n); err != nil {
+				return nil, err
+			}
 		}
 		r, ok, err := resolveTag(ctx, q, n)
 		if err != nil {
@@ -527,7 +640,7 @@ func suggest(ctx context.Context, q Querier, u string) ([]string, error) {
 		if isDesc {
 			for _, phrase := range strings.Split(word, ",") {
 				if NormalizeTag(phrase) == u {
-					cands = append(cands, scored{tag, 2})
+					cands = append(cands, scored{tag, 3})
 				}
 			}
 			continue
@@ -550,18 +663,19 @@ func suggest(ctx context.Context, q Querier, u string) ([]string, error) {
 }
 
 // closeness scores how near an unknown word u is to a known word w (lower is
-// nearer). Containment only counts by whole words ("deep house" and
-// "house") or as a short stem ("funky" and "funk"), so "mellow" is not
-// "low"; otherwise the edit distance must be small for the length, word by
-// word when both have the same number of words ("trip hop" is not
-// "hip hop").
+// nearer). Equal apart from spaces ("work out") is nearest. Containment
+// only counts as a short stem ("funky" and "funk") or by whole words ("deep
+// house" and "house", scored below typos), so "mellow" is not "low";
+// otherwise the edit distance must be small for the length, word by word
+// when both have the same number of words ("trip hop" is not "hip hop"),
+// and short words keep their first letter ("punk" is not "funk").
 func closeness(u, w string) (int, bool) {
-	if u == w {
+	if u == w || strings.ReplaceAll(u, " ", "") == strings.ReplaceAll(w, " ", "") {
 		return 0, true
 	}
 	uw, ww := strings.Fields(u), strings.Fields(w)
 	if containsWords(uw, ww) || containsWords(ww, uw) {
-		return 1, true
+		return 2, true
 	}
 	short, long := u, w
 	if len(short) > len(long) {
@@ -574,15 +688,27 @@ func closeness(u, w string) (int, bool) {
 	if len(uw) == len(ww) && len(uw) > 1 {
 		total := 0
 		for i := range uw {
-			d := editDistance(uw[i], ww[i])
-			if d > maxEdits(uw[i]) {
+			d, ok := typo(uw[i], ww[i])
+			if !ok {
 				return 0, false
 			}
 			total += d
 		}
 		return total, true
 	}
+	return typo(u, w)
+}
+
+// typo reports whether u may be a misspelling of w, and how far off it is.
+func typo(u, w string) (int, bool) {
 	d := editDistance(u, w)
+	if d == 0 {
+		return 0, true
+	}
+	ur, wr := []rune(u), []rune(w)
+	if len(ur) <= 5 && len(wr) > 0 && ur[0] != wr[0] {
+		return 0, false
+	}
 	return d, d <= maxEdits(u)
 }
 

@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -193,8 +194,36 @@ func TestRenameKeepsEnergyScale(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO judgments (subject_type, subject_id, op, tag, created_at) VALUES ('track', 'x', 'add', 'peak', 'now')`); err == nil {
 		t.Fatal("a retired tag was added")
 	}
-	if _, err := store.AddVocab(ctx, db, "peak", "energy", ptr(50), ""); err == nil {
-		t.Fatal("a retired name was reused")
+	if _, err := store.AddVocab(ctx, db, "peak", "mood", nil, ""); err == nil {
+		t.Fatal("a retired energy name came back as a mood")
+	}
+	if _, err := store.AddVocab(ctx, db, "peak", "energy", ptr(40), ""); err == nil {
+		t.Fatal("revived onto a taken rank")
+	}
+	if _, err := store.AddVocab(ctx, db, "peak", "energy", ptr(50), ""); err != nil {
+		t.Fatalf("revive: %v", err)
+	}
+	if tags, err := store.LookupTags(ctx, db, []string{"peak"}); err != nil || tags[0].Name != "peak" {
+		t.Fatalf("revived tag = %+v, %v", tags, err)
+	}
+
+	ch, err = store.RenameTag(ctx, db, "low", "quiet", "softer word")
+	if err != nil || ch.OldName != "alias" {
+		t.Fatalf("unused rename = %+v, %v", ch, err)
+	}
+	if _, err := store.RenameTag(ctx, db, "quiet", "low", "undo"); err != nil {
+		t.Fatalf("rename to its own alias: %v", err)
+	}
+	vocab, _ = store.ListVocab(ctx, db, "energy", false)
+	if vocab[0].Name != "low" || *vocab[0].Rank != 10 || len(vocab[0].Aliases) != 1 || vocab[0].Aliases[0] != "quiet" {
+		t.Fatalf("after renaming back = %+v", vocab[0])
+	}
+	// A tag renamed into another can be dropped (its old name stays retired).
+	if _, err := store.RenameTag(ctx, db, "max", "loudest", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if ch, err := store.RetireTag(ctx, db, "loudest", "x"); err != nil || ch.Action != "retired" {
+		t.Fatalf("retire renamed = %+v, %v", ch, err)
 	}
 }
 
@@ -220,5 +249,34 @@ func TestResolveAlbum(t *testing.T) {
 	}
 	if s, err := store.ResolveSubject(ctx, db, "album", "Live - 1975"); err != nil || s.ID != fakespotify.AlbumConTodo {
 		t.Fatalf("title with a dash = %+v, %v", s, err)
+	}
+}
+
+func TestLegacyNamesAndNormalization(t *testing.T) {
+	ctx := context.Background()
+	db := openTemp(t)
+	if _, err := db.Exec(`INSERT INTO tag_vocab (name, kind, created_at) VALUES ('lo-fi', 'genre', 'now')`); err != nil {
+		t.Fatal(err)
+	}
+	tags, err := store.LookupTags(ctx, db, []string{"Lo-Fi"})
+	if err != nil || tags[0].Name != "lo-fi" {
+		t.Fatalf("legacy name = %+v, %v", tags, err)
+	}
+	if _, err := store.RenameTag(ctx, db, "lo-fi", "lofi", "normalize"); err != nil {
+		t.Fatalf("rename legacy: %v", err)
+	}
+	if store.NormalizeTag("Cafe\u0301") != "café" {
+		t.Fatalf("NFC = %q", store.NormalizeTag("Cafe\u0301"))
+	}
+	for u, want := range map[string]string{"punk": "", "work-out": "workout"} {
+		_, err := store.LookupTags(ctx, db, []string{u})
+		var ue *store.UnknownTagError
+		if !errors.As(err, &ue) {
+			t.Fatalf("%s: %v", u, err)
+		}
+		sug := ue.Suggestions[store.NormalizeTag(u)]
+		if want == "" && slices.Contains(sug, "funk") || want != "" && (len(sug) == 0 || sug[0] != want) {
+			t.Errorf("%s -> %v", u, sug)
+		}
 	}
 }

@@ -32,7 +32,8 @@ func stripType(typ, ref string) string {
 }
 
 func (a *app) showAlbumCmd() *cobra.Command {
-	return &cobra.Command{
+	var limit int
+	cmd := &cobra.Command{
 		Use:   "album <ref>",
 		Short: "Show an album: artists, release, saved date, its tracks stored locally, tags and notes",
 		Args:  cobra.ExactArgs(1),
@@ -46,7 +47,7 @@ func (a *app) showAlbumCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			al, err := store.GetAlbum(ctx, db, id)
+			al, err := store.GetAlbum(ctx, db, id, limit, limitHint)
 			if err != nil {
 				return err
 			}
@@ -68,17 +69,19 @@ func (a *app) showAlbumCmd() *cobra.Command {
 				"tags", judgedTags(al.Tags),
 			)
 			a.printNotes(al.Notes)
-			if len(al.Tracks) > 0 {
+			if al.Tracks.Total > 0 {
 				fmt.Fprintln(a.stdout)
-				rows := make([][]string, len(al.Tracks))
-				for i, t := range al.Tracks {
+				rows := make([][]string, len(al.Tracks.Items))
+				for i, t := range al.Tracks.Items {
 					rows[i] = []string{t.ID, t.Name}
 				}
-				a.printTable([]string{"TRACK_ID", "NAME"}, rows)
+				a.printRows([]string{"TRACK_ID", "NAME"}, rows, al.Tracks.Total, limitHint)
 			}
 			return nil
 		},
 	}
+	addLimitFlag(cmd, &limit)
+	return cmd
 }
 
 func (a *app) showTrackCmd() *cobra.Command {

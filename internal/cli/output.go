@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -155,6 +157,56 @@ func usageError(cmd *cobra.Command, err error) error {
 	return &cliError{err: err, fix: cmd.CommandPath() + " --help", code: exitUsage}
 }
 
+// problem is one bad argument, stdin line, JSON line or plan op of a batch.
+type problem struct {
+	Where string `json:"where"`
+	Error string `json:"error"`
+	Fix   string `json:"fix,omitempty"`
+	// Candidates are type-prefixed IDs with labels ("track:ID (label)").
+	Candidates []string `json:"candidates,omitempty"`
+	// Suggestions maps each unknown tag to the closest vocabulary tags.
+	Suggestions map[string][]string `json:"suggestions,omitempty"`
+}
+
+// newProblem describes err at where, keeping ambiguous candidates and tag
+// suggestions structured.
+func newProblem(where string, err error) problem {
+	p := problem{Where: where, Error: err.Error()}
+	var amb *store.AmbiguousError
+	var ut *store.UnknownTagError
+	var ce *cliError
+	if errors.As(err, &ce) && ce.code != exitUsage {
+		p.Fix = ce.fix
+	}
+	if errors.As(err, &amb) {
+		for _, c := range amb.Candidates {
+			p.Candidates = append(p.Candidates, amb.Kind+":"+c.ID+" ("+c.Label+")")
+		}
+	}
+	if errors.As(err, &ut) {
+		p.Suggestions = ut.Suggestions
+	}
+	return p
+}
+
+// batchError reports every bad item of a batch at once.
+type batchError struct {
+	msg      string
+	problems []problem
+	fix      string
+	note     string
+	code     int
+}
+
+func (e *batchError) Error() string {
+	var b strings.Builder
+	b.WriteString(e.msg)
+	for _, p := range e.problems {
+		b.WriteString("\n  " + p.Where + ": " + p.Error)
+	}
+	return b.String()
+}
+
 type errorJSON struct {
 	Error      string            `json:"error"`
 	Fix        string            `json:"fix,omitempty"`
@@ -162,7 +214,9 @@ type errorJSON struct {
 	Candidates []store.Candidate `json:"candidates,omitempty"`
 	// Suggestions maps each unknown tag to the closest vocabulary tags.
 	Suggestions map[string][]string `json:"suggestions,omitempty"`
-	Code        int                 `json:"exit_code"`
+	// Problems lists every bad item when a batch was refused.
+	Problems []problem `json:"problems,omitempty"`
+	Code     int       `json:"exit_code"`
 }
 
 // explain maps an error to the command that fixes it, a note, candidates to
@@ -179,7 +233,10 @@ func explain(err error, cmdPath string) errorJSON {
 	var rl *spotify.RateLimitError
 	var ae *spotify.APIError
 	var lrl *lastfm.RateLimitError
+	var be *batchError
 	switch {
+	case errors.As(err, &be):
+		out.Error, out.Problems, out.Fix, out.Note, out.Code = be.msg, be.problems, be.fix, be.note, be.code
 	case errors.As(err, &ce):
 		out.Fix, out.Note = ce.fix, ce.note
 		if ce.code != 0 {
@@ -303,6 +360,20 @@ func (a *app) printError(err error, cmdPath string) int {
 	line("error: %s", e.Error)
 	for _, c := range e.Candidates {
 		line("  %s  %s", c.ID, c.Label)
+	}
+	for _, p := range e.Problems {
+		line("  %s: %s", p.Where, p.Error)
+		for _, c := range p.Candidates {
+			line("      %s", c)
+		}
+		for _, t := range slices.Sorted(maps.Keys(p.Suggestions)) {
+			if sug := p.Suggestions[t]; len(sug) > 0 {
+				line("      %s: did you mean %s?", t, strings.Join(sug, ", "))
+			}
+		}
+		if p.Fix != "" {
+			line("      fix: %s", p.Fix)
+		}
 	}
 	if e.Note != "" {
 		line("note: %s", e.Note)

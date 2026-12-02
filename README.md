@@ -114,7 +114,7 @@ spindle tag add artist:Bonobo artist:Tycho electronic --reason "downtempo electr
 spindle tag rm spotify:track:6Ga9n1uOhK1T1F1oTeNFMw dinner --reason "too sparse"
 spindle tag apply judgments.jsonl           # per-subject changes, all or nothing
 spindle tag ls workout --energy high..peak --not sleep --sort affinity
-spindle note artist:Khruangbin "best as a late-night backdrop"
+spindle note artist:Khruangbin artist:Bonobo "best as a late-night backdrop"
 spindle vocab add bittersweet --kind mood   # or: spindle vocab alias groovy funk
 spindle vocab rename euphoric playful --reason "too close to tell apart"
 spindle export -o judgments.yaml            # vocabulary and full history
@@ -137,8 +137,14 @@ spindle export -o judgments.yaml            # vocabulary and full history
   spaces (`late-night` is `late night`). Quote multi-word tags and `r&b` in
   the shell.
 - `vocab rename` re-tags every subject (with judgments) and keeps the old
-  name resolving; `vocab rm` deletes a tag never used, or removes a used one
-  from its subjects and retires it. History is never rewritten.
+  name resolving: as an alias when the tag was never used (`vocab unalias`
+  frees the name), otherwise as a retired tag. `vocab rm` deletes a tag never
+  used, or removes a used one from its subjects and retires it. `vocab add`
+  revives a retired name (same kind); `vocab ls --retired` lists them.
+  History is never rewritten.
+- Batches (several subjects, stdin, `tag apply`) are all or nothing; with
+  `--json` a refused batch lists every bad item under `problems`, with its
+  candidates and tag suggestions.
 
 The seed vocabulary is a starting proposal:
 

@@ -66,8 +66,10 @@ type TagCoverage struct {
 	Energy     int `json:"energy"`
 	Context    int `json:"context"`
 	Genre      int `json:"genre"`
-	// Subjects counts everything tagged, of any type.
-	Subjects int `json:"subjects"`
+	// Subjects counts everything tagged, of any type; ByType splits it by
+	// subject type.
+	Subjects int            `json:"subjects"`
+	ByType   map[string]int `json:"subjects_by_type"`
 }
 
 type valueKind int
@@ -233,6 +235,27 @@ func BuildProfile(ctx context.Context, q Querier, n int) (*Profile, error) {
 			count(CASE WHEN instr(kinds, 'context') THEN 1 END), count(CASE WHEN instr(kinds, 'genre') THEN 1 END),
 			(SELECT count(*) FROM (SELECT DISTINCT subject_type, subject_id FROM ct))
 		FROM liked`).Scan(&c.LikedSongs, &c.Tagged, &c.Mood, &c.Energy, &c.Context, &c.Genre, &c.Subjects); err != nil {
+		return nil, err
+	}
+	c.ByType = map[string]int{}
+	for _, t := range SubjectTypes {
+		c.ByType[t] = 0
+	}
+	rows, err := q.QueryContext(ctx, `SELECT subject_type, count(DISTINCT subject_id) FROM current_tags GROUP BY subject_type`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var typ string
+		var n int
+		if err := rows.Scan(&typ, &n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		c.ByType[typ] = n
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	gaps, err := PlayGaps(ctx, q)

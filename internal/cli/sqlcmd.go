@@ -111,10 +111,14 @@ stdin, such as spindle tag add - and spindle resolve -.`,
 	}
 	addLimitFlag(cmd, &limit)
 	cmd.Flags().BoolVar(&raw, "raw", false, "print rows as tab-separated lines with no header, footer or default limit")
-	cmd.PreRun = func(cmd *cobra.Command, _ []string) {
+	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		if raw && a.jsonOut {
+			return usageError(cmd, errors.New("--raw and --json are separate formats; pick one"))
+		}
 		if raw && !cmd.Flags().Changed("limit") {
 			limit = 0
 		}
+		return nil
 	}
 	return cmd
 }

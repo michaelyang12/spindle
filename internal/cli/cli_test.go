@@ -1354,7 +1354,7 @@ func TestTagNoteVocabExport(t *testing.T) {
 	}
 	r = e.fail("tag", "add", "track:a", "warm", "--reason", "my reason")
 	if r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle tag add track:<one of the candidate IDs> warm --reason 'my reason'") ||
-		!strings.Contains(r.stderr, "track:"+fakespotify.TrackMaria) {
+		strings.Count(r.stderr, fakespotify.TrackMaria) != 1 {
 		t.Fatalf("ambiguous subject: %s", r.stderr)
 	}
 
@@ -1427,7 +1427,7 @@ func TestTagNoteVocabExport(t *testing.T) {
 not json
 `
 	r = e.fail("tag", "apply", "-")
-	if !strings.Contains(r.stderr, "3 of 4 lines have problems") || !strings.Contains(r.stderr, "line 2: not in the tag vocabulary: dremy (dremy: did you mean dreamy?)") ||
+	if !strings.Contains(r.stderr, "3 of 4 lines have problems") || !strings.Contains(r.stderr, "line 2: not in the tag vocabulary: dremy\n      dremy: did you mean dreamy?") ||
 		!strings.Contains(r.stderr, "line 3: a reason is required") || !strings.Contains(r.stderr, "line 4: not a JSON object") {
 		t.Fatalf("apply problems: %s", r.stderr)
 	}
@@ -1542,9 +1542,10 @@ not json
 	}
 	var vocab struct {
 		Items []struct {
-			Name    string   `json:"name"`
-			Aliases []string `json:"aliases"`
-			Uses    int      `json:"uses"`
+			Name     string   `json:"name"`
+			Aliases  []string `json:"aliases"`
+			Replaces []string `json:"replaces"`
+			Uses     int      `json:"uses"`
 		} `json:"items"`
 	}
 	e.jsonOK(&vocab, "vocab", "ls")
@@ -1555,7 +1556,7 @@ not json
 				t.Fatalf("calm = %+v", v)
 			}
 		case "after hours":
-			if !slices.Contains(v.Aliases, "late night") || !slices.Contains(v.Aliases, "night") || v.Uses != 2 {
+			if !slices.Contains(v.Replaces, "late night") || !slices.Contains(v.Aliases, "night") || v.Uses != 2 {
 				t.Fatalf("after hours = %+v", v)
 			}
 		case "late night", "dreamy", "simmering", "euphoric":
@@ -1585,7 +1586,11 @@ not json
 			retired[v.Name] = v.ReplacedBy
 		}
 	}
-	if retired["late night"] != "after hours" || retired["euphoric"] != "playful" || retired["dreamy"] != "" || len(retired) != 3 {
+	merged := false
+	for _, v := range exp.Vocab {
+		merged = merged || v.Name == "playful" && slices.Contains(v.Aliases, "euphoric")
+	}
+	if retired["late night"] != "after hours" || retired["dreamy"] != "" || len(retired) != 2 || !merged {
 		t.Fatalf("retired tags in export = %v", retired)
 	}
 	path := filepath.Join(t.TempDir(), "judgments.json")
@@ -1744,5 +1749,127 @@ func TestResolveKeepsResultsOnRateLimit(t *testing.T) {
 	}
 	if r := e.fail("resolve", "Leon Bridges - Coming Home"); r.code != exitRateLimit || !strings.Contains(r.stderr, "not calling Spotify") {
 		t.Fatalf("back-off not recorded: %d %s", r.code, r.stderr)
+	}
+}
+
+func TestVocabMaintenanceAndBatchErrors(t *testing.T) {
+	e := newCLI(t)
+
+	// The vocabulary can be maintained before the first sync.
+	r := e.fail("vocab", "add", "chill", "--kind", "mood")
+	if !strings.Contains(r.stderr, "fix: spindle vocab unalias chill") {
+		t.Fatalf("alias clash fix: %s", r.stderr)
+	}
+	var vc store.VocabChange
+	e.jsonOK(&vc, "vocab", "rename", "latin", "latin american", "--reason", "clearer")
+	if vc.OldName != "alias" {
+		t.Fatalf("unused rename = %+v", vc)
+	}
+	e.jsonOK(&vc, "vocab", "rm", "latin american", "--reason", "not needed")
+	if vc.Action != "deleted" {
+		t.Fatalf("rm after rename = %+v", vc)
+	}
+	e.ok("vocab", "add", "latin", "--kind", "genre")
+	e.jsonOK(&vc, "vocab", "rename", "calm", "chill", "--reason", "the word people use")
+	if vc.Action != "renamed" {
+		t.Fatalf("rename to own alias = %+v", vc)
+	}
+	out := e.ok("vocab", "ls", "--kind", "mood")
+	if !regexp.MustCompile(`chill\s+\d*\s*0\s+.*\bcalm\b`).MatchString(out) {
+		t.Fatalf("swapped alias:\n%s", out)
+	}
+	if r := e.fail("sql", "--raw", "--json", "SELECT 1"); r.code != exitUsage {
+		t.Fatalf("--raw --json: %s", r.stderr)
+	}
+
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	if r := e.fail("tag", "add", "-", "-", "warm", "--reason", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "may be given once") {
+		t.Fatalf("stdin twice: %s", r.stderr)
+	}
+	var ej errorJSON
+	r = e.fail("tag", "add", "track:a", "album:Nothing Here", "artist:Bonobo", "warm", "--reason", "x", "--json")
+	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || len(ej.Problems) != 2 || ej.Problems[0].Where != "argument 1" ||
+		!strings.HasPrefix(ej.Problems[0].Candidates[0], "track:") || !strings.Contains(ej.Problems[0].Fix, "track:<one of the candidate IDs>") ||
+		ej.Problems[1].Where != "argument 2" || ej.Code != exitNotFound {
+		t.Fatalf("batch subject errors: %s", r.stderr)
+	}
+	e.stdin = `{"subject": "artist:Bonobo", "add": ["warm"], "reason": "x"} trailing` + "\n"
+	if r := e.fail("tag", "apply"); !strings.Contains(r.stderr, "more than one JSON value") {
+		t.Fatalf("trailing content: %s", r.stderr)
+	}
+	e.ok("note", "artist:Bonobo", "artist:Khruangbin", "evening listening")
+	if r := e.fail("note", "artist:Bonobo", "evening", "listening"); r.code != exitUsage || !strings.Contains(r.stderr, "comes last") {
+		t.Fatalf("unquoted note: %s", r.stderr)
+	}
+	e.ok("tag", "add", "artist:Bonobo", "high", "--reason", "x")
+	e.ok("tag", "add", "artist:Khruangbin", "low", "--reason", "x")
+	var ls struct {
+		Total int `json:"total"`
+	}
+	e.jsonOK(&ls, "tag", "ls", "--any", "high,peak")
+	if ls.Total != 1 {
+		t.Fatalf("--any list = %+v", ls)
+	}
+	e.jsonOK(&ls, "tag", "ls", "--energy", "peak..low")
+	if ls.Total != 2 {
+		t.Fatalf("reversed range = %+v", ls)
+	}
+	var al struct {
+		Tracks store.List[store.Ref] `json:"tracks"`
+	}
+	e.jsonOK(&al, "show", "album", "album:"+fakespotify.AlbumConTodo, "--limit", "1")
+	if al.Tracks.Shown != 1 || al.Tracks.Total < 1 {
+		t.Fatalf("show album tracks = %+v", al.Tracks)
+	}
+	var prof struct {
+		Coverage store.TagCoverage `json:"tag_coverage"`
+	}
+	e.jsonOK(&prof, "profile")
+	if prof.Coverage.ByType["artist"] != 2 || prof.Coverage.ByType["track"] != 0 {
+		t.Fatalf("coverage by type = %+v", prof.Coverage)
+	}
+}
+
+// TestFixCommandsExist checks that every fix written in the source starts
+// with a real command (and subcommand, for command groups).
+func TestFixCommandsExist(t *testing.T) {
+	root := (&app{}).rootCmd()
+	files, err := filepath.Glob("../*/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lit := regexp.MustCompile(`"spindle ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?`)
+	checked := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n, line := range strings.Split(string(data), "\n") {
+			if !strings.Contains(strings.ToLower(line), "fix") {
+				continue
+			}
+			for _, m := range lit.FindAllStringSubmatch(line, -1) {
+				cmd, rest, err := root.Find([]string{m[1]})
+				if err != nil || cmd == root || len(rest) > 0 {
+					t.Errorf("%s:%d: no command %q", f, n+1, m[1])
+					continue
+				}
+				if cmd.HasSubCommands() && m[2] != "" {
+					if sub, _, err := cmd.Find([]string{m[2]}); err != nil || sub == cmd {
+						t.Errorf("%s:%d: no command %q %q", f, n+1, m[1], m[2])
+					}
+				}
+				checked++
+			}
+		}
+	}
+	if checked < 30 {
+		t.Fatalf("only %d fix commands found; is the pattern stale?", checked)
 	}
 }

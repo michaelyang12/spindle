@@ -97,6 +97,9 @@ func readLines(r io.Reader) ([]string, []int, error) {
 // ambiguous name. Every bad subject is reported, with its stdin line.
 func subjects(cmd *cobra.Command, db *store.DB, args []string, retry func(subject string) string) ([]store.Subject, error) {
 	var refs, where []string
+	if stdins := len(slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s != "-" })); stdins > 1 {
+		return nil, usageError(cmd, errors.New("- (stdin) may be given once"))
+	}
 	for i, arg := range args {
 		if arg != "-" {
 			refs, where = append(refs, arg), append(where, "argument "+strconv.Itoa(i+1))
@@ -114,11 +117,20 @@ func subjects(cmd *cobra.Command, db *store.DB, args []string, retry func(subjec
 		}
 	}
 	var out []store.Subject
-	var errs []error
+	var problems []problem
+	var first error
+	code := exitNotFound
 	for i, r := range refs {
 		s, err := parseSubject(cmd, db, r)
 		if err != nil {
-			errs = append(errs, subjectError(err, where[i], len(refs) > 1, retry))
+			err = subjectError(err, retry)
+			if first == nil {
+				first = err
+			}
+			if ce := (*cliError)(nil); errors.As(err, &ce) && ce.code == exitUsage {
+				code = exitUsage
+			}
+			problems = append(problems, newProblem(where[i], err))
 			continue
 		}
 		if !slices.Contains(out, s) {
@@ -126,27 +138,21 @@ func subjects(cmd *cobra.Command, db *store.DB, args []string, retry func(subjec
 		}
 	}
 	switch {
-	case len(errs) == 1:
-		return nil, errs[0]
-	case len(errs) > 1:
-		return nil, &cliError{err: fmt.Errorf("%d subjects could not be used; nothing was recorded:\n%w", len(errs), errors.Join(errs...)),
-			fix: "spindle find <name>", note: "fix or drop those lines, then rerun", code: exitNotFound}
+	case len(problems) == 0:
+		return out, nil
+	case len(refs) == 1:
+		return nil, first
 	}
-	return out, nil
+	return nil, &batchError{msg: fmt.Sprintf("%d of %d subjects could not be used; nothing was recorded", len(problems), len(refs)),
+		problems: problems, fix: "spindle find <name>", note: "fix or drop those subjects, then rerun", code: code}
 }
 
-func subjectError(err error, where string, many bool, retry func(string) string) error {
+// subjectError gives an ambiguous name the command to rerun with one of the
+// candidates.
+func subjectError(err error, retry func(string) string) error {
 	var amb *store.AmbiguousError
 	if errors.As(err, &amb) {
-		labels := make([]string, len(amb.Candidates))
-		for i, c := range amb.Candidates {
-			labels[i] = amb.Kind + ":" + c.ID + " (" + c.Label + ")"
-		}
-		err = &cliError{err: fmt.Errorf("%w: %s", err, strings.Join(labels, "; ")),
-			fix: retry(amb.Kind + ":<one of the candidate IDs>"), code: exitNotFound}
-	}
-	if many {
-		return &cliError{err: fmt.Errorf("%s: %w", where, err), fix: "spindle find <name>", code: exitNotFound}
+		return &cliError{err: err, fix: retry(amb.Kind + ":<one of the candidate IDs>"), code: exitNotFound}
 	}
 	return err
 }
@@ -304,7 +310,7 @@ Otherwise every change is recorded in one transaction.
 			}
 			ctx := cmd.Context()
 			var ops []store.TagOp
-			var problems []string
+			var problems []problem
 			aliases := map[string]string{}
 			notFound := true
 			bad := func(n int, err error) {
@@ -314,28 +320,17 @@ Otherwise every change is recorded in one transaction.
 				if !errors.As(err, &nf) && !errors.As(err, &amb) && !errors.As(err, &ut) {
 					notFound = false
 				}
-				msg := err.Error()
-				if errors.As(err, &ut) {
-					for _, t := range ut.Tags {
-						if sug := ut.Suggestions[t]; len(sug) > 0 {
-							msg += fmt.Sprintf(" (%s: did you mean %s?)", t, strings.Join(sug, ", "))
-						}
-					}
-				}
-				if errors.As(err, &amb) {
-					labels := make([]string, len(amb.Candidates))
-					for i, c := range amb.Candidates {
-						labels[i] = amb.Kind + ":" + c.ID + " (" + c.Label + ")"
-					}
-					msg += ": " + strings.Join(labels, "; ")
-				}
-				problems = append(problems, fmt.Sprintf("line %d: %s", n, msg))
+				problems = append(problems, newProblem("line "+strconv.Itoa(n), err))
 			}
 			for i, line := range lines {
 				var tl tagLine
 				dec := json.NewDecoder(strings.NewReader(line))
 				dec.DisallowUnknownFields()
-				if err := dec.Decode(&tl); err != nil {
+				err := dec.Decode(&tl)
+				if err == nil && dec.More() {
+					err = errors.New("more than one JSON value on the line")
+				}
+				if err != nil {
 					bad(nums[i], fmt.Errorf("not a JSON object with subject, add, remove and reason: %v", err))
 					continue
 				}
@@ -367,8 +362,8 @@ Otherwise every change is recorded in one transaction.
 				if notFound {
 					code = exitNotFound
 				}
-				return &cliError{err: fmt.Errorf("%d of %d lines have problems; nothing was recorded:\n%s", len(problems), len(lines), strings.Join(problems, "\n")),
-					fix: "spindle vocab ls", note: "fix those lines and rerun; subjects resolve as in spindle show, tags as in spindle vocab ls", code: code}
+				return &batchError{msg: fmt.Sprintf("%d of %d lines have problems; nothing was recorded", len(problems), len(lines)),
+					problems: problems, fix: "spindle tag apply --help", note: "fix those lines and rerun; subjects resolve as in spindle show, tags as in spindle vocab ls", code: code}
 			}
 			changes, err := store.ApplyTagOps(ctx, db, ops)
 			if err != nil {
@@ -391,7 +386,7 @@ func (a *app) printTagChanges(op, reason string, aliases map[string]string, chan
 	if a.jsonOut {
 		return a.writeJSON(struct {
 			Op             string            `json:"op"`
-			Reason         string            `json:"reason"`
+			Reason         string            `json:"reason,omitempty"`
 			Aliases        map[string]string `json:"aliases"`
 			JudgmentsAdded int               `json:"judgments_added"`
 			store.List[store.TagChange]
@@ -464,6 +459,9 @@ func parseEnergy(cmd *cobra.Command, db *store.DB, s string) (lo, hi *int, err e
 	}
 	if lo == nil && hi == nil {
 		return nil, nil, usageError(cmd, errors.New(`--energy needs a level or a range such as mid..peak`))
+	}
+	if lo != nil && hi != nil && *lo > *hi {
+		lo, hi = hi, lo
 	}
 	return lo, hi, nil
 }
@@ -541,8 +539,8 @@ see spindle schema track_affinity) first.`,
 		},
 	}
 	cmd.Flags().StringSliceVar(&types, "type", nil, "only these subject types, comma-separated ("+strings.Join(store.SubjectTypes, ", ")+")")
-	cmd.Flags().StringArrayVar(&anyOf, "any", nil, "require at least one of these tags (repeatable)")
-	cmd.Flags().StringArrayVar(&noneOf, "not", nil, "exclude subjects with this tag (repeatable)")
+	cmd.Flags().StringSliceVar(&anyOf, "any", nil, "require at least one of these tags (comma-separated or repeated)")
+	cmd.Flags().StringSliceVar(&noneOf, "not", nil, "exclude subjects with any of these tags (comma-separated or repeated)")
 	cmd.Flags().StringVar(&energy, "energy", "", "energy level or range, such as high or mid..peak")
 	cmd.Flags().StringVar(&sortBy, "sort", "recent", "recent (latest tagging first) or affinity (tracks you play and like most first)")
 	addLimitFlag(cmd, &limit)
@@ -551,27 +549,34 @@ see spindle schema track_affinity) first.`,
 
 func (a *app) noteCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:     `note <subject> "<text>"`,
-		Short:   "Record a free-text note about a track, artist, album or playlist (append-only)",
-		Long:    "Notes are kept as judgments, newest shown first by spindle show. With - for\nthe subject, the same note goes on every subject read from stdin, in one\ntransaction.\n\n" + subjectHelp,
-		Example: `  spindle note artist:Khruangbin "Best as a late-night backdrop; avoid mixing with vocal-heavy tracks"`,
-		Args:    cobra.ExactArgs(2),
+		Use:   `note <subject>... "<text>"`,
+		Short: "Record a free-text note about tracks, artists, albums or playlists (append-only)",
+		Long:  "Notes are kept as judgments, newest shown first by spindle show. The text\ncomes last; the same note goes on every subject given (- reads subjects\nfrom stdin), in one transaction.\n\n" + subjectHelp,
+		Example: `  spindle note artist:Khruangbin "Best as a late-night backdrop; avoid mixing with vocal-heavy tracks"
+  spindle note artist:Bonobo artist:Tycho "Good openers for a focus session"`,
+		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(args[1]) == "" {
+			text := args[len(args)-1]
+			if strings.TrimSpace(text) == "" {
 				return usageError(cmd, errors.New("the note is empty"))
+			}
+			if subArgs, rest := splitSubjects(args[:len(args)-1]); len(rest) > 0 {
+				return usageError(cmd, fmt.Errorf("%q is not a subject; the note text comes last, in quotes", rest[0]))
+			} else if len(subArgs) == 0 {
+				return usageError(cmd, errors.New("no subject given"))
 			}
 			db, err := a.existingDB()
 			if err != nil {
 				return err
 			}
 			retry := func(subject string) string {
-				return fmt.Sprintf("spindle note %s %s", subject, store.ShellQuote(args[1]))
+				return fmt.Sprintf("spindle note %s %s", subject, store.ShellQuote(text))
 			}
-			subs, err := subjects(cmd, db, args[:1], retry)
+			subs, err := subjects(cmd, db, args[:len(args)-1], retry)
 			if err != nil {
 				return err
 			}
-			ids, err := store.AddNotes(cmd.Context(), db, subs, args[1])
+			ids, err := store.AddNotes(cmd.Context(), db, subs, text)
 			if err != nil {
 				return err
 			}
@@ -601,10 +606,14 @@ func (a *app) vocabCmd() *cobra.Command {
 		Long:  vocabHelp,
 	}
 	var kind string
+	var retired bool
 	ls := &cobra.Command{
 		Use:   "ls",
 		Short: "List vocabulary tags with their aliases and how many subjects carry them",
-		Args:  cobra.NoArgs,
+		Long: `Lists live tags by kind with their aliases, the old names of tags renamed
+into them ("was: ..."), and how many subjects carry each. --retired also
+lists renamed and dropped tags; vocab add revives a retired name.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if kind != "" && !slices.Contains(store.TagKinds, kind) {
 				return usageError(cmd, fmt.Errorf("unknown kind %q (kinds: %s)", kind, strings.Join(store.TagKinds, ", ")))
@@ -613,7 +622,7 @@ func (a *app) vocabCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			vocab, err := store.ListVocab(cmd.Context(), db, kind, false)
+			vocab, err := store.ListVocab(cmd.Context(), db, kind, retired)
 			if err != nil {
 				return err
 			}
@@ -626,13 +635,25 @@ func (a *app) vocabCmd() *cobra.Command {
 				if v.Rank != nil {
 					rank = strconv.Itoa(*v.Rank)
 				}
-				rows[i] = []string{v.Kind, v.Name, rank, strconv.Itoa(v.Uses), strings.Join(v.Aliases, ", "), v.Description}
+				aliases := slices.Clone(v.Aliases)
+				for _, r := range v.Replaces {
+					aliases = append(aliases, "was: "+r)
+				}
+				name := v.Name
+				switch {
+				case v.ReplacedBy != "":
+					name += " (retired, now " + v.ReplacedBy + ")"
+				case v.RetiredAt != "":
+					name += " (retired)"
+				}
+				rows[i] = []string{v.Kind, name, rank, strconv.Itoa(v.Uses), strings.Join(aliases, ", "), v.Description}
 			}
 			a.printTable([]string{"KIND", "TAG", "RANK", "USES", "ALIASES", "DESCRIPTION"}, rows)
 			return nil
 		},
 	}
 	ls.Flags().StringVar(&kind, "kind", "", "only this kind ("+strings.Join(store.TagKinds, ", ")+")")
+	ls.Flags().BoolVar(&retired, "retired", false, "also list renamed and dropped tags")
 
 	var addKind, description string
 	var rank int
@@ -643,7 +664,8 @@ func (a *app) vocabCmd() *cobra.Command {
 to place them on the scale (low 10, mid 20, high 30, peak 40). Prefer an
 alias (spindle vocab alias) when the word means the same as an existing tag,
 and add tags only when the user agrees the vocabulary needs them. Names use
-letters, digits, spaces, & and '.`,
+letters, digits, spaces, & and '. Adding a retired tag's name revives it
+(same kind only).`,
 		Example: `  spindle vocab add bittersweet --kind mood --description "happy and sad at once"
   spindle vocab add simmering --kind energy --rank 25`,
 		Args: cobra.ExactArgs(1),
@@ -723,6 +745,11 @@ letters, digits, spaces, & and '.`,
 		switch ch.Action {
 		case "renamed", "merged":
 			fmt.Fprintf(a.stdout, "%s %q into %q; re-tagged %d subjects.\n", strings.ToUpper(ch.Action[:1])+ch.Action[1:], ch.Tag, ch.Into, ch.Subjects)
+			if ch.OldName == "alias" {
+				fmt.Fprintf(a.stdout, "%q is now an alias of %q (spindle vocab unalias %s frees the name).\n", ch.Tag, ch.Into, store.ShellQuote(ch.Tag))
+			} else {
+				fmt.Fprintf(a.stdout, "%q stays retired for its judgments and resolves to %q.\n", ch.Tag, ch.Into)
+			}
 		case "deleted":
 			fmt.Fprintf(a.stdout, "Deleted %q (it was never used).\n", ch.Tag)
 		default:
@@ -735,7 +762,10 @@ letters, digits, spaces, & and '.`,
 		Short: "Rename a tag, or merge it into an existing tag of the same kind",
 		Long: `Subjects carrying the tag get a remove and an add judgment (with the
 reason), its aliases move to the new name, and the old name keeps resolving
-to the new one. The old tag stays, retired, in the history.`,
+to the new one: as an alias if the tag was never used (vocab unalias frees
+it), otherwise as a retired tag kept for its judgments (vocab add revives
+it). Renaming a tag to one of its aliases swaps them; renaming to a retired
+tag of the same kind revives it.`,
 		Example: `  spindle vocab rename "late night" "after hours" --reason "clearer"
   spindle vocab rename euphoric playful --reason "merge: too close to tell apart"`,
 		Args: cobra.ExactArgs(2),
@@ -743,7 +773,7 @@ to the new one. The old tag stays, retired, in the history.`,
 			if strings.TrimSpace(reason) == "" {
 				return usageError(cmd, errors.New("--reason is required"))
 			}
-			db, err := a.existingDB()
+			db, err := a.openDB()
 			if err != nil {
 				return err
 			}
@@ -764,7 +794,7 @@ to the new one. The old tag stays, retired, in the history.`,
 			if strings.TrimSpace(rmReason) == "" {
 				return usageError(cmd, errors.New("--reason is required"))
 			}
-			db, err := a.existingDB()
+			db, err := a.openDB()
 			if err != nil {
 				return err
 			}

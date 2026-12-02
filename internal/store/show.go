@@ -289,13 +289,15 @@ type AlbumDetail struct {
 	SavedAt     string `json:"saved_at"`
 	// Tracks are the album's tracks stored locally (liked, in playlists or
 	// played), by disc and track number.
-	Tracks []Ref `json:"tracks"`
+	Tracks List[Ref] `json:"tracks"`
 	// Tags and Notes are judgments recorded with spindle tag and note.
 	Tags  []CurrentTag `json:"tags"`
 	Notes []Note       `json:"notes"`
 }
 
-func GetAlbum(ctx context.Context, q Querier, id string) (*AlbumDetail, error) {
+// GetAlbum returns an album with its first limit stored tracks (limit <= 0
+// returns all).
+func GetAlbum(ctx context.Context, q Querier, id string, limit int, hint string) (*AlbumDetail, error) {
 	var al AlbumDetail
 	var typ, release, saved sql.NullString
 	var total sql.NullInt64
@@ -311,9 +313,18 @@ func GetAlbum(ctx context.Context, q Querier, id string) (*AlbumDetail, error) {
 		WHERE x.album_id = ? ORDER BY x.position`, id)); err != nil {
 		return nil, err
 	}
-	if al.Tracks, err = refs(q.QueryContext(ctx, `SELECT id, name FROM tracks WHERE album_id = ? ORDER BY disc_number, track_number, name`, id)); err != nil {
+	var count int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM tracks WHERE album_id = ?`, id).Scan(&count); err != nil {
 		return nil, err
 	}
+	if limit <= 0 {
+		limit = -1
+	}
+	tracks, err := refs(q.QueryContext(ctx, `SELECT id, name FROM tracks WHERE album_id = ? ORDER BY disc_number, track_number, name LIMIT ?`, id, limit))
+	if err != nil {
+		return nil, err
+	}
+	al.Tracks = NewList(tracks, count, hint)
 	if al.Tags, al.Notes, err = SubjectJudgments(ctx, q, "album", id); err != nil {
 		return nil, err
 	}
