@@ -1,0 +1,77 @@
+version: 2
+
+project_name: spindle
+
+before:
+  hooks:
+    - go test ./...
+
+builds:
+  - id: spindle
+    main: .
+    binary: spindle
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/michaelyang12/spindle/internal/cli.version={{ .Version }}
+
+archives:
+  - id: spindle
+    ids:
+      - spindle
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - AGENTS.md
+      - SKILL.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^M[0-9]+: address"
+
+release:
+  github:
+    owner: michaelyang12
+    name: spindle
+
+homebrew_casks:
+  - name: spindle
+    ids:
+      - spindle
+    binaries:
+      - spindle
+    homepage: https://github.com/michaelyang12/spindle
+    description: Your Spotify library in SQLite, for taste analysis and safe playlist building
+    directory: Casks
+    commit_msg_template: "spindle {{ .Tag }}"
+    caveats: |
+      Set up your own Spotify app and log in: spindle --help, then
+      spindle config set client_id <id> && spindle auth login
+      For Claude Code: mkdir -p ~/.claude/skills/spindle &&
+      spindle help skill > ~/.claude/skills/spindle/SKILL.md
+    repository:
+      owner: michaelyang12
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    hooks:
+      post:
+        # The binary is not notarized; without this macOS refuses to run it.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/spindle"]
+          end

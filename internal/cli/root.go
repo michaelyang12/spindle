@@ -49,6 +49,14 @@ type app struct {
 	newLaunchd      func() (*schedule.Launchd, error)
 
 	db *store.DB
+
+	docs Docs
+}
+
+// Docs are the agent instructions built into the binary.
+type Docs struct {
+	Agents string
+	Skill  string
 }
 
 func defaultApp() (*app, error) {
@@ -76,12 +84,13 @@ func (a *app) launchd() (*schedule.Launchd, error) {
 }
 
 // Execute runs the CLI and returns the process exit code.
-func Execute() int {
+func Execute(docs Docs) int {
 	a, err := defaultApp()
 	if err != nil {
 		os.Stderr.WriteString("error: " + err.Error() + "\n")
 		return 1
 	}
+	a.docs = docs
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return a.run(ctx, os.Args[1:])
@@ -153,7 +162,8 @@ func (a *app) rootCmd() *cobra.Command {
 data, records judgments about your music, and edits opted-in playlists through
 reviewed plan files.
 
-Start with: spindle config set client_id <id>, spindle auth login, spindle sync.`,
+Start with: spindle config set client_id <id>, spindle auth login, spindle sync.
+Agents: spindle help agents.`,
 		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -181,9 +191,18 @@ Start with: spindle config set client_id <id>, spindle auth login, spindle sync.
 		a.schemaCmd(),
 		a.sqlCmd(),
 		a.showCmd(),
+		docTopic("agents", "Instructions and playbooks for AI agents driving spindle (AGENTS.md)", a.docs.Agents),
+		docTopic("skill", "A Claude Code skill that points agents at those instructions (SKILL.md)", a.docs.Skill),
 	)
 	guardUsage(root)
 	return root
+}
+
+// docTopic is a help topic (spindle help <name>) that prints text as is.
+func docTopic(name, short, text string) *cobra.Command {
+	c := &cobra.Command{Use: name, Short: short}
+	c.SetHelpFunc(func(c *cobra.Command, _ []string) { io.WriteString(c.OutOrStdout(), text) })
+	return c
 }
 
 func (a *app) close() {

@@ -5,6 +5,17 @@ data, records judgments about your music, and edits opted-in playlists through
 reviewed plan files. It is built to be driven by an agent such as Claude: every
 command prints a compact table by default and JSON with `--json`.
 
+## Install
+
+```sh
+brew install --cask michaelyang12/tap/spindle   # macOS and Linux
+go install github.com/michaelyang12/spindle@latest
+```
+
+spindle is one static binary with no C dependencies; the GitHub release
+also has plain archives for macOS and Linux (amd64 and arm64). The binary
+is not notarized, so the cask removes the macOS quarantine flag on install.
+
 ## Setup
 
 Spotify's Web API only serves development-mode apps to their registered users,
@@ -68,6 +79,26 @@ Spotify Premium.
    The job runs `sync` first thing, writes only timestamped warnings and
    errors to `sync.log` (rotated at 1 MB), and makes one database backup a
    day, even when the Spotify login has expired.
+
+## Reading your library
+
+Everything here reads the local database: no Spotify requests.
+
+```sh
+spindle profile                        # markdown taste profile, an agent's starting point
+spindle top artists --range short      # short (about 4 weeks), medium (6 months), long (a year)
+spindle top tags                       # genres of your top artists, weighted by rank
+spindle find khruangbin                # tracks, artists, albums and playlists
+spindle show artist Khruangbin
+spindle show playlist "Sunday Slow" --limit 0
+spindle schema                         # tables and views; spindle schema track_affinity for one
+spindle sql "SELECT track_id, score FROM track_affinity ORDER BY score DESC LIMIT 10"
+spindle sync status                    # when each sync step last ran
+```
+
+`track_affinity` scores how much each track is yours from likes, playlists,
+top-item ranks and recent plays; `spindle schema track_affinity` shows the
+weights. `spindle sql` opens the database read-only.
 
 ## Discovery
 
@@ -227,6 +258,65 @@ A plan is JSON with ops run in order:
 - Playlists with unavailable entries (Spotify returns no item for them)
   cannot be reordered or added to at a position; append or remove instead.
 
+## Using with Claude
+
+spindle is designed to be driven by an agent. `AGENTS.md` holds the ground
+rules and the playbooks (build a playlist, reorganise playlists, tag tracks,
+discover); the binary carries the same text:
+
+```sh
+spindle help agents
+```
+
+To make it a Claude Code skill available in every project:
+
+```sh
+mkdir -p ~/.claude/skills/spindle
+spindle help skill > ~/.claude/skills/spindle/SKILL.md
+```
+
+This repository's `.claude/settings.json` lets Claude run spindle without
+asking, except `spindle plan apply`, the one command that changes Spotify,
+which still asks. To get the same outside this repository, add
+`"Bash(spindle:*)"` to `permissions.allow` and
+`"Bash(spindle plan apply:*)"` to `permissions.ask` in
+`~/.claude/settings.json`.
+
+## Output and exit codes
+
+Every command prints a compact table, or JSON with `--json`. Lists show 20
+rows by default (`--limit 0` for all); in JSON they are
+`{"items": [...], "total": N, "shown": N, "hint": "..."}`, where `hint`
+says how to narrow the list when it was cut.
+
+Errors go to stderr with the command that fixes them:
+
+```
+error: no playlist in the local library matches "Sunday Slwo"
+note: only your library, your own playlists, plays and top items are stored; run spindle sync if it is new
+fix: spindle find 'Sunday Slwo'
+```
+
+With `--json` an error is
+`{"error", "fix", "note", "candidates", "suggestions", "problems", "exit_code"}`:
+`candidates` are the matches of an ambiguous name, `suggestions` the closest
+vocabulary tags for each unknown tag, and `problems` every bad item of a
+refused batch or plan (each with `where`, `error` and its own `fix`).
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | success |
+| 1 | any other error |
+| 2 | usage: bad arguments or flags, an invalid plan or batch |
+| 3 | not found, or a name matched more than one thing |
+| 4 | configuration or login needed, or the account is not allowed |
+| 69 | not available on this platform (`schedule install` on Linux) |
+| 75 | Spotify asked spindle to back off; the error says until when |
+
+After a 429 from Spotify (including `QUOTA_EXCEEDED`, counted per developer
+app), spindle records the back-off and every command that would call Spotify
+refuses with exit 75 until it ends; `--force` overrides it.
+
 ## Files
 
 | What | Where |
@@ -239,3 +329,18 @@ A plan is JSON with ops run in order:
 | launchd job | `~/Library/LaunchAgents/com.github.michaelyang12.spindle.sync.plist` |
 
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` move these when set.
+
+## Development
+
+```sh
+go build ./... && go vet ./... && go test ./...
+```
+
+Tests run against a fake Spotify server (`internal/fakespotify`) and a fake
+Last.fm; none call the live APIs. Migrations are embedded and append-only.
+
+Releases use GoReleaser (`.goreleaser.yaml`): macOS and Linux binaries for
+amd64 and arm64, and a cask in the `michaelyang12/homebrew-tap` repository.
+`goreleaser release --snapshot --clean` builds everything into `dist/`
+without publishing. A real release needs a `vX.Y.Z` tag, `GITHUB_TOKEN`, and
+`HOMEBREW_TAP_GITHUB_TOKEN` with write access to the tap.
