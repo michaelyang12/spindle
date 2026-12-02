@@ -22,9 +22,10 @@ var tableDocs = map[string]string{
 	"playlist_items":     "Playlist contents per snapshot. track_id is NULL for episodes, local files and unavailable items; name is stored for all of them; uri is NULL only when Spotify returned no item.",
 	"playlist_current":   "View: the items of each playlist at its current snapshot.",
 	"sync_state":         "Sync cursors and bookkeeping (me.id, per-step results, ratelimit.until).",
-	"plays":              "Listening history from recently-played. Spotify only exposes the last 50 plays (over 30 seconds, outside private sessions), so history starts at the first sync and gaps appear if more than 50 plays happen between syncs. played_at is UTC with milliseconds.",
+	"plays":              "Listening history from recently-played. Spotify only exposes the last 50 plays (over 30 seconds, outside private sessions), so history starts at the first sync and gaps appear if more than 50 plays happen between syncs (sync records suspected gaps in sync_state key plays.gaps; see spindle sync status). played_at is UTC with milliseconds.",
 	"top_items":          "Spotify's top artists and tracks (top 50 per range: short_term ~4 weeks, medium_term ~6 months, long_term ~1 year), kept as history. A new capture is stored only when the ranking changed; rank 1 is the top. captured_at is UTC with milliseconds.",
-	"top_current":        "View: the latest capture of top_items per kind and range.",
+	"top_captures":       "One row per top-items capture, including empty ones (size 0, when Spotify returned nothing for the range).",
+	"top_current":        "View: the latest capture of top_items per kind and range (no rows when the latest capture was empty).",
 	"affinity_weights":   "View: one row holding the weights track_affinity uses (see Notes below).",
 	"track_affinity":     "View: one row per track with the signals behind its affinity (saved, playlists, album_saved, artist_followed, top ranks, plays, decayed_plays) and the weighted score. Higher means more yours.",
 }

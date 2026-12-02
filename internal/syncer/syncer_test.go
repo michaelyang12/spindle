@@ -678,7 +678,8 @@ func TestTopCapturesOnlyChanges(t *testing.T) {
 	e.fake.Top["tracks/short_term"] = []string{fakespotify.TrackKerala}
 	e.fake.Top["artists/long_term"] = []string{fakespotify.ArtistKhruangbin}
 	res := e.run(t, "top")
-	if c := res[0].Counts; c["top_captures"] != 3 {
+	// Three rankings plus the three empty ones.
+	if c := res[0].Counts; c["top_captures"] != 6 {
 		t.Fatalf("counts = %v", c)
 	}
 	before := len(e.fake.RequestLog())
@@ -714,13 +715,50 @@ func TestStatusReadsStepResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Steps[0].LastRun == nil || st.Steps[0].OKAt == "" || st.Steps[0].LastRun.Counts["tracks"] != 1 {
-		t.Fatalf("library status = %+v", st.Steps[0])
+	if st.Steps[1].LastRun == nil || st.Steps[1].OKAt == "" || st.Steps[1].LastRun.Counts["tracks"] != 1 {
+		t.Fatalf("library status = %+v", st.Steps[1])
 	}
-	if st.Steps[2].LastRun == nil || st.Steps[2].LastRun.Error == "" || st.Steps[2].OKAt != "" {
-		t.Fatalf("plays status = %+v", st.Steps[2])
+	if st.Steps[0].LastRun == nil || st.Steps[0].LastRun.Error == "" || st.Steps[0].OKAt != "" {
+		t.Fatalf("plays status = %+v", st.Steps[0])
 	}
 	if st.Steps[3].LastRun != nil || st.RateLimitedUntil == "" || st.User != "" {
 		t.Fatalf("status = %+v", st)
+	}
+}
+
+func TestPlayGapHeuristic(t *testing.T) {
+	e := newEnv(t)
+	ids := e.fake.AddSynthTracks(200)
+	base := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	next := 0
+	play := func(n int) {
+		for range n {
+			e.fake.Plays = append(e.fake.Plays, fakespotify.Play{TrackID: ids[next], PlayedAt: base.Add(time.Duration(next) * time.Minute)})
+			next++
+		}
+	}
+	check := func(name string, wantAdded int, wantGap bool) {
+		t.Helper()
+		res := e.run(t, "plays")
+		c := res[0].Counts
+		if c["plays_added"] != wantAdded || (c["plays_maybe_missed"] == 1) != wantGap || (len(res[0].Warnings) == 1) != wantGap {
+			t.Fatalf("%s: %+v", name, res[0])
+		}
+	}
+	play(10)
+	check("first sync", 10, false)
+	play(20)
+	check("a page of fewer than 50", 20, false)
+	play(30)
+	check("a full page reaching back to stored plays", 30, false)
+	gaps, err := store.PlayGaps(context.Background(), e.db)
+	if err != nil || len(gaps) != 0 {
+		t.Fatalf("gaps = %v, %v", gaps, err)
+	}
+	play(51)
+	check("51 new", 50, true)
+	gaps, _ = store.PlayGaps(context.Background(), e.db)
+	if len(gaps) != 1 || gaps[0].After != "2026-11-30T00:59:00.000Z" || gaps[0].Before != "2026-11-30T01:01:00.000Z" {
+		t.Fatalf("recorded gap = %+v", gaps)
 	}
 }

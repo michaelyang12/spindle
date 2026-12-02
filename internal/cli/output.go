@@ -117,11 +117,12 @@ func yesNo(b bool) string {
 
 // Exit codes, so a caller can tell what kind of action a failure needs.
 const (
-	exitError     = 1  // anything else
-	exitUsage     = 2  // bad arguments or flags; see --help
-	exitNotFound  = 3  // nothing (or more than one thing) matched
-	exitAuth      = 4  // configuration or login needed, or account not allowed
-	exitRateLimit = 75 // Spotify asked us to wait (EX_TEMPFAIL)
+	exitError       = 1  // anything else
+	exitUsage       = 2  // bad arguments or flags; see --help
+	exitNotFound    = 3  // nothing (or more than one thing) matched
+	exitAuth        = 4  // configuration or login needed, or account not allowed
+	exitUnsupported = 69 // not available on this platform (EX_UNAVAILABLE)
+	exitRateLimit   = 75 // Spotify asked us to wait (EX_TEMPFAIL)
 )
 
 // cliError attaches the command that resolves an error, an optional note
@@ -190,8 +191,12 @@ func explain(err error, cmdPath string) errorJSON {
 		out.Candidates = amb.Candidates
 		out.Fix = cmdPath + " <one of the candidate IDs>"
 		out.Code = exitNotFound
+	case errors.As(err, &nf) && nf.ByID:
+		out.Fix = "spindle sync"
+		out.Note = "that ID is not stored locally: only your library, your own playlists, plays and top items are; sync if it is new"
+		out.Code = exitNotFound
 	case errors.As(err, &nf):
-		out.Fix = "spindle find " + shellQuote(nf.Query)
+		out.Fix = "spindle find " + shellQuote(strings.Join(strings.Fields(strings.ReplaceAll(nf.Query, " - ", " ")), " "))
 		out.Note = "only your library, your own playlists, plays and top items are stored; run spindle sync if it is new"
 		out.Code = exitNotFound
 	case errors.As(err, &rl):
@@ -212,7 +217,7 @@ func rateLimitNote(rl *spotify.RateLimitError) string {
 		what = "the Spotify developer account's quota is used up"
 	}
 	if rl.RetryAfter > 0 {
-		return fmt.Sprintf("%s; rerun after %s", what, time.Now().Add(rl.RetryAfter).Format(time.Kitchen))
+		return fmt.Sprintf("%s; rerun after %s", what, time.Now().Add(rl.RetryAfter).Format("2006-01-02 15:04"))
 	}
 	if rl.Quota {
 		return what + "; wait a few hours before rerunning"
@@ -228,7 +233,7 @@ func (a *app) printError(err error, cmdPath string) int {
 		enc.Encode(e)
 		return e.Code
 	}
-	fmt.Fprintf(a.stderr, "error: %s\n", e.Error)
+	fmt.Fprintf(a.stderr, "%serror: %s\n", a.logStamp, e.Error)
 	for _, c := range e.Candidates {
 		fmt.Fprintf(a.stderr, "  %s  %s\n", c.ID, c.Label)
 	}

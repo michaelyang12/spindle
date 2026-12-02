@@ -61,7 +61,10 @@ func (s *Syncer) syncPlays(ctx context.Context, st *step) error {
 	}
 	if last != "" && oldest > last && len(page.Items) >= 50 {
 		st.counts["plays_maybe_missed"] = 1
-		st.warn("more than 50 plays since the last sync; Spotify only keeps 50, so some were not recorded (sync more often: spindle schedule install)")
+		st.warn("50 or more plays since the last sync and Spotify only returns the last 50, so plays between %s and %s may be missing (sync more often: spindle schedule install)", last, oldest)
+		if err := store.RecordPlayGap(ctx, s.DB, last, oldest); err != nil {
+			return err
+		}
 	}
 	n, err := s.DB.CountPlays(ctx)
 	st.counts["plays"] = n
@@ -87,7 +90,7 @@ func (s *Syncer) syncTop(ctx context.Context, st *step) error {
 		}
 	}
 	// Milliseconds keep two captures (say, two --full runs) apart.
-	now := time.Now().UTC().Format(store.PlayTimeFormat)
+	now := time.Now().UTC().Format(store.MilliTime)
 	for _, r := range store.TopRanges {
 		artists, err := s.API.TopArtists(ctx, r, 0)
 		if err != nil {

@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -34,10 +36,8 @@ func (db *DB) Backup(ctx context.Context, dir string, now time.Time, keep int) (
 			os.Remove(tmp)
 			return nil, err
 		}
-		if err := os.Chmod(tmp, 0o600); err != nil {
-			return nil, err
-		}
-		if err := os.Rename(tmp, res.Path); err != nil {
+		if err := finishBackup(ctx, tmp, res.Path); err != nil {
+			os.Remove(tmp)
 			return nil, err
 		}
 		res.Made = true
@@ -56,6 +56,43 @@ func (db *DB) Backup(ctx context.Context, dir string, now time.Time, keep int) (
 		all = all[1:]
 	}
 	return res, nil
+}
+
+// finishBackup checks the copy, makes it private and durable (SQLite does
+// not sync VACUUM INTO output), and renames it into place.
+func finishBackup(ctx context.Context, tmp, path string) error {
+	check, err := sql.Open("sqlite", dsn(tmp, "mode=ro"))
+	if err != nil {
+		return err
+	}
+	var result string
+	err = check.QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&result)
+	check.Close()
+	if err != nil {
+		return fmt.Errorf("checking backup: %w", err)
+	}
+	if result != "ok" {
+		return fmt.Errorf("backup failed its integrity check: %s", result)
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return err
+	}
+	if err := syncPath(tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncPath(filepath.Dir(path))
+}
+
+func syncPath(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
 }
 
 // Backups lists backup files in dir, oldest first.

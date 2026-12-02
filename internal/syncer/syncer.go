@@ -15,19 +15,21 @@ import (
 	"github.com/michaelyang12/spindle/internal/store"
 )
 
-// Steps lists the sync steps in the order they run.
-var Steps = []string{"library", "playlists", "plays", "top"}
+// Steps lists the sync steps in the order they run. plays goes first: it is
+// one request, and the only data Spotify forgets (after 50 plays), so a rate
+// limit hit later in the run must not cost it.
+var Steps = []string{"plays", "library", "playlists", "top"}
 
 // stepKeys lists every count a step reports, so its JSON always has them.
 var stepKeys = map[string][]string{
 	"library": {"tracks", "tracks_added", "tracks_removed", "albums", "albums_added", "albums_removed",
-		"followed", "followed_removed", "artist_lookups", "artists_pending"},
-	"playlists": {"playlists", "playlists_updated", "playlists_removed", "playlist_errors", "artist_lookups", "artists_pending"},
-	"plays":     {"plays", "plays_added", "artist_lookups", "artists_pending"},
-	"top":       {"top_captures", "artist_lookups", "artists_pending"},
+		"followed", "followed_removed", "artist_lookups", "artist_lookups_skipped", "artists_pending"},
+	"playlists": {"playlists", "playlists_updated", "playlists_removed", "playlist_errors", "artist_lookups", "artist_lookups_skipped", "artists_pending"},
+	"plays":     {"plays", "plays_added", "plays_maybe_missed", "artist_lookups", "artist_lookups_skipped", "artists_pending"},
+	"top":       {"top_captures", "top_skipped", "artist_lookups", "artist_lookups_skipped", "artists_pending"},
 }
 
-const DefaultArtistLookups = 100
+const DefaultArtistLookups = store.DefaultArtistLookups
 
 type Syncer struct {
 	DB  *store.DB
@@ -158,23 +160,28 @@ func (s *Syncer) clearRateLimit(ctx context.Context) error {
 }
 
 func summarize(r StepResult) string {
-	keys := make([]string, 0, len(r.Counts))
-	for k, v := range r.Counts {
-		if v != 0 {
-			keys = append(keys, k)
-		}
-	}
-	slices.Sort(keys)
-	parts := make([]string, 0, len(keys)+2)
-	for _, k := range keys {
-		parts = append(parts, fmt.Sprintf("%s=%d", k, r.Counts[k]))
-	}
-	parts = append(parts, fmt.Sprintf("requests=%d", r.Requests), r.Duration)
+	parts := []string{CountsSummary(r.Counts), fmt.Sprintf("requests=%d", r.Requests), r.Duration}
 	for _, w := range r.Warnings {
 		parts = append(parts, "warning: "+w)
 	}
 	if r.Error != "" {
 		parts = append(parts, "error: "+r.Error)
+	}
+	return strings.TrimSpace(strings.Join(parts, " "))
+}
+
+// CountsSummary renders the non-zero counts as sorted key=value pairs.
+func CountsSummary(counts map[string]int) string {
+	keys := make([]string, 0, len(counts))
+	for k, v := range counts {
+		if v != 0 {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s=%d", k, counts[k])
 	}
 	return strings.Join(parts, " ")
 }

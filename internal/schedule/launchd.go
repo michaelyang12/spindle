@@ -117,15 +117,16 @@ func (l *Launchd) Install(j Job) error {
 		return err
 	}
 	l.Run("bootout", l.domain()+"/"+Label)
-	// bootout returns before the old job is fully gone, and bootstrapping
-	// meanwhile fails with an I/O error, so retry briefly.
+	// bootout returns before the old job is fully gone (a running sync may
+	// take seconds to exit), and bootstrapping meanwhile fails with an I/O
+	// error, so retry for up to about 10 seconds.
 	var out []byte
 	var err error
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := 0; attempt < 20; attempt++ {
 		if out, err = l.Run("bootstrap", l.domain(), l.PlistPath()); err == nil {
 			return nil
 		}
-		l.Sleep(300 * time.Millisecond)
+		l.Sleep(500 * time.Millisecond)
 	}
 	return fmt.Errorf("launchctl bootstrap %s %s: %v: %s", l.domain(), l.PlistPath(), err, strings.TrimSpace(string(out)))
 }

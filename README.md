@@ -42,7 +42,13 @@ Spotify Premium.
    spindle sync status
    ```
 
-   On Linux, run the same command from cron or a systemd timer.
+   On Linux, `spindle schedule install` exits with code 69 and prints the
+   equivalent crontab line (absolute binary path, your XDG variables, output
+   appended to `sync.log`) along with a command that adds it.
+
+   The job runs `sync` first thing, writes only timestamped warnings and
+   errors to `sync.log` (rotated at 1 MB), and makes one database backup a
+   day, even when the Spotify login has expired.
 
 ## Files
 

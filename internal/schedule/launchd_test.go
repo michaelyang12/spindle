@@ -112,7 +112,7 @@ func TestInstallStatusUninstall(t *testing.T) {
 
 func TestInstallReportsBootstrapFailure(t *testing.T) {
 	l, f := newTestLaunchd(t)
-	f.failBoots = 10
+	f.failBoots = 25
 	err := l.Install(Job{Program: "/bin/spindle", Interval: time.Hour})
 	if err == nil || !strings.Contains(err.Error(), "Input/output error") {
 		t.Fatalf("err = %v", err)

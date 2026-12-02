@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -27,13 +29,57 @@ func (a *app) scheduleCmd() *cobra.Command {
 
 func (a *app) requireLaunchd() (*schedule.Launchd, error) {
 	if a.goos != "darwin" {
+		line := a.cronLine()
 		return nil, &cliError{
 			err:  fmt.Errorf("spindle schedule uses launchd and only works on macOS (this is %s)", a.goos),
-			fix:  "crontab -e",
-			note: "add a line such as: 0 * * * * spindle sync --quiet --backup",
+			fix:  "(crontab -l 2>/dev/null; echo " + shellQuote(line) + ") | crontab -",
+			note: "the fix adds an hourly cron job instead: " + line,
+			code: exitUnsupported,
 		}
 	}
 	return a.launchd()
+}
+
+// cronLine is the crontab entry equivalent to the launchd job. cron runs
+// with a minimal PATH and environment, so the binary path is absolute and
+// the XDG variables in effect are passed on.
+func (a *app) cronLine() string {
+	program := "spindle"
+	if exe, err := a.executable(); err == nil {
+		program = schedule.ResolveProgram(exe)
+	}
+	parts := []string{"0 * * * *"}
+	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
+		if v := os.Getenv(k); v != "" {
+			parts = append(parts, k+"="+shellQuote(v))
+		}
+	}
+	parts = append(parts, shellQuote(program))
+	parts = append(parts, scheduledArgs...)
+	parts = append(parts, ">>", shellQuote(a.paths.LogFile()), "2>&1")
+	return strings.Join(parts, " ")
+}
+
+// checkProgram makes sure launchd can start program: an absolute path to an
+// executable that is not a temporary build (go run deletes its binary).
+func checkProgram(program string) (string, error) {
+	abs, err := filepath.Abs(program)
+	if err != nil {
+		return "", err
+	}
+	fix := "spindle schedule install --program <path of an installed spindle binary>"
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return "", &cliError{err: fmt.Errorf("program %s: %w", abs, err), fix: fix, code: exitUsage}
+	}
+	if fi.IsDir() || fi.Mode().Perm()&0o111 == 0 {
+		return "", &cliError{err: fmt.Errorf("program %s is not an executable file", abs), fix: fix, code: exitUsage}
+	}
+	if strings.Contains(abs, string(filepath.Separator)+"go-build") {
+		return "", &cliError{err: fmt.Errorf("program %s is a temporary build that will be deleted", abs), fix: fix,
+			note: "install spindle first (go install, or brew install), or pass the path of a built binary", code: exitUsage}
+	}
+	return abs, nil
 }
 
 func (a *app) scheduleInstallCmd() *cobra.Command {
@@ -41,10 +87,11 @@ func (a *app) scheduleInstallCmd() *cobra.Command {
 	var program string
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Install (or update) the launchd job that runs: spindle sync --quiet --backup",
-		Long: `Installs a per-user LaunchAgent that runs "spindle sync --quiet --backup"
-every hour and at login. Failures are appended to the sync log; check them
-with spindle schedule status or spindle sync status.`,
+		Short: "Install (or update) the launchd job that runs: spindle " + strings.Join(scheduledArgs, " "),
+		Long: `Installs a per-user LaunchAgent that runs "spindle ` + strings.Join(scheduledArgs, " ") + `"
+every hour and at login (so the first run starts right away). Warnings and
+failures are appended to the sync log; check them with spindle schedule
+status or spindle sync status.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			l, err := a.requireLaunchd()
@@ -63,6 +110,9 @@ with spindle schedule status or spindle sync status.`,
 					return err
 				}
 				program = schedule.ResolveProgram(exe)
+			}
+			if program, err = checkProgram(program); err != nil {
+				return err
 			}
 			env := map[string]string{}
 			for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
@@ -84,10 +134,11 @@ with spindle schedule status or spindle sync status.`,
 			}
 			a.printFields(
 				"installed", l.PlistPath(),
-				"runs", program+" sync --quiet --backup",
+				"runs", program+" "+strings.Join(scheduledArgs, " "),
 				"every", every.String()+" and at login",
 				"log", a.paths.LogFile(),
 			)
+			fmt.Fprintln(a.stdout, "\nThe first run has started; check it with: spindle sync status")
 			return nil
 		},
 	}
@@ -150,17 +201,32 @@ func (a *app) scheduleStatusCmd() *cobra.Command {
 		Short: "Show whether the launchd job is installed and how its last run went",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			l, err := a.requireLaunchd()
+			if a.goos != "darwin" {
+				if a.jsonOut {
+					return a.writeJSON(map[string]any{"supported": false, "schedule": nil, "cron_line": a.cronLine(), "log": a.paths.LogFile()})
+				}
+				a.printFields(
+					"schedule", "not supported on "+a.goos+" (launchd is macOS only)",
+					"cron line", a.cronLine(),
+					"log", a.paths.LogFile(),
+				)
+				return nil
+			}
+			l, err := a.launchd()
 			if err != nil {
 				return err
 			}
 			st := l.Status()
 			if a.jsonOut {
-				return a.writeJSON(map[string]any{"schedule": st, "log": a.paths.LogFile()})
+				return a.writeJSON(map[string]any{"supported": true, "schedule": st, "log": a.paths.LogFile()})
+			}
+			plist := ""
+			if st.Installed {
+				plist = st.Plist
 			}
 			a.printFields(
 				"schedule", st.Summary(),
-				"plist", map[bool]string{true: st.Plist}[st.Installed],
+				"plist", plist,
 				"program", st.Program,
 				"state", st.State,
 				"log", a.paths.LogFile(),

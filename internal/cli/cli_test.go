@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/michaelyang12/spindle/internal/fsutil"
 	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
+	"github.com/michaelyang12/spindle/internal/store"
 )
 
 type cliEnv struct {
@@ -29,6 +31,7 @@ type cliEnv struct {
 	goos      string
 	home      string
 	launchctl func(args ...string) ([]byte, error)
+	exe       string
 }
 
 type result struct {
@@ -45,7 +48,7 @@ func newCLI(t *testing.T) *cliEnv {
 	t.Setenv("SPINDLE_LASTFM_API_KEY", "")
 	t.Setenv("SPINDLE_REDIRECT_PORT", "")
 	return &cliEnv{t: t, fake: fake, paths: config.Paths{ConfigDir: filepath.Join(dir, "config"), DataDir: filepath.Join(dir, "data")},
-		goos: "darwin", home: filepath.Join(dir, "home"),
+		goos: "darwin", home: filepath.Join(dir, "home"), exe: "/opt/homebrew/Cellar/spindle/1.0.0/bin/spindle",
 		launchctl: func(args ...string) ([]byte, error) { return nil, errors.New("launchctl not faked") }}
 }
 
@@ -58,7 +61,7 @@ func (e *cliEnv) app(out, errb *bytes.Buffer) *app {
 		spotifyAccounts: e.fake.AccountsURL(),
 		openBrowser:     followRedirect,
 		goos:            e.goos,
-		executable:      func() (string, error) { return "/opt/homebrew/Cellar/spindle/1.0.0/bin/spindle", nil },
+		executable:      func() (string, error) { return e.exe, nil },
 		newLaunchd: func() (*schedule.Launchd, error) {
 			return &schedule.Launchd{Home: e.home, UID: 501, Run: e.launchctl, Sleep: func(time.Duration) {}}, nil
 		},
@@ -294,7 +297,7 @@ func TestSyncShowSQLSchema(t *testing.T) {
 		} `json:"steps"`
 	}
 	e.jsonOK(&res, "sync")
-	if len(res.Steps) != 4 || res.Steps[0].Counts["tracks"] != 4 || res.Steps[1].Counts["playlists"] != 1 {
+	if len(res.Steps) != 4 || res.Steps[0].Step != "plays" || res.Steps[1].Counts["tracks"] != 4 || res.Steps[2].Counts["playlists"] != 1 {
 		t.Fatalf("sync = %+v", res)
 	}
 
@@ -512,9 +515,22 @@ func TestListeningCommands(t *testing.T) {
 	if top.Range != "medium_term" || top.Total != 2 || len(top.Items) != 1 || top.Items[0].Name != "Maria También" {
 		t.Fatalf("top tracks = %+v", top)
 	}
+	var empty struct {
+		Note       string `json:"note"`
+		CapturedAt string `json:"captured_at"`
+		Total      int    `json:"total"`
+	}
+	e.jsonOK(&empty, "top", "tracks", "--range", "long")
+	if empty.Total != 0 || empty.CapturedAt == "" || !strings.Contains(empty.Note, "Spotify returned no top tracks") {
+		t.Fatalf("empty range = %+v", empty)
+	}
+	if out := e.ok("top", "tracks", "--range", "long"); !strings.Contains(out, "Spotify returned no top tracks for the last ~year") {
+		t.Fatalf("empty range table:\n%s", out)
+	}
+	e.exec(`DELETE FROM top_captures WHERE kind = 'track' AND range = 'long_term'`)
 	r := e.fail("top", "tracks", "--range", "long")
 	if r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle sync --only top --full") {
-		t.Fatalf("top without data: %s", r.stderr)
+		t.Fatalf("top never captured: %s", r.stderr)
 	}
 	r = e.fail("top", "artists", "--range", "decade")
 	if r.code != exitUsage {
@@ -596,7 +612,7 @@ func TestSyncStatusAndBackup(t *testing.T) {
 		User     string   `json:"user"`
 	}
 	e.jsonOK(&st, "sync", "status")
-	if len(st.Steps) != 4 || st.Steps[2].Step != "plays" || st.Steps[2].OKAt == "" || st.Steps[2].LastRun.Counts["plays_added"] != 3 {
+	if len(st.Steps) != 4 || st.Steps[0].Step != "plays" || st.Steps[0].OKAt == "" || st.Steps[0].LastRun.Counts["plays_added"] != 3 {
 		t.Fatalf("status = %+v", st)
 	}
 	if len(st.Backups) != 1 || st.User != "Spindle Tester" {
@@ -678,8 +694,275 @@ func TestScheduleInstallStatusUninstall(t *testing.T) {
 func TestScheduleNeedsMacOS(t *testing.T) {
 	e := newCLI(t)
 	e.goos = "linux"
+	t.Setenv("XDG_DATA_HOME", "/data dir")
 	r := e.fail("schedule", "install")
-	if !strings.Contains(r.stderr, "only works on macOS") || !strings.Contains(r.stderr, "fix: crontab -e") || !strings.Contains(r.stderr, "spindle sync --quiet --backup") {
+	want := `0 * * * * XDG_DATA_HOME='/data dir' /opt/homebrew/Cellar/spindle/1.0.0/bin/spindle sync --quiet --backup >> ` + e.paths.LogFile() + ` 2>&1`
+	if r.code != exitUnsupported || !strings.Contains(r.stderr, "only works on macOS") || !strings.Contains(r.stderr, want) ||
+		!strings.Contains(r.stderr, "fix: (crontab -l 2>/dev/null; echo '0 * * * * XDG_DATA_HOME='\\''/data dir'\\'' /opt/homebrew/Cellar/spindle/1.0.0/bin/spindle") {
 		t.Fatalf("linux: %s", r.stderr)
+	}
+	var st struct {
+		Supported bool   `json:"supported"`
+		CronLine  string `json:"cron_line"`
+	}
+	e.jsonOK(&st, "schedule", "status")
+	if st.Supported || st.CronLine != want {
+		t.Fatalf("linux status = %+v", st)
+	}
+}
+
+func (e *cliEnv) exec(query string, args ...any) {
+	e.t.Helper()
+	db, err := store.Open(e.paths.DBFile())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(query, args...); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func writeExe(t *testing.T, path string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestScheduleProgramResolution(t *testing.T) {
+	e := newCLI(t)
+	e.launchctl = func(args ...string) ([]byte, error) {
+		if args[0] == "print" {
+			return nil, errors.New("exit status 113")
+		}
+		return nil, nil
+	}
+	e.login()
+	brew := filepath.Join(e.home, "brew")
+	e.exe = writeExe(t, filepath.Join(brew, "Cellar", "spindle", "1.2.0", "bin", "spindle"))
+	writeExe(t, filepath.Join(brew, "bin", "spindle"))
+	cfg := filepath.Join(e.home, "xdg config")
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_DATA_HOME", "")
+	var res struct {
+		Program string   `json:"program"`
+		Args    []string `json:"args"`
+	}
+	e.jsonOK(&res, "schedule", "install")
+	if res.Program != filepath.Join(brew, "bin", "spindle") || strings.Join(res.Args, " ") != "sync --quiet --backup" {
+		t.Fatalf("install = %+v", res)
+	}
+	plist, _ := os.ReadFile(filepath.Join(e.home, "Library", "LaunchAgents", schedule.Label+".plist"))
+	for _, want := range []string{"<string>" + filepath.Join(brew, "bin", "spindle") + "</string>", "<key>XDG_CONFIG_HOME</key>", "<string>" + cfg + "</string>"} {
+		if !strings.Contains(string(plist), want) {
+			t.Errorf("plist missing %q:\n%s", want, plist)
+		}
+	}
+	if strings.Contains(string(plist), "XDG_DATA_HOME") {
+		t.Errorf("unset XDG_DATA_HOME written to the plist:\n%s", plist)
+	}
+
+	e.exe = writeExe(t, filepath.Join(e.home, "tmp", "go-build123", "b001", "exe", "spindle"))
+	r := e.fail("schedule", "install")
+	if r.code != exitUsage || !strings.Contains(r.stderr, "temporary build") || !strings.Contains(r.stderr, "fix: spindle schedule install --program") {
+		t.Fatalf("go run binary: %s", r.stderr)
+	}
+	r = e.fail("schedule", "install", "--program", "relative/spindle")
+	if abs, _ := filepath.Abs("relative/spindle"); r.code != exitUsage || !strings.Contains(r.stderr, abs) {
+		t.Fatalf("missing program: %s", r.stderr)
+	}
+	notExec := filepath.Join(e.home, "plain")
+	os.WriteFile(notExec, nil, 0o644)
+	if r := e.fail("schedule", "install", "--program", notExec); !strings.Contains(r.stderr, "not an executable file") {
+		t.Fatalf("non-executable: %s", r.stderr)
+	}
+}
+
+func TestSyncLockAndQuietLog(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	old := lockWait
+	lockWait = 0
+	t.Cleanup(func() { lockWait = old })
+	unlock, err := fsutil.Lock(context.Background(), e.paths.SyncLock(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Running bool `json:"sync_running"`
+	}
+	e.jsonOK(&st, "sync", "status")
+	if !st.Running {
+		t.Fatal("sync_running not reported while the lock is held")
+	}
+	if r := e.fail("sync"); r.code != exitRateLimit || !strings.Contains(r.stderr, "another spindle sync is running") {
+		t.Fatalf("locked sync: %d %s", r.code, r.stderr)
+	}
+	r := e.run("sync", "--quiet")
+	if r.code != 0 || !strings.Contains(r.stderr, "skipped: another spindle sync is running") {
+		t.Fatalf("locked quiet sync: %d %s", r.code, r.stderr)
+	}
+	unlock()
+
+	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429.json")), Header: map[string]string{"Retry-After": "600"}})
+	r = e.run("sync", "--quiet", "--full")
+	if r.code != exitRateLimit || r.stdout != "" {
+		t.Fatalf("quiet rate limit: %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(r.stderr), "\n")
+	if n := strings.Count(r.stderr, "error:"); n != 1 {
+		t.Fatalf("error printed %d times:\n%s", n, r.stderr)
+	}
+	if _, err := time.Parse(time.RFC3339, strings.Fields(lines[0])[0]); err != nil {
+		t.Fatalf("log line without a timestamp: %q", lines[0])
+	}
+	if n := e.fake.CountRequests("GET /v1/me/player/recently-played"); n != 2 {
+		t.Fatalf("plays not synced before the rate-limited step: %d requests", n)
+	}
+	r = e.run("sync", "--quiet")
+	if r.code != exitRateLimit || !strings.Contains(r.stderr, "not calling Spotify until") {
+		t.Fatalf("back-off: %s", r.stderr)
+	}
+	if _, err := time.Parse(time.RFC3339, strings.Fields(r.stderr)[0]); err != nil {
+		t.Fatalf("back-off line without a timestamp: %q", r.stderr)
+	}
+
+	e.ok("auth", "logout")
+	r = e.fail("sync", "--backup", "--force")
+	if r.code != exitAuth {
+		t.Fatalf("sync without login: %s", r.stderr)
+	}
+	if b, _ := store.Backups(e.paths.BackupDir()); len(b) != 1 {
+		t.Fatalf("no backup without a login: %v", b)
+	}
+}
+
+func TestRotateLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sync.log")
+	os.WriteFile(path, make([]byte, 20), 0o600)
+	rotateLog(path, 100)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("small log rotated")
+	}
+	rotateLog(path, 10)
+	if _, err := os.Stat(path + ".1"); err != nil {
+		t.Fatal("large log not rotated")
+	}
+}
+
+func TestFindAndNotFoundFixes(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	var res struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	e.jsonOK(&res, "find", "maria", "--type", "track,Tracks,artist,track")
+	if res.Total != 1 || len(res.Items) != 1 {
+		t.Fatalf("repeated types = %+v", res)
+	}
+	e.jsonOK(&res, "find", "khruangbin", "-", "maria")
+	if res.Total == 0 {
+		t.Fatal("a lone dash stopped find from matching")
+	}
+	r := e.fail("show", "track", "Khruangbin - Nope")
+	if !strings.Contains(r.stderr, "fix: spindle find 'Khruangbin Nope'") {
+		t.Fatalf("name not found: %s", r.stderr)
+	}
+	r = e.fail("show", "track", "spotify:track:0000000000000000000000")
+	if r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle sync\n") || !strings.Contains(r.stderr, "not stored locally") {
+		t.Fatalf("id not found: %s", r.stderr)
+	}
+}
+
+func TestProfileSectionsAndGaps(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	var p struct {
+		TopArtists map[string]struct {
+			Items []struct {
+				Name  string `json:"name"`
+				Rank  int    `json:"rank"`
+				Count int    `json:"count"`
+			} `json:"items"`
+			Total int `json:"total"`
+		} `json:"top_artists"`
+		RecentSaves struct {
+			Items []struct {
+				SavedAt string `json:"saved_at"`
+				Detail  string `json:"detail"`
+			} `json:"items"`
+		} `json:"recent_saves"`
+		Gaps []string `json:"gaps"`
+	}
+	e.jsonOK(&p, "profile", "--limit", "1")
+	med := p.TopArtists["medium_term"]
+	if med.Total != 2 || len(med.Items) != 1 || med.Items[0].Rank != 1 || med.Items[0].Count != 0 {
+		t.Fatalf("top artists = %+v", med)
+	}
+	if len(p.RecentSaves.Items) != 1 || p.RecentSaves.Items[0].SavedAt == "" {
+		t.Fatalf("recent saves = %+v", p.RecentSaves)
+	}
+	gaps := strings.Join(p.Gaps, "\n")
+	if !strings.Contains(gaps, "Spotify has no top tracks for long_term yet") || strings.Contains(gaps, "no genres") {
+		t.Fatalf("gaps = %v", p.Gaps)
+	}
+	out := e.ok("profile", "--limit", "1")
+	if !strings.Contains(out, "## Top artists, last ~6 months (1 of 2)") || !strings.Contains(out, "## Top tracks, last ~6 months") {
+		t.Fatalf("profile:\n%s", out)
+	}
+	if !regexp.MustCompile(`## Recently liked \(1 of 4\)\n\n- Bonobo - Kerala \(\d{4}-\d{2}-\d{2}\)`).MatchString(out) {
+		t.Fatalf("recently liked line:\n%s", out)
+	}
+}
+
+func TestTopTagsEnvelope(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync", "--only", "library")
+	r := e.fail("top", "tags", "--json")
+	if r.code != exitNotFound || r.stdout != "" || !strings.Contains(r.stderr, `"fix":"spindle sync --only top --full"`) {
+		t.Fatalf("never captured: %d %q %s", r.code, r.stdout, r.stderr)
+	}
+	e.ok("sync", "--only", "top")
+	var tags struct {
+		Range      string `json:"range"`
+		CapturedAt string `json:"captured_at"`
+		Note       string `json:"note"`
+		Items      []struct {
+			Tag     string  `json:"tag"`
+			Score   float64 `json:"score"`
+			Artists int     `json:"artists"`
+			Example string  `json:"example_artists"`
+		} `json:"items"`
+	}
+	e.jsonOK(&tags, "top", "tags")
+	if tags.Range != "medium_term" || tags.CapturedAt == "" || len(tags.Items) == 0 || tags.Note != "" {
+		t.Fatalf("top tags = %+v", tags)
+	}
+	if top := tags.Items[0]; top.Score <= 0 || top.Artists == 0 || top.Example == "" {
+		t.Fatalf("top tag = %+v", top)
+	}
+	e.exec(`UPDATE artists SET genres = '[]'`)
+	e.jsonOK(&tags, "top", "tags")
+	if len(tags.Items) != 0 || !strings.Contains(tags.Note, "no genres stored") {
+		t.Fatalf("no genres = %+v", tags)
+	}
+	if out := e.ok("top", "tags"); !strings.Contains(out, "Your top artists have no genres stored") {
+		t.Fatalf("no genres table:\n%s", out)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 type TopEntry struct {
@@ -22,6 +23,7 @@ type TopList struct {
 	CapturedAt string `json:"captured_at,omitempty"`
 	// PrevCapturedAt is the capture that PrevRank and New compare against.
 	PrevCapturedAt string `json:"prev_captured_at,omitempty"`
+	Note           string `json:"note,omitempty"`
 	List[TopEntry]
 }
 
@@ -31,9 +33,9 @@ func TopItems(ctx context.Context, q Querier, kind, rng string, limit int, hint 
 	out := &TopList{Kind: kind, Range: rng}
 	var latest, prev sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT max(captured_at),
-			(SELECT max(captured_at) FROM top_items WHERE kind = ?1 AND range = ?2
-			 AND captured_at < (SELECT max(captured_at) FROM top_items WHERE kind = ?1 AND range = ?2))
-		FROM top_items WHERE kind = ?1 AND range = ?2`, kind, rng).Scan(&latest, &prev)
+			(SELECT max(captured_at) FROM top_captures WHERE kind = ?1 AND range = ?2
+			 AND captured_at < (SELECT max(captured_at) FROM top_captures WHERE kind = ?1 AND range = ?2))
+		FROM top_captures WHERE kind = ?1 AND range = ?2`, kind, rng).Scan(&latest, &prev)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +81,14 @@ func TopItems(ctx context.Context, q Querier, kind, rng string, limit int, hint 
 	return out, rows.Err()
 }
 
+type TagList struct {
+	Range string `json:"range"`
+	// CapturedAt is the top-artists capture the tags are computed from.
+	CapturedAt string `json:"captured_at,omitempty"`
+	Note       string `json:"note,omitempty"`
+	List[TagScore]
+}
+
 type TagScore struct {
 	Tag     string  `json:"tag"`
 	Score   float64 `json:"score"`
@@ -88,7 +98,19 @@ type TagScore struct {
 
 // TopTags weights the genres of the latest top artists for a range by rank
 // ((51 - rank) / 50 per artist) and sums them per genre.
-func TopTags(ctx context.Context, q Querier, rng string, limit int, hint string) (List[TagScore], error) {
+func TopTags(ctx context.Context, q Querier, rng string, limit int, hint string) (*TagList, error) {
+	out := &TagList{Range: rng}
+	var latest sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT max(captured_at) FROM top_captures WHERE kind = 'artist' AND range = ?`, rng).Scan(&latest); err != nil {
+		return nil, err
+	}
+	out.CapturedAt = latest.String
+	list, err := topTags(ctx, q, rng, limit, hint)
+	out.List = list
+	return out, err
+}
+
+func topTags(ctx context.Context, q Querier, rng string, limit int, hint string) (List[TagScore], error) {
 	const base = `WITH ta AS (SELECT item_id AS artist_id, rank, (51 - rank) / 50.0 AS w FROM top_current WHERE kind = 'artist' AND range = ?1),
 		g AS (SELECT ta.artist_id, ta.rank, ta.w, j.value AS tag FROM ta JOIN artists a ON a.id = ta.artist_id, json_each(a.genres) j)`
 	var total int
@@ -99,7 +121,8 @@ func TopTags(ctx context.Context, q Querier, rng string, limit int, hint string)
 		limit = -1
 	}
 	rows, err := q.QueryContext(ctx, base+` SELECT tag, round(sum(w), 2) AS score, count(*),
-			(SELECT group_concat(name, ', ') FROM (SELECT a.name FROM g g2 JOIN artists a ON a.id = g2.artist_id WHERE g2.tag = g.tag ORDER BY g2.rank LIMIT 3))
+			(SELECT group_concat(name, ', ' ORDER BY rank) FROM
+				(SELECT a.name, g2.rank FROM g g2 JOIN artists a ON a.id = g2.artist_id WHERE g2.tag = g.tag ORDER BY g2.rank LIMIT 3))
 		FROM g GROUP BY tag ORDER BY score DESC, tag LIMIT ?2`, rng, limit)
 	if err != nil {
 		return List[TagScore]{}, err
@@ -156,6 +179,16 @@ func creditMatch(table, key, idExpr string) string {
 // by saved tracks, albums saved first, playlists managed first. When more
 // matches exist than limit, the shown rows are shared fairly across types.
 func Find(ctx context.Context, q Querier, words, types []string, limit int, hint string) (List[FindResult], error) {
+	words = slices.DeleteFunc(slices.Clone(words), func(w string) bool {
+		return !strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) })
+	})
+	var uniq []string
+	for _, t := range types {
+		if !slices.Contains(uniq, t) {
+			uniq = append(uniq, t)
+		}
+	}
+	types = uniq
 	per := map[string][]FindResult{}
 	total := 0
 	for _, typ := range types {
@@ -240,7 +273,7 @@ func shareRows(per map[string][]FindResult, types []string, limit int) []FindRes
 		}
 	}
 	var out []FindResult
-	for _, t := range slices.Compact(slices.Clone(types)) {
+	for _, t := range types {
 		out = append(out, per[t][:take[t]]...)
 	}
 	return out

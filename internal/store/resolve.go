@@ -26,6 +26,8 @@ type Candidate struct {
 type NotFoundError struct {
 	Kind  string
 	Query string
+	// ByID is set when Query was an ID or URI rather than a name.
+	ByID bool
 }
 
 func (e *NotFoundError) Error() string {
@@ -86,7 +88,7 @@ func resolve(ctx context.Context, q Querier, kind, table, ref string, search fun
 		if found {
 			return id, nil
 		}
-		return "", &NotFoundError{Kind: kind, Query: ref}
+		return "", &NotFoundError{Kind: kind, Query: ref, ByID: true}
 	}
 	for _, exact := range []bool{true, false} {
 		rows, err := search(exact)

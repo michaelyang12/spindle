@@ -164,8 +164,12 @@ func (db *DB) ArtistsToFetch(ctx context.Context, limit int) ([]string, error) {
 const LookupRetryAfter = 24 * time.Hour
 
 func (db *DB) CountArtistsToFetch(ctx context.Context) (int, error) {
+	return countArtistsToFetch(ctx, db)
+}
+
+func countArtistsToFetch(ctx context.Context, q Querier) (int, error) {
 	var n int
-	err := db.QueryRowContext(ctx, `SELECT count(*) FROM artists WHERE fetched_at IS NULL`).Scan(&n)
+	err := q.QueryRowContext(ctx, `SELECT count(*) FROM artists WHERE fetched_at IS NULL`).Scan(&n)
 	return n, err
 }
 
@@ -173,9 +177,13 @@ func (db *DB) CountArtistsToFetch(ctx context.Context) (int, error) {
 // to tell that Spotify returns no genres at all (as development mode may).
 // Per-artist lookups then buy nothing but images.
 func (db *DB) GenresLookEmpty(ctx context.Context) (bool, error) {
+	return GenresLookEmpty(ctx, db)
+}
+
+func GenresLookEmpty(ctx context.Context, q Querier) (bool, error) {
 	const sample = 25
 	var full, withGenres int
-	err := db.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE genres <> '[]')
+	err := q.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE genres <> '[]')
 		FROM artists WHERE raw IS NOT NULL`).Scan(&full, &withGenres)
 	return full >= sample && withGenres == 0, err
 }

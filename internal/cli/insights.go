@@ -66,41 +66,38 @@ func writeProfile(w io.Writer, p *store.Profile) {
 		fmt.Fprintf(w, "- %d plays recorded since %s, %d in the last 7 days\n", p.Plays, localTime(p.FirstPlay)[:10], p.Plays7d)
 	}
 	for _, r := range store.TopRanges {
-		section(w, "Top artists, "+rangeLabels[r], p.TopArtists[r], func(c store.Counted) string {
-			return fmt.Sprintf("%d. %s", int(c.Count), c.Name)
+		section(w, "Top artists, "+rangeLabels[r], p.TopArtists[r], func(it store.ProfileItem) string {
+			return withDetail(fmt.Sprintf("%d. %s", it.Rank, it.Name), it.Detail)
 		})
 	}
-	section(w, "Top tracks, "+rangeLabels["short_term"], p.TopTracks, func(c store.Counted) string {
-		return fmt.Sprintf("%d. %s - %s", int(c.Count), c.Detail, c.Name)
-	})
-	section(w, "On repeat (plays, last 30 days)", p.OnRepeat, func(c store.Counted) string {
-		return fmt.Sprintf("- %s - %s (%d)", c.Detail, c.Name, int(c.Count))
-	})
-	section(w, "Most-liked artists (liked songs)", p.MostSaved, func(c store.Counted) string {
-		s := fmt.Sprintf("- %s (%d)", c.Name, int(c.Count))
-		if c.Detail != "" {
-			s += ": " + c.Detail
+	for _, r := range store.TopRanges {
+		if s := p.TopTracks[r]; s.Total > 0 {
+			section(w, "Top tracks, "+rangeLabels[r], s, func(it store.ProfileItem) string {
+				return fmt.Sprintf("%d. %s - %s", it.Rank, it.Detail, it.Name)
+			})
+			break
 		}
-		return s
+	}
+	section(w, "On repeat (plays, last 30 days)", p.OnRepeat, func(it store.ProfileItem) string {
+		return fmt.Sprintf("- %s - %s (%d)", it.Detail, it.Name, it.Count)
 	})
-	section(w, "Spotify genres (liked songs)", p.Genres, func(c store.Counted) string {
-		return fmt.Sprintf("- %s (%d)", c.Name, int(c.Count))
+	section(w, "Most-liked artists (liked songs)", p.MostLiked, func(it store.ProfileItem) string {
+		return withDetail(fmt.Sprintf("- %s (%d)", it.Name, it.Count), it.Detail)
 	})
-	section(w, "Decades (liked songs)", p.Decades, func(c store.Counted) string {
-		return fmt.Sprintf("- %s: %d", c.Name, int(c.Count))
+	section(w, "Spotify genres (liked songs)", p.Genres, func(it store.ProfileItem) string {
+		return fmt.Sprintf("- %s (%d)", it.Name, it.Count)
 	})
-	section(w, "Highest affinity tracks", p.Affinity, func(c store.Counted) string {
-		return fmt.Sprintf("- %s - %s (%.2f)", c.Detail, c.Name, c.Count)
+	section(w, "Decades (liked songs)", p.Decades, func(it store.ProfileItem) string {
+		return fmt.Sprintf("- %s: %d", it.Name, it.Count)
 	})
-	section(w, "Recently liked", p.RecentSaves, func(c store.Counted) string {
-		return fmt.Sprintf("- %s - %s", c.Detail, c.Name)
+	section(w, "Highest affinity tracks", p.Affinity, func(it store.ProfileItem) string {
+		return fmt.Sprintf("- %s - %s (%.2f)", it.Detail, it.Name, it.Score)
 	})
-	section(w, "Playlists by size", p.PlaylistSizes, func(c store.Counted) string {
-		s := fmt.Sprintf("- %s (%d items)", c.Name, int(c.Count))
-		if c.Detail != "" {
-			s += ", " + c.Detail
-		}
-		return s
+	section(w, "Recently liked", p.RecentSaves, func(it store.ProfileItem) string {
+		return fmt.Sprintf("- %s - %s (%s)", it.Detail, it.Name, localTime(it.SavedAt)[:10])
+	})
+	section(w, "Playlists by size", p.PlaylistSizes, func(it store.ProfileItem) string {
+		return withDetail(fmt.Sprintf("- %s (%d items)", it.Name, it.Count), it.Detail)
 	})
 	if len(p.Gaps) > 0 {
 		fmt.Fprintf(w, "\n## Missing data\n\n")
@@ -108,16 +105,27 @@ func writeProfile(w io.Writer, p *store.Profile) {
 			fmt.Fprintf(w, "- %s\n", g)
 		}
 	}
-	fmt.Fprintf(w, "\nTrack affinity weights: spindle schema track_affinity. Explore: spindle top, spindle find, spindle show, spindle sql.\n")
+	fmt.Fprintf(w, "\nAffinity weights: spindle schema track_affinity. Explore: spindle top, spindle find, spindle show, spindle sql. More per section: --limit N.\n")
 }
 
-func section(w io.Writer, title string, rows []store.Counted, line func(store.Counted) string) {
-	if len(rows) == 0 {
+func withDetail(s, detail string) string {
+	if detail == "" {
+		return s
+	}
+	return s + ": " + detail
+}
+
+// section prints a markdown section, noting when it was cut.
+func section(w io.Writer, title string, s store.Section, line func(store.ProfileItem) string) {
+	if len(s.Items) == 0 {
 		return
 	}
+	if s.Total > len(s.Items) {
+		title += fmt.Sprintf(" (%d of %d)", len(s.Items), s.Total)
+	}
 	fmt.Fprintf(w, "\n## %s\n\n", title)
-	for _, r := range rows {
-		fmt.Fprintln(w, oneLine(line(r)))
+	for _, it := range s.Items {
+		fmt.Fprintln(w, oneLine(line(it)))
 	}
 }
 
@@ -133,16 +141,16 @@ func (a *app) topCmd() *cobra.Command {
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "top",
-		Short: "Show your Spotify top artists, tracks or genres for a time range",
+		Short: "Show your Spotify top artists, tracks or tags for a time range",
 		Long: `Shows the latest capture of Spotify's top items. --range is short (~4 weeks),
 medium (~6 months, the default) or long (~1 year). MOVE compares with the
-previous capture: +3 means up three places.`,
+previous capture: +3 means up three places, new means not in it.`,
 	}
 	cmd.PersistentFlags().StringVar(&rng, "range", "medium", "time range: short, medium or long")
 	cmd.PersistentFlags().IntVar(&limit, "limit", defaultLimit, "maximum rows to show (0 for all)")
 	const hint = "Pass --limit N (0 for all)."
-	noData := func(cmd *cobra.Command, r string) error {
-		return &cliError{err: fmt.Errorf("no top items stored for %s", r), fix: "spindle sync --only top --full", code: exitNotFound}
+	neverCaptured := func(kind, r string) error {
+		return &cliError{err: fmt.Errorf("no top %ss captured yet for %s", kind, r), fix: "spindle sync --only top --full", code: exitNotFound}
 	}
 	for _, kind := range []string{"artist", "track"} {
 		cmd.AddCommand(&cobra.Command{
@@ -163,10 +171,17 @@ previous capture: +3 means up three places.`,
 					return err
 				}
 				if top.CapturedAt == "" {
-					return noData(cmd, r)
+					return neverCaptured(kind, r)
+				}
+				if top.Total == 0 {
+					top.Note = fmt.Sprintf("Spotify returned no top %ss for the %s (checked %s)", kind, rangeLabels[r], localTime(top.CapturedAt))
 				}
 				if a.jsonOut {
 					return a.writeJSON(top)
+				}
+				if top.Note != "" {
+					fmt.Fprintln(a.stdout, top.Note+".")
+					return nil
 				}
 				rows := make([][]string, len(top.Items))
 				for i, e := range top.Items {
@@ -176,7 +191,11 @@ previous capture: +3 means up three places.`,
 				if kind == "track" {
 					detail = "ARTISTS"
 				}
-				fmt.Fprintf(a.stdout, "Top %ss, %s (captured %s)\n", kind, rangeLabels[r], localTime(top.CapturedAt))
+				header := fmt.Sprintf("Top %ss, %s (captured %s", kind, rangeLabels[r], localTime(top.CapturedAt))
+				if top.PrevCapturedAt != "" {
+					header += "; MOVE vs " + localTime(top.PrevCapturedAt)
+				}
+				fmt.Fprintln(a.stdout, header+")")
 				a.printRows([]string{"#", "MOVE", strings.ToUpper(kind) + "_ID", "NAME", detail}, rows, top.Total, hint)
 				return nil
 			},
@@ -199,16 +218,17 @@ previous capture: +3 means up three places.`,
 			if err != nil {
 				return err
 			}
+			if tags.CapturedAt == "" {
+				return neverCaptured("artist", r)
+			}
+			if tags.Total == 0 {
+				tags.Note = "your top artists have no genres stored (Spotify may return none in development mode)"
+			}
 			if a.jsonOut {
 				return a.writeJSON(tags)
 			}
-			if tags.Total == 0 {
-				var tops int
-				db.QueryRowContext(cmd.Context(), `SELECT count(*) FROM top_current WHERE kind = 'artist' AND range = ?`, r).Scan(&tops)
-				if tops == 0 {
-					return noData(cmd, r)
-				}
-				fmt.Fprintln(a.stdout, "Your top artists have no genres stored (Spotify may not return genres in development mode).")
+			if tags.Note != "" {
+				fmt.Fprintln(a.stdout, strings.ToUpper(tags.Note[:1])+tags.Note[1:]+".")
 				return nil
 			}
 			rows := make([][]string, len(tags.Items))
@@ -251,10 +271,15 @@ items. Tracks are ranked by affinity.`,
   spindle find chill --type playlist`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			for _, t := range types {
+			for i, t := range types {
+				t = strings.ToLower(t)
 				if !slices.Contains(store.FindTypes, t) {
-					return usageError(cmd, fmt.Errorf("unknown type %q (types: %s)", t, strings.Join(store.FindTypes, ", ")))
+					t = strings.TrimSuffix(t, "s")
 				}
+				if !slices.Contains(store.FindTypes, t) {
+					return usageError(cmd, fmt.Errorf("unknown type %q (types: %s)", types[i], strings.Join(store.FindTypes, ", ")))
+				}
+				types[i] = t
 			}
 			if len(types) == 0 {
 				types = store.FindTypes

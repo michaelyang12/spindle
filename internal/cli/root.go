@@ -31,6 +31,9 @@ type app struct {
 	stderr io.Writer
 
 	jsonOut bool
+	// logStamp prefixes error lines; sync --quiet sets it to a timestamp
+	// because its output goes to the scheduled job's log.
+	logStamp string
 
 	spotifyAPI      string
 	spotifyAccounts string

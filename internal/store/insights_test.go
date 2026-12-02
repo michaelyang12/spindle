@@ -3,9 +3,11 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,18 +48,19 @@ func TestTrackAffinityWeights(t *testing.T) {
 		t.Fatalf("two playlists (one twice) = %v, want 2", got)
 	}
 	exec(t, db, `INSERT INTO top_items (kind, range, rank, item_id, captured_at) VALUES ('track', 'short_term', 1, ?1, 'a'), ('track', 'long_term', 26, ?1, 'a')`, fakespotify.TrackMaria)
+	recordCaptures(t, db)
 	if got := affinity(t, db, fakespotify.TrackMaria); got != 2+2*1.0+4*0.5 {
 		t.Fatalf("with top ranks = %v, want 6", got)
 	}
 	now := time.Now().UTC()
 	exec(t, db, `INSERT INTO plays (played_at, track_id) VALUES (?, ?), (?, ?)`,
-		now.Format(store.PlayTimeFormat), fakespotify.TrackKerala, now.Add(-30*24*time.Hour).Format(store.PlayTimeFormat), fakespotify.TrackKerala)
+		now.Format(store.MilliTime), fakespotify.TrackKerala, now.Add(-30*24*time.Hour).Format(store.MilliTime), fakespotify.TrackKerala)
 	want := 0.5 * (1 + math.Exp(-1))
 	if got := affinity(t, db, fakespotify.TrackKerala); math.Abs(got-want) > 0.002 {
 		t.Fatalf("plays = %v, want %v", got, want)
 	}
 	for i := range 40 {
-		exec(t, db, `INSERT INTO plays (played_at, track_id) VALUES (?, ?)`, now.Add(-time.Duration(i+1)*time.Minute).Format(store.PlayTimeFormat), fakespotify.TrackBreak)
+		exec(t, db, `INSERT INTO plays (played_at, track_id) VALUES (?, ?)`, now.Add(-time.Duration(i+1)*time.Minute).Format(store.MilliTime), fakespotify.TrackBreak)
 	}
 	if got := affinity(t, db, fakespotify.TrackBreak); got != 5 {
 		t.Fatalf("play cap = %v, want 0.5*10", got)
@@ -119,6 +122,7 @@ func TestTopItemsAndTags(t *testing.T) {
 		('artist', 'medium_term', 1, ?2, '2026-11-02T00:00:00.000Z'), ('artist', 'medium_term', 2, ?1, '2026-11-02T00:00:00.000Z'),
 		('artist', 'medium_term', 3, ?3, '2026-11-02T00:00:00.000Z')`,
 		fakespotify.ArtistKhruangbin, fakespotify.ArtistBonobo, fakespotify.ArtistLeon)
+	recordCaptures(t, db)
 	top, err := store.TopItems(ctx, db, "artist", "medium_term", 20, "")
 	if err != nil {
 		t.Fatal(err)
@@ -184,12 +188,49 @@ func TestProfileOnEmptyAndSeededLibrary(t *testing.T) {
 		t.Fatalf("empty profile = %+v", p)
 	}
 	seed(t, db)
-	exec(t, db, `INSERT INTO plays (played_at, track_id) VALUES (?, ?)`, time.Now().UTC().Format(store.PlayTimeFormat), fakespotify.TrackMaria)
+	exec(t, db, `INSERT INTO plays (played_at, track_id) VALUES (?, ?)`, time.Now().UTC().Format(store.MilliTime), fakespotify.TrackMaria)
 	p, err = store.BuildProfile(ctx, db, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.SavedTracks != 1 || p.Plays != 1 || p.Plays7d != 1 || len(p.OnRepeat) != 1 || len(p.Affinity) == 0 || len(p.Decades) == 0 {
+	if p.SavedTracks != 1 || p.Plays != 1 || p.Plays7d != 1 || len(p.OnRepeat.Items) != 1 || p.OnRepeat.Items[0].Count != 1 || len(p.Affinity.Items) == 0 || p.Affinity.Items[0].Score <= 0 || len(p.Decades.Items) == 0 {
 		t.Fatalf("profile = %+v", p)
+	}
+}
+
+// recordCaptures adds the top_captures rows for top_items inserted directly.
+func recordCaptures(t *testing.T, db *store.DB) {
+	t.Helper()
+	exec(t, db, `INSERT OR IGNORE INTO top_captures (kind, range, captured_at, size)
+		SELECT kind, range, captured_at, count(*) FROM top_items GROUP BY kind, range, captured_at`)
+}
+
+func TestProfileArtistLookupGaps(t *testing.T) {
+	ctx := context.Background()
+	db := openTemp(t)
+	seed(t, db)
+	exec(t, db, `UPDATE artists SET fetched_at = NULL, raw = NULL`)
+	p, err := store.BuildProfile(ctx, db, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gaps := strings.Join(p.Gaps, "\n")
+	if !strings.Contains(gaps, "artists not looked up yet") || strings.Contains(gaps, "no genres") {
+		t.Fatalf("before lookups: %v", p.Gaps)
+	}
+	exec(t, db, `UPDATE artists SET fetched_at = '2026-11-01T00:00:00Z'`)
+	if p, _ = store.BuildProfile(ctx, db, 5); strings.Contains(strings.Join(p.Gaps, "\n"), "not looked up") {
+		t.Fatalf("artists marked missing still pending: %v", p.Gaps)
+	}
+	for i := range 25 {
+		exec(t, db, `INSERT INTO artists (id, name, genres, raw, fetched_at) VALUES (?, ?, '[]', '{}', '2026-11-01T00:00:00Z')`,
+			fmt.Sprintf("art%019d", i), fmt.Sprintf("Artist %d", i))
+	}
+	exec(t, db, `UPDATE artists SET genres = '[]'`)
+	exec(t, db, `INSERT INTO artists (id, name) VALUES ('pending0000000000000000', 'Pending')`)
+	p, _ = store.BuildProfile(ctx, db, 5)
+	gaps = strings.Join(p.Gaps, "\n")
+	if !strings.Contains(gaps, "Spotify returns no genres") || strings.Contains(gaps, "--artist-lookups") || strings.Contains(gaps, "not looked up") {
+		t.Fatalf("genres empty: %v", p.Gaps)
 	}
 }
