@@ -26,8 +26,8 @@ Never edit spindle's database or config files directly.
 ## Ground rules
 
 - Start a session with `spindle sync status` (is the data fresh?) and
-  `spindle profile` (the user's taste in markdown, ending with their recent
-  notes). Run `spindle sync` if the last sync is more than a day old and the
+  `spindle profile` (the user's taste in markdown, including their recent
+  notes under "Your notes"). Run `spindle sync` if the last sync is more than a day old and the
   user wants current data. The first sync of a large library can take
   several minutes: run it in the background or with a long timeout, or ask
   the user to run it.
@@ -242,8 +242,8 @@ re-added, and a playlist spindle created is emptied, not deleted.
    - `spindle discover --seed "Artist" --seed "Other Artist"` to steer;
      `spindle discover --tracks --seed "Artist - Title"` for tracks.
    - `spindle similar artist <name> --new` around one artist.
-2. Filter against the brief, the profile and the user's notes (the end of
-   `spindle profile`). Present a short list, each with the seeds it came
+2. Filter against the brief, the profile and the user's notes ("Your notes"
+   in `spindle profile`). Present a short list, each with the seeds it came
    from and why it fits.
 3. To hear them, pick a track or two per artist, `spindle resolve` them to
    URIs, and build a playlist (see Build a playlist), for example

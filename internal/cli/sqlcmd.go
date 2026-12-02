@@ -39,7 +39,7 @@ stdin, such as spindle tag add - and spindle resolve -.`,
 			if err := checkReadOnlyQuery(query); err != nil {
 				return usageError(cmd, err)
 			}
-			if !cmd.Flags().Changed("limit") && ownLimit.MatchString(query) {
+			if body, _, _ := splitStatement(query); !cmd.Flags().Changed("limit") && ownLimit.MatchString(body) {
 				limit = 0
 			}
 			if _, err := a.existingDB(); err != nil {

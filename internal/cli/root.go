@@ -126,10 +126,14 @@ func (a *app) run(ctx context.Context, args []string) int {
 	if cmd == nil {
 		cmd = root
 	}
+	path := cmd.CommandPath()
+	if se, ok := errors.AsType[*subcommandError](err); ok {
+		path, err = se.path, se.err
+	}
 	if strings.HasPrefix(err.Error(), "unknown command") {
 		err = usageError(cmd, err)
 	}
-	return a.printError(err, cmd.CommandPath())
+	return a.printError(err, path)
 }
 
 // versionString is the release version set at build time, or the module

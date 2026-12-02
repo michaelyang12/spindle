@@ -53,7 +53,16 @@ func shellWords(line string) [][]string {
 	}
 	flush()
 	var seg []string
+	redirect := false
 	for _, w := range cur {
+		if redirect {
+			redirect = false
+			continue
+		}
+		if w == ">" || w == ">>" || w == "2>" {
+			redirect = true
+			continue
+		}
 		if w == "|" || w == "&&" || w == "||" || w == ";" {
 			cmds, seg = append(cmds, seg), nil
 			continue
@@ -126,13 +135,35 @@ func checkCommand(words []string, bare bool) error {
 	switch {
 	case cmd.Name() == "help":
 		if len(args) > 0 {
-			if c, _, err := root.Find(args); err != nil || c == root {
+			if c, more, err := root.Find(args); err != nil || c == root || len(more) > 0 {
 				return fmt.Errorf("no help topic %q", strings.Join(args, " "))
 			}
 		}
 		return nil
 	case cmd.Name() == "show" && cmd.HasSubCommands():
-		return nil
+		// show <subject> hands its arguments to the subcommand the subject
+		// names.
+		if bare && len(rest) == 0 {
+			return nil
+		}
+		for _, arg := range rest {
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+			typ, ref := subjectType(arg)
+			if ref == "" {
+				return fmt.Errorf("show: %q is not a subject", arg)
+			}
+			sub, _, err := cmd.Find([]string{typ})
+			if err != nil || sub == cmd {
+				return fmt.Errorf("show: no %s subcommand", typ)
+			}
+			if err := sub.ParseFlags(rest); err != nil {
+				return err
+			}
+			return sub.ValidateArgs(sub.Flags().Args())
+		}
+		return fmt.Errorf("show: no subject")
 	case cmd.HasSubCommands() && len(args) > 0:
 		return fmt.Errorf("%q has no subcommand %q", cmd.CommandPath(), args[0])
 	case bare && len(rest) == 0:
@@ -148,7 +179,8 @@ func checkCommand(words []string, bare bool) error {
 // AGENTS.md and SKILL.md show names a real command and real flags.
 func TestDocsNameRealCommands(t *testing.T) {
 	for _, bad := range []string{"spindle playlist lss", "spindle plan check x.json --bogus", "spindle nope", "spindle help agnets",
-		"spindle discover Bonobo", "spindle plan check --json", "spindle --json plan apply x.json"} {
+		"spindle discover Bonobo", "spindle plan check --json", "spindle --json plan apply x.json", "spindle help show trak",
+		"spindle show trak:1 --json", "spindle show Bonobo", "spindle show track:1 --limt 0", "spindle show track:"} {
 		if checkCommand(shellWords(bad)[0], false) == nil {
 			t.Fatalf("%q passed the check", bad)
 		}

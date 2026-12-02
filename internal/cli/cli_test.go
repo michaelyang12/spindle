@@ -379,6 +379,8 @@ func TestSyncShowSQLSchema(t *testing.T) {
 		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n":                   20,
 		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n LIMIT 30;":         30,
 		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n limit 30 offset 5": 30,
+		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n -- LIMIT 5":        20,
+		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n LIMIT 30 -- top":   30,
 	} {
 		e.jsonOK(&counted, "sql", query)
 		if counted.Shown != shown {
@@ -1926,8 +1928,23 @@ func TestShowTakesASubject(t *testing.T) {
 	if r := e.fail("show", "Bonobo"); r.code != exitUsage || !strings.Contains(r.stderr, "give a type") {
 		t.Fatalf("show without a type: %d %s", r.code, r.stderr)
 	}
-	if r := e.fail("show", "track:", "--limit", "x"); r.code != exitUsage {
+	if r := e.fail("show", "track:"+fakespotify.TrackMaria, "--limit", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "fix: spindle show track --help") {
 		t.Fatalf("bad flag through a subject: %d %s", r.code, r.stderr)
+	}
+	if r := e.fail("show", "track:Khruangbin - a"); r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle show track <one of the candidate IDs>") {
+		t.Fatalf("ambiguous subject: %d %s", r.code, r.stderr)
+	}
+	if r := e.fail("show", "track:"); r.code != exitUsage || !strings.Contains(r.stderr, `"track:" names no track`) {
+		t.Fatalf("empty subject: %d %s", r.code, r.stderr)
+	}
+	if r := e.fail("show", fakespotify.EpisodeURI); r.code != exitUsage || !strings.Contains(r.stderr, "cannot show an episode") {
+		t.Fatalf("episode: %d %s", r.code, r.stderr)
+	}
+	if out := e.ok("show", "track:"+fakespotify.TrackMaria, "--help"); !strings.Contains(out, "spindle show track <ref>") {
+		t.Fatalf("subject --help:\n%s", out)
+	}
+	if out := e.ok("show", "--json"); !strings.Contains(out, "Available Commands") {
+		t.Fatalf("show --json alone:\n%s", out)
 	}
 	if out := e.ok("show", "--help"); !strings.Contains(out, "can stand") {
 		t.Fatalf("show --help:\n%s", out)

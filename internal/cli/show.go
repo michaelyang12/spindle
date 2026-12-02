@@ -26,44 +26,79 @@ candidates.`,
 		// Flags are parsed by the subcommand the subject picks.
 		DisableFlagParsing: true,
 		RunE: func(c *cobra.Command, args []string) error {
-			var typ string
+			typ, ref, help, first := "", "", false, ""
 			for _, arg := range args {
-				if arg == "-h" || arg == "--help" {
-					return c.Help()
-				}
-				if t, _, ok := strings.Cut(arg, ":"); ok && slices.Contains(store.SubjectTypes, t) {
-					typ = t
-				} else if kind, _, ok := spotifyRef(arg); ok {
-					typ = kind
-				}
-				if typ != "" {
-					break
+				switch {
+				case arg == "-h" || arg == "--help":
+					help = true
+				case strings.HasPrefix(arg, "-"):
+				case first == "":
+					first = arg
+					typ, ref = subjectType(arg)
 				}
 			}
 			if typ == "" {
-				if len(args) == 0 {
+				if help || first == "" {
 					return c.Help()
 				}
-				return usageError(c, fmt.Errorf("unknown command %q for %q: give a type (spindle show track <ref>) or a subject (track:<ref>, a Spotify URI or URL)", args[0], c.CommandPath()))
+				return usageError(c, fmt.Errorf("unknown command %q for %q: give a type (spindle show track <ref>) or a subject (track:<ref>, a Spotify URI or URL)", first, c.CommandPath()))
 			}
 			sub, _, err := c.Find([]string{typ})
 			if err != nil || sub == c {
-				return usageError(c, fmt.Errorf("spindle cannot show a %s", typ))
+				return usageError(c, fmt.Errorf("spindle cannot show %s %s", article(typ), typ))
+			}
+			if help {
+				return sub.Help()
+			}
+			if ref == "" {
+				return &subcommandError{sub.CommandPath(), usageError(sub, fmt.Errorf("%q names no %s", first, typ))}
 			}
 			if err := sub.ParseFlags(args); err != nil {
-				return usageError(sub, err)
+				return &subcommandError{sub.CommandPath(), usageError(sub, err)}
 			}
 			pos := sub.Flags().Args()
 			if err := sub.ValidateArgs(pos); err != nil {
-				return err
+				return &subcommandError{sub.CommandPath(), err}
 			}
 			sub.SetContext(c.Context())
-			return sub.RunE(sub, pos)
+			if err := sub.RunE(sub, pos); err != nil {
+				return &subcommandError{sub.CommandPath(), err}
+			}
+			return nil
 		},
 	}
 	cmd.AddCommand(a.showTrackCmd(), a.showArtistCmd(), a.showAlbumCmd(), a.showPlaylistCmd())
 	return cmd
 }
+
+// subjectType is the type a subject argument names (track:<ref>, a Spotify
+// URI or URL) and the reference in it, or "" for anything else.
+func subjectType(arg string) (typ, ref string) {
+	if t, r, ok := strings.Cut(arg, ":"); ok && slices.Contains(store.SubjectTypes, t) {
+		return t, strings.TrimSpace(r)
+	}
+	if kind, _, ok := spotifyRef(arg); ok {
+		return kind, arg
+	}
+	return "", ""
+}
+
+func article(word string) string {
+	if word != "" && strings.ContainsRune("aeiou", rune(word[0])) {
+		return "an"
+	}
+	return "a"
+}
+
+// subcommandError is an error of a subcommand one command ran itself (show
+// <subject>), so fixes name the subcommand.
+type subcommandError struct {
+	path string
+	err  error
+}
+
+func (e *subcommandError) Error() string { return e.err.Error() }
+func (e *subcommandError) Unwrap() error { return e.err }
 
 // stripType drops a "<typ>:" subject prefix from ref.
 func stripType(typ, ref string) string {
