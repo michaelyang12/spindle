@@ -44,6 +44,7 @@ type Profile struct {
 	MostLiked     Section            `json:"most_liked_artists"`
 	Tags          Section            `json:"lastfm_tags"`
 	Judged        Section            `json:"your_tags"`
+	TagCoverage   TagCoverage        `json:"tag_coverage"`
 	Genres        Section            `json:"spotify_genres"`
 	Decades       Section            `json:"decades"`
 	RecentSaves   Section            `json:"recent_saves"`
@@ -54,6 +55,19 @@ type Profile struct {
 	// Gaps lists missing data, and the command that fills it when there is
 	// one.
 	Gaps []string `json:"gaps"`
+}
+
+// TagCoverage counts liked songs carrying a tag of each kind (their own
+// tags; artist and album tags are not inherited).
+type TagCoverage struct {
+	LikedSongs int `json:"liked_songs"`
+	Tagged     int `json:"tagged"`
+	Mood       int `json:"mood"`
+	Energy     int `json:"energy"`
+	Context    int `json:"context"`
+	Genre      int `json:"genre"`
+	// Subjects counts everything tagged, of any type.
+	Subjects int `json:"subjects"`
 }
 
 type valueKind int
@@ -173,7 +187,9 @@ func BuildProfile(ctx context.Context, q Querier, n int) (*Profile, error) {
 			GROUP BY t.tag ORDER BY n DESC, t.tag LIMIT ?`, n},
 		{&p.Judged, asCount,
 			`SELECT count(DISTINCT tag) FROM current_tags`,
-			`SELECT NULL, tag, kind, count(*) AS n FROM current_tags GROUP BY tag ORDER BY n DESC, tag LIMIT ?`, n},
+			`SELECT NULL, tag, kind || ': ' || group_concat(n || ' ' || subject_type || CASE WHEN n > 1 THEN 's' ELSE '' END, ', '), sum(n) AS total
+			FROM (SELECT tag, kind, subject_type, count(*) AS n FROM current_tags GROUP BY tag, subject_type ORDER BY tag, n DESC)
+			GROUP BY tag ORDER BY total DESC, tag LIMIT ?`, n},
 		{&p.Genres, asCount,
 			`SELECT count(DISTINCT g.value) FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id
 			JOIN artists a ON a.id = ta.artist_id, json_each(a.genres) g`,
@@ -209,6 +225,16 @@ func BuildProfile(ctx context.Context, q Querier, n int) (*Profile, error) {
 			return nil, err
 		}
 	}
+	c := &p.TagCoverage
+	if err := q.QueryRowContext(ctx, `WITH ct AS MATERIALIZED (SELECT subject_type, subject_id, kind FROM current_tags),
+			liked AS (SELECT s.track_id, (SELECT group_concat(DISTINCT ct.kind) FROM ct WHERE ct.subject_type = 'track' AND ct.subject_id = s.track_id) AS kinds
+				FROM saved_tracks s)
+		SELECT count(*), count(kinds), count(CASE WHEN instr(kinds, 'mood') THEN 1 END), count(CASE WHEN instr(kinds, 'energy') THEN 1 END),
+			count(CASE WHEN instr(kinds, 'context') THEN 1 END), count(CASE WHEN instr(kinds, 'genre') THEN 1 END),
+			(SELECT count(*) FROM (SELECT DISTINCT subject_type, subject_id FROM ct))
+		FROM liked`).Scan(&c.LikedSongs, &c.Tagged, &c.Mood, &c.Energy, &c.Context, &c.Genre, &c.Subjects); err != nil {
+		return nil, err
+	}
 	gaps, err := PlayGaps(ctx, q)
 	if err != nil {
 		return nil, err
@@ -240,6 +266,9 @@ func profileGaps(ctx context.Context, q Querier, p *Profile) ([]string, error) {
 	}
 	if p.Plays == 0 {
 		out = append(out, "no plays recorded: run spindle sync --only plays, and spindle schedule install so hourly syncs keep them (Spotify only exposes the last 50)")
+	}
+	if p.TagCoverage.Subjects == 0 && p.SavedTracks > 0 {
+		out = append(out, "nothing tagged yet: see the vocabulary with spindle vocab ls, then spindle tag add or spindle tag apply")
 	}
 	if len(p.PlayGaps) > 0 {
 		out = append(out, fmt.Sprintf("plays may have been lost %d time(s) in the last 30 days (50 or more between syncs), so play counts may be low: sync more often", len(p.PlayGaps)))

@@ -13,12 +13,72 @@ import (
 func (a *app) showCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "show",
-		Short: "Show one track, artist or playlist from the local library",
+		Short: "Show one track, artist, album or playlist from the local library",
 		Long: `<ref> can be a Spotify ID, URI or open.spotify.com URL, or a name.
-Tracks also accept "artist - title". Ambiguous names list the candidates.`,
+Tracks and albums also accept "artist - title". A subject prefix as used by
+spindle tag (track:..., album:...) is accepted too. Ambiguous names list the
+candidates.`,
 	}
-	cmd.AddCommand(a.showTrackCmd(), a.showArtistCmd(), a.showPlaylistCmd())
+	cmd.AddCommand(a.showTrackCmd(), a.showArtistCmd(), a.showAlbumCmd(), a.showPlaylistCmd())
 	return cmd
+}
+
+// stripType drops a "<typ>:" subject prefix from ref.
+func stripType(typ, ref string) string {
+	if rest, ok := strings.CutPrefix(ref, typ+":"); ok {
+		return strings.TrimSpace(rest)
+	}
+	return ref
+}
+
+func (a *app) showAlbumCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "album <ref>",
+		Short: "Show an album: artists, release, saved date, its tracks stored locally, tags and notes",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			db, err := a.existingDB()
+			if err != nil {
+				return err
+			}
+			id, err := store.ResolveAlbum(ctx, db, stripType("album", args[0]))
+			if err != nil {
+				return err
+			}
+			al, err := store.GetAlbum(ctx, db, id)
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return a.writeJSON(al)
+			}
+			names := make([]string, len(al.Artists))
+			for i, ar := range al.Artists {
+				names[i] = ar.Name
+			}
+			a.printFields(
+				"album", al.Name,
+				"id", al.ID,
+				"artists", strings.Join(names, ", "),
+				"type", al.AlbumType,
+				"released", al.ReleaseDate,
+				"tracks", strconv.Itoa(al.TotalTracks),
+				"saved", al.SavedAt,
+				"tags", judgedTags(al.Tags),
+			)
+			a.printNotes(al.Notes)
+			if len(al.Tracks) > 0 {
+				fmt.Fprintln(a.stdout)
+				rows := make([][]string, len(al.Tracks))
+				for i, t := range al.Tracks {
+					rows[i] = []string{t.ID, t.Name}
+				}
+				a.printTable([]string{"TRACK_ID", "NAME"}, rows)
+			}
+			return nil
+		},
+	}
 }
 
 func (a *app) showTrackCmd() *cobra.Command {
@@ -32,7 +92,7 @@ func (a *app) showTrackCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			id, err := store.ResolveTrack(ctx, db, args[0])
+			id, err := store.ResolveTrack(ctx, db, stripType("track", args[0]))
 			if err != nil {
 				return err
 			}
@@ -85,7 +145,7 @@ func (a *app) showArtistCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			id, err := store.ResolveArtist(ctx, db, args[0])
+			id, err := store.ResolveArtist(ctx, db, stripType("artist", args[0]))
 			if err != nil {
 				return err
 			}
@@ -140,7 +200,7 @@ func (a *app) showPlaylistCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			id, err := store.ResolvePlaylist(ctx, db, args[0])
+			id, err := store.ResolvePlaylist(ctx, db, stripType("playlist", args[0]))
 			if err != nil {
 				return err
 			}

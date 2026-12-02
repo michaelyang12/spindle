@@ -14,13 +14,19 @@ import (
 
 func (a *app) sqlCmd() *cobra.Command {
 	var limit int
+	var raw bool
 	cmd := &cobra.Command{
 		Use:   `sql "<query>"`,
 		Short: "Run one read-only SQL query against the database",
 		Long: `Runs a single SELECT, WITH, VALUES or EXPLAIN statement on a read-only
-connection. See the tables with: spindle schema`,
-		Example: `  spindle sql "SELECT name FROM tracks ORDER BY fetched_at DESC LIMIT 5"`,
-		Args:    cobra.ExactArgs(1),
+connection. See the tables with: spindle schema
+
+--raw prints every row (no header, footer or row limit unless --limit is
+given), columns separated by tabs, for piping into commands that read
+stdin, such as spindle tag add - and spindle resolve -.`,
+		Example: `  spindle sql "SELECT name FROM tracks ORDER BY fetched_at DESC LIMIT 5"
+  spindle sql --raw "SELECT 'track:' || track_id FROM saved_tracks LIMIT 50" | spindle tag add - focus --reason "..."`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := args[0]
 			if err := checkReadOnlyQuery(query); err != nil {
@@ -58,6 +64,19 @@ connection. See the tables with: spindle schema`,
 					return err
 				}
 				total++
+				if raw {
+					if limit <= 0 || total <= limit {
+						cells := make([]string, len(vals))
+						for i, v := range vals {
+							if b, ok := v.([]byte); ok {
+								v = string(b)
+							}
+							cells[i] = strings.NewReplacer("\t", " ", "\n", " ").Replace(rawCell(v))
+						}
+						fmt.Fprintln(a.stdout, strings.Join(cells, "\t"))
+					}
+					continue
+				}
 				if limit > 0 && total > limit {
 					continue
 				}
@@ -76,6 +95,9 @@ connection. See the tables with: spindle schema`,
 			if err := rows.Err(); err != nil {
 				return err
 			}
+			if raw {
+				return nil
+			}
 			const hint = "Add WHERE or LIMIT to the query, or pass --limit N (0 for all)."
 			if a.jsonOut {
 				return a.writeJSON(struct {
@@ -88,7 +110,21 @@ connection. See the tables with: spindle schema`,
 		},
 	}
 	addLimitFlag(cmd, &limit)
+	cmd.Flags().BoolVar(&raw, "raw", false, "print rows as tab-separated lines with no header, footer or default limit")
+	cmd.PreRun = func(cmd *cobra.Command, _ []string) {
+		if raw && !cmd.Flags().Changed("limit") {
+			limit = 0
+		}
+	}
 	return cmd
+}
+
+// rawCell renders a value for --raw: NULL as empty, no clipping.
+func rawCell(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
 }
 
 // checkReadOnlyQuery allows exactly one statement that starts with SELECT,

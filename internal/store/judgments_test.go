@@ -25,7 +25,9 @@ func TestJudgmentsAreAppendOnly(t *testing.T) {
 	if _, err := store.ApplyTags(ctx, db, []store.Subject{s}, tags, "add", "why"); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`UPDATE judgments SET reason = 'edited'`, `DELETE FROM judgments`} {
+	for _, q := range []string{`UPDATE judgments SET reason = 'edited'`, `DELETE FROM judgments`,
+		`INSERT OR REPLACE INTO judgments (id, subject_type, subject_id, op, tag, reason, created_at) VALUES (1, 'track', 'x', 'add', 'dark', 'rewritten', 'now')`,
+		`REPLACE INTO judgments (id, subject_type, subject_id, op, tag, reason, created_at) VALUES (1, 'track', 'x', 'add', 'dark', 'rewritten', 'now')`} {
 		if _, err := db.Exec(q); err == nil || !strings.Contains(err.Error(), "append-only") {
 			t.Fatalf("%s: %v", q, err)
 		}
@@ -86,14 +88,14 @@ func TestCurrentTagsFollowHistory(t *testing.T) {
 			t.Fatalf("%s current = %+v, %v", s.Name, cur, err)
 		}
 	}
-	list, err := store.TaggedWith(ctx, db, []string{"focus", "peak"}, "track", 1, "narrow")
+	list, err := store.TaggedWith(ctx, db, store.TagQuery{All: []string{"focus", "peak", "peak"}, Types: []string{"track"}}, 1, "narrow")
 	if err != nil || list.Total != 2 || len(list.Items) != 1 || list.Hint != "narrow" || list.Items[0].Name == "" {
 		t.Fatalf("tagged with = %+v, %v", list, err)
 	}
-	if list, _ := store.TaggedWith(ctx, db, []string{"focus"}, "artist", 0, ""); list.Total != 0 {
+	if list, _ := store.TaggedWith(ctx, db, store.TagQuery{All: []string{"focus"}, Types: []string{"artist"}}, 0, ""); list.Total != 0 {
 		t.Fatalf("type filter = %+v", list)
 	}
-	vocab, err := store.ListVocab(ctx, db, "energy")
+	vocab, err := store.ListVocab(ctx, db, "energy", false)
 	if err != nil || len(vocab) != 4 || vocab[3].Name != "peak" || vocab[3].Uses != 2 || vocab[0].Uses != 0 {
 		t.Fatalf("vocab = %+v, %v", vocab, err)
 	}
@@ -118,6 +120,86 @@ func TestUnknownTagSuggestions(t *testing.T) {
 	}
 }
 
+func TestSuggestionsAvoidFalseFriends(t *testing.T) {
+	ctx := context.Background()
+	db := openTemp(t)
+	for u, want := range map[string]string{
+		"melow":      "calm",
+		"funky":      "funk",
+		"euforic":    "euphoric",
+		"uplifting":  "euphoric",
+		"driving":    "high",
+		"deep house": "house",
+		"mellow":     "",
+		"intense":    "",
+		"trip hop":   "",
+		"x":          "",
+		"a":          "",
+	} {
+		_, err := store.LookupTags(ctx, db, []string{u})
+		var ue *store.UnknownTagError
+		if want == "" && u == "mellow" || want == "" && u == "intense" {
+			// Seeded aliases since migration 0006.
+			if err != nil {
+				t.Errorf("%s: %v", u, err)
+			}
+			continue
+		}
+		if !errors.As(err, &ue) {
+			t.Fatalf("%s: %v", u, err)
+		}
+		sug := ue.Suggestions[u]
+		switch {
+		case want == "" && len(sug) != 0:
+			t.Errorf("%s -> %v, want none", u, sug)
+		case want != "" && (len(sug) == 0 || sug[0] != want):
+			t.Errorf("%s -> %v, want %s first", u, sug, want)
+		}
+	}
+	var inv *store.InvalidError
+	if _, err := store.LookupTags(ctx, db, []string{"  "}); !errors.As(err, &inv) {
+		t.Fatalf("empty tag: %v", err)
+	}
+	tags, err := store.LookupTags(ctx, db, []string{"Late-Night", "hip_hop", "R&B"})
+	if err != nil || tags[0].Name != "late night" || tags[1].Name != "hip hop" || tags[2].Name != "r&b" {
+		t.Fatalf("normalized = %+v, %v", tags, err)
+	}
+}
+
+func TestRenameKeepsEnergyScale(t *testing.T) {
+	ctx := context.Background()
+	db := openTemp(t)
+	seed(t, db)
+	s, err := store.ResolveSubject(ctx, db, "track", fakespotify.TrackMaria)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags, _ := store.LookupTags(ctx, db, []string{"peak"})
+	if _, err := store.ApplyTags(ctx, db, []store.Subject{s}, tags, "add", "loud"); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := store.RenameTag(ctx, db, "peak", "max", "shorter")
+	if err != nil || ch.Action != "renamed" || ch.Subjects != 1 {
+		t.Fatalf("rename = %+v, %v", ch, err)
+	}
+	vocab, _ := store.ListVocab(ctx, db, "energy", false)
+	if len(vocab) != 4 || vocab[3].Name != "max" || *vocab[3].Rank != 40 || vocab[3].Uses != 1 {
+		t.Fatalf("energy scale after rename = %+v", vocab)
+	}
+	cur, _, _ := store.SubjectJudgments(ctx, db, "track", fakespotify.TrackMaria)
+	if len(cur) != 1 || cur[0].Tag != "max" || !strings.HasPrefix(cur[0].Reason, "renamed to max: shorter") {
+		t.Fatalf("current = %+v", cur)
+	}
+	if _, err := db.Exec(`INSERT INTO judgments (subject_type, subject_id, op, tag, created_at) VALUES ('track', 'x', 'add', 'peak', 'now')`); err == nil {
+		t.Fatal("a retired tag was added")
+	}
+	if _, err := store.AddVocab(ctx, db, "peak", "energy", ptr(50), ""); err == nil {
+		t.Fatal("a retired name was reused")
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
 func TestResolveAlbum(t *testing.T) {
 	ctx := context.Background()
 	db := openTemp(t)
@@ -132,5 +214,11 @@ func TestResolveAlbum(t *testing.T) {
 	}
 	if _, err := store.ResolveSubject(ctx, db, "album", "Nobody - Nothing"); err == nil {
 		t.Fatal("unknown album resolved")
+	}
+	if _, err := db.Exec(`UPDATE albums SET name = 'Live - 1975' WHERE id = ?`, fakespotify.AlbumConTodo); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := store.ResolveSubject(ctx, db, "album", "Live - 1975"); err != nil || s.ID != fakespotify.AlbumConTodo {
+		t.Fatalf("title with a dash = %+v, %v", s, err)
 	}
 }

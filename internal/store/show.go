@@ -277,3 +277,45 @@ func GetPlaylist(ctx context.Context, q Querier, id string, limit int, hint stri
 	p.Tracks = NewList(entries, total, hint)
 	return &p, rows.Err()
 }
+
+type AlbumDetail struct {
+	ID          string `json:"id"`
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Artists     []Ref  `json:"artists"`
+	AlbumType   string `json:"album_type"`
+	ReleaseDate string `json:"release_date"`
+	TotalTracks int    `json:"total_tracks"`
+	SavedAt     string `json:"saved_at"`
+	// Tracks are the album's tracks stored locally (liked, in playlists or
+	// played), by disc and track number.
+	Tracks []Ref `json:"tracks"`
+	// Tags and Notes are judgments recorded with spindle tag and note.
+	Tags  []CurrentTag `json:"tags"`
+	Notes []Note       `json:"notes"`
+}
+
+func GetAlbum(ctx context.Context, q Querier, id string) (*AlbumDetail, error) {
+	var al AlbumDetail
+	var typ, release, saved sql.NullString
+	var total sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT al.id, al.name, al.album_type, al.release_date, al.total_tracks, s.added_at
+		FROM albums al LEFT JOIN saved_albums s ON s.album_id = al.id WHERE al.id = ?`, id).
+		Scan(&al.ID, &al.Name, &typ, &release, &total, &saved)
+	if err != nil {
+		return nil, err
+	}
+	al.URI = "spotify:album:" + al.ID
+	al.AlbumType, al.ReleaseDate, al.TotalTracks, al.SavedAt = typ.String, release.String, int(total.Int64), saved.String
+	if al.Artists, err = refs(q.QueryContext(ctx, `SELECT a.id, a.name FROM album_artists x JOIN artists a ON a.id = x.artist_id
+		WHERE x.album_id = ? ORDER BY x.position`, id)); err != nil {
+		return nil, err
+	}
+	if al.Tracks, err = refs(q.QueryContext(ctx, `SELECT id, name FROM tracks WHERE album_id = ? ORDER BY disc_number, track_number, name`, id)); err != nil {
+		return nil, err
+	}
+	if al.Tags, al.Notes, err = SubjectJudgments(ctx, q, "album", id); err != nil {
+		return nil, err
+	}
+	return &al, nil
+}

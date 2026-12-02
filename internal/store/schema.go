@@ -32,10 +32,10 @@ var tableDocs = map[string]string{
 	"similar_cache":      "Last.fm similar artists (track NULL) and similar tracks per seed (seed_key: folded artist, or folded artist TAB title), best match first; match is 0-1.",
 	"lastfm_fetches":     "When each Last.fm lookup last ran (key: artist_key for artist methods, track id for track.getTopTags, seed_key for track.getSimilar), status ok or not_found, and the name as Last.fm spells it.",
 	"artist_tag_map":     "View: Last.fm tags joined to Spotify artist IDs.",
-	"tag_vocab":          "The fixed tag vocabulary for judgments: kind is mood, energy, context or genre; rank orders the energy scale (low 10 < mid 20 < high 30 < peak 40) and is NULL for other kinds. Extend with spindle vocab add.",
+	"tag_vocab":          "The fixed tag vocabulary for judgments: kind is mood, energy, context or genre; rank orders the energy scale (low 10 < mid 20 < high 30 < peak 40) and is NULL for other kinds. Renamed or dropped tags stay with retired_at set (replaced_by names a rename's new tag); live tags have retired_at NULL. Maintain with spindle vocab add, rename and rm.",
 	"tag_alias":          "Other words that resolve to a vocabulary tag (chill -> calm). An alias is never itself a tag.",
-	"judgments":          "Append-only history of judgments (UPDATE and DELETE are refused): op add or remove of a vocabulary tag, or a note, on a subject (subject_type track, artist, album or playlist; subject_id is its Spotify ID), with the reason given. Ordered by id.",
-	"current_tags":       "View: tags currently on each subject (the latest add or remove per subject and tag is an add), with kind, energy rank, when and why it was added.",
+	"judgments":          "Append-only history of judgments (UPDATE, DELETE and REPLACE are refused): op add or remove of a vocabulary tag, or a note, on a subject (subject_type track, artist, album or playlist; subject_id is its Spotify ID), with the reason given for adds and removes. Ordered by id.",
+	"current_tags":       "View: tags currently on each subject (the latest add or remove per subject and tag is an add), with kind, energy rank, when and why it was added. Tags are not inherited; for tracks whose artist carries a tag: SELECT ta.track_id FROM current_tags c JOIN track_artists ta ON c.subject_type = 'artist' AND ta.artist_id = c.subject_id WHERE c.tag = 'funk'. Join track_affinity on track_id to rank tracks.",
 	"track_affinity":     "View: one row per track with the signals behind its affinity (saved, playlists, album_saved, artist_followed, top ranks, plays, decayed_plays) and the weighted score. Higher means more yours.",
 }
 

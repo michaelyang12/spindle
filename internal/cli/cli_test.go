@@ -1264,31 +1264,39 @@ func TestTagNoteVocabExport(t *testing.T) {
 		t.Fatalf("energy scale order:\n%s", out)
 	}
 	type change struct {
-		Changed int               `json:"changed"`
-		Aliases map[string]string `json:"aliases"`
-		Items   []struct {
+		Op             string            `json:"op"`
+		JudgmentsAdded int               `json:"judgments_added"`
+		Aliases        map[string]string `json:"aliases"`
+		Total          int               `json:"total"`
+		Shown          int               `json:"shown"`
+		Items          []struct {
 			Subject   store.Subject `json:"subject"`
-			Changed   []string      `json:"changed"`
+			Added     []string      `json:"added"`
+			Removed   []string      `json:"removed"`
 			Unchanged []string      `json:"unchanged"`
 			Replaced  []string      `json:"replaced"`
 		} `json:"items"`
 	}
 	var ch change
 	e.jsonOK(&ch, "tag", "add", maria, "warm", "mid", "dinner", "chill", "--reason", "unhurried groove")
-	if ch.Changed != 4 || ch.Aliases["chill"] != "calm" || ch.Items[0].Subject.ID != fakespotify.TrackMaria || ch.Items[0].Subject.Name != "Khruangbin - Maria También" {
+	if ch.JudgmentsAdded != 4 || ch.Aliases["chill"] != "calm" || ch.Shown != 1 || ch.Items[0].Subject.ID != fakespotify.TrackMaria ||
+		ch.Items[0].Subject.Name != "Khruangbin - Maria También" || ch.Items[0].Replaced == nil {
 		t.Fatalf("tag add = %+v", ch)
 	}
 	e.jsonOK(&ch, "tag", "add", maria, "warm", "--reason", "again")
-	if ch.Changed != 0 || len(ch.Items[0].Unchanged) != 1 {
+	if ch.JudgmentsAdded != 0 || len(ch.Items[0].Unchanged) != 1 {
 		t.Fatalf("repeat add = %+v", ch)
 	}
-	e.jsonOK(&ch, "tag", "add", "https://open.spotify.com/track/"+fakespotify.TrackMaria+"?si=abc", "high", "--reason", "the outro builds")
-	if ch.Changed != 1 || len(ch.Items[0].Replaced) != 1 || ch.Items[0].Replaced[0] != "mid" {
+	e.jsonOK(&ch, "tag", "add", "https://open.spotify.com/intl-de/track/"+fakespotify.TrackMaria+"?si=abc", "high", "--reason", "the outro builds")
+	if ch.JudgmentsAdded != 2 || len(ch.Items[0].Replaced) != 1 || ch.Items[0].Replaced[0] != "mid" {
 		t.Fatalf("energy replace = %+v", ch)
 	}
 	e.jsonOK(&ch, "tag", "rm", "spotify:track:"+fakespotify.TrackMaria, "dinner", "party", "--reason", "not for dinner")
-	if ch.Changed != 1 || ch.Items[0].Unchanged[0] != "party" {
+	if ch.JudgmentsAdded != 1 || ch.Items[0].Removed[0] != "dinner" || ch.Items[0].Unchanged[0] != "party" {
 		t.Fatalf("tag rm = %+v", ch)
+	}
+	if out := e.ok("tag", "rm", maria, "party", "--reason", "x"); strings.Contains(out, "REPLACED") {
+		t.Fatalf("rm table has a REPLACED column:\n%s", out)
 	}
 	var tr struct {
 		Tags []struct {
@@ -1297,7 +1305,7 @@ func TestTagNoteVocabExport(t *testing.T) {
 			Reason string `json:"reason"`
 		} `json:"tags"`
 	}
-	e.jsonOK(&tr, "show", "track", fakespotify.TrackMaria)
+	e.jsonOK(&tr, "show", "track", maria)
 	got := []string{}
 	for _, tg := range tr.Tags {
 		got = append(got, tg.Tag+"/"+tg.Kind)
@@ -1309,46 +1317,125 @@ func TestTagNoteVocabExport(t *testing.T) {
 	if r := e.fail("tag", "add", maria, "warm"); r.code != exitUsage || !strings.Contains(r.stderr, "--reason is required") {
 		t.Fatalf("no reason: %s", r.stderr)
 	}
-	r := e.fail("tag", "add", maria, "chil", "warmm", "--reason", "x")
-	if r.code != exitNotFound || !strings.Contains(r.stderr, "not in the tag vocabulary: chil, warmm") ||
-		!strings.Contains(r.stderr, "chil: did you mean calm?") || !strings.Contains(r.stderr, "warmm: did you mean warm?") ||
-		!strings.Contains(r.stderr, "fix: spindle vocab add chil --kind <mood|energy|context|genre>") {
-		t.Fatalf("unknown tags: %s", r.stderr)
+	var ej errorJSON
+	r := e.fail("tag", "add", maria, "chil", "warmm", "--reason", "x", "--json")
+	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || r.code != exitNotFound || ej.Fix != "spindle vocab ls" ||
+		ej.Suggestions["chil"][0] != "calm" || ej.Suggestions["warmm"][0] != "warm" || !strings.Contains(ej.Note, "spindle vocab add chil") {
+		t.Fatalf("unknown tags with suggestions: %s", r.stderr)
+	}
+	r = e.fail("tag", "add", maria, "qwxz", "--reason", "x")
+	if !strings.Contains(r.stderr, "fix: spindle vocab add qwxz --kind <mood|energy|context|genre>") {
+		t.Fatalf("unknown tag without suggestions: %s", r.stderr)
+	}
+	if r := e.fail("tag", "ls", "qwxz"); !strings.Contains(r.stderr, "fix: spindle vocab ls") {
+		t.Fatalf("tag ls unknown tag: %s", r.stderr)
 	}
 	r = e.fail("tag", "add", maria, "low", "peak", "--reason", "x")
 	if r.code != exitUsage || !strings.Contains(r.stderr, "one energy level") {
 		t.Fatalf("two energy tags: %s", r.stderr)
 	}
-	if r := e.fail("tag", "add", "Khruangbin", "warm", "--reason", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "<type>:<ref>") {
+	if r := e.fail("tag", "add", "Khruangbin", "warm", "--reason", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "is not a subject") {
 		t.Fatalf("bare subject: %s", r.stderr)
+	}
+	if r := e.fail("tag", "add", maria, "warm", "artist:Bonobo", "--reason", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "subjects come before the tags") {
+		t.Fatalf("subject after tags: %s", r.stderr)
+	}
+	if r := e.fail("tag", "add", maria, "", "--reason", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "tag is empty") {
+		t.Fatalf("empty tag: %s", r.stderr)
 	}
 	if r := e.fail("tag", "add", "spotify:track:0000000000000000000000", "warm", "--reason", "x"); r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle sync") {
 		t.Fatalf("unknown id: %s", r.stderr)
 	}
-	if r := e.fail("tag", "add", "spotify:episode:0000000000000000000000", "warm", "--reason", "x"); r.code != exitUsage {
-		t.Fatalf("episode: %s", r.stderr)
+	if r := e.fail("tag", "add", "https://open.spotify.com/episode/0000000000000000000000", "warm", "--reason", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "is a episode") {
+		t.Fatalf("episode URL: %s", r.stderr)
+	}
+	if r := e.fail("tag", "add", "track:https://open.spotify.com/album/"+fakespotify.AlbumConTodo, "warm", "--reason", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "is a album, not a track") {
+		t.Fatalf("type mismatch: %s", r.stderr)
+	}
+	r = e.fail("tag", "add", "track:a", "warm", "--reason", "my reason")
+	if r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle tag add track:<one of the candidate IDs> warm --reason 'my reason'") ||
+		!strings.Contains(r.stderr, "track:"+fakespotify.TrackMaria) {
+		t.Fatalf("ambiguous subject: %s", r.stderr)
 	}
 
-	e.stdin = "artist:Khruangbin\n\nspotify:artist:" + fakespotify.ArtistBonobo + "\nartist:khruangbin\n"
-	e.jsonOK(&ch, "tag", "add", "-", "funk", "--reason", "groove-led")
-	if len(ch.Items) != 2 || ch.Changed != 2 {
+	// Several subjects, as arguments or from stdin (sql --raw output).
+	e.jsonOK(&ch, "tag", "add", "artist:Khruangbin", "spotify:artist:"+fakespotify.ArtistBonobo, "artist:khruangbin", "funk", "--reason", "groove-led")
+	if len(ch.Items) != 2 || ch.JudgmentsAdded != 2 {
+		t.Fatalf("several subjects = %+v", ch)
+	}
+	e.stdin = e.ok("sql", "--raw", "SELECT 'track:' || track_id FROM saved_tracks ORDER BY added_at")
+	if strings.Contains(e.stdin, "track_id") || len(strings.Split(strings.TrimSpace(e.stdin), "\n")) < 3 {
+		t.Fatalf("sql --raw = %q", e.stdin)
+	}
+	e.jsonOK(&ch, "tag", "add", "-", "focus", "--reason", "steady")
+	if ch.Total < 3 {
 		t.Fatalf("stdin subjects = %+v", ch)
 	}
+	e.stdin = "artist:Khruangbin\n# comment\nartist:Nobody At All\nartist:Also Nobody\n"
+	r = e.fail("tag", "add", "-", "warm", "--reason", "x")
+	if r.code != exitNotFound || !strings.Contains(r.stderr, "stdin line 3") || !strings.Contains(r.stderr, "stdin line 4") || !strings.Contains(r.stderr, "nothing was recorded") {
+		t.Fatalf("bad stdin lines: %s", r.stderr)
+	}
+
 	var ls struct {
 		Items []struct {
-			Type string   `json:"type"`
-			Name string   `json:"name"`
-			Tags []string `json:"tags"`
+			Type     string   `json:"type"`
+			URI      string   `json:"uri"`
+			Name     string   `json:"name"`
+			Tags     []string `json:"tags"`
+			Affinity *float64 `json:"affinity"`
 		} `json:"items"`
 		Total int `json:"total"`
 	}
 	e.jsonOK(&ls, "tag", "ls", "funk", "--type", "artist")
-	if ls.Total != 2 || ls.Items[0].Name != "Bonobo" {
+	if ls.Total != 2 || ls.Items[0].Name != "Bonobo" || ls.Items[0].URI != "spotify:artist:"+fakespotify.ArtistBonobo || ls.Items[0].Affinity != nil {
 		t.Fatalf("tag ls = %+v", ls)
 	}
 	e.jsonOK(&ls, "tag", "ls", "warm", "high")
-	if ls.Total != 1 || ls.Items[0].Type != "track" || strings.Join(ls.Items[0].Tags, ",") != "calm,warm,high" {
+	if ls.Total != 1 || ls.Items[0].Type != "track" || strings.Join(ls.Items[0].Tags, ",") != "calm,warm,high,focus" || ls.Items[0].Affinity == nil {
 		t.Fatalf("tag ls two tags = %+v", ls)
+	}
+	e.jsonOK(&ls, "tag", "ls", "focus", "--energy", "mid..peak", "--type", "track,album")
+	if ls.Total != 1 {
+		t.Fatalf("energy range = %+v", ls)
+	}
+	e.jsonOK(&ls, "tag", "ls", "focus", "--not", "warm", "--sort", "affinity")
+	if ls.Total < 2 {
+		t.Fatalf("--not = %+v", ls)
+	}
+	for _, it := range ls.Items {
+		if slices.Contains(it.Tags, "warm") {
+			t.Fatalf("--not kept a warm subject: %+v", ls)
+		}
+	}
+	e.jsonOK(&ls, "tag", "ls", "--any", "funk", "--any", "dinner")
+	if ls.Total != 2 {
+		t.Fatalf("--any = %+v", ls)
+	}
+	if r := e.fail("tag", "ls", "--energy", "warm"); r.code != exitUsage {
+		t.Fatalf("--energy with a mood: %s", r.stderr)
+	}
+
+	// Per-subject changes in one transaction.
+	e.stdin = `{"subject": "artist:Tycho", "add": ["dreamy"], "reason": "x"}` + "\n"
+	if r := e.fail("tag", "apply"); r.code != exitNotFound || !strings.Contains(r.stderr, "line 1:") {
+		t.Fatalf("apply unknown subject: %s", r.stderr)
+	}
+	e.stdin = `{"subject": "artist:Bonobo", "add": ["dreamy", "low"], "remove": ["funk"], "reason": "hazy"}
+{"subject": "track:Khruangbin - Maria También", "add": ["dremy"], "reason": "x"}
+{"subject": "artist:Khruangbin", "add": ["warm"]}
+not json
+`
+	r = e.fail("tag", "apply", "-")
+	if !strings.Contains(r.stderr, "3 of 4 lines have problems") || !strings.Contains(r.stderr, "line 2: not in the tag vocabulary: dremy (dremy: did you mean dreamy?)") ||
+		!strings.Contains(r.stderr, "line 3: a reason is required") || !strings.Contains(r.stderr, "line 4: not a JSON object") {
+		t.Fatalf("apply problems: %s", r.stderr)
+	}
+	e.stdin = `{"subject": "artist:Bonobo", "add": ["dreamy", "low"], "remove": ["funk"], "reason": "hazy"}` + "\n" +
+		`{"subject": "artist:Khruangbin", "add": ["warm", "late-night"], "reason": "evening"}` + "\n"
+	e.jsonOK(&ch, "tag", "apply")
+	if ch.Op != "apply" || ch.Total != 2 || strings.Join(ch.Items[0].Removed, ",") != "funk" || strings.Join(ch.Items[1].Added, ",") != "warm,late night" {
+		t.Fatalf("apply = %+v", ch)
 	}
 
 	e.ok("note", "artist:Khruangbin", "Best as a late-night backdrop")
@@ -1356,16 +1443,43 @@ func TestTagNoteVocabExport(t *testing.T) {
 	if !strings.Contains(out, "funk (genre)") || !regexp.MustCompile(`note \d{4}-\d{2}-\d{2}: Best as a late-night backdrop`).MatchString(out) {
 		t.Fatalf("show artist judgments:\n%s", out)
 	}
-	if r := e.fail("note", "artist:Khruangbin", "  "); r.code != exitUsage {
+	if r := e.fail("note", "artist:Khruangbin", "  "); r.code != exitUsage || !strings.Contains(r.stderr, "fix: spindle note --help") {
 		t.Fatalf("empty note: %d %s", r.code, r.stderr)
 	}
+	e.stdin = "artist:Bonobo\nartist:Khruangbin\n"
+	var noted struct {
+		Items []struct {
+			JudgmentID int64 `json:"judgment_id"`
+		} `json:"items"`
+	}
+	e.jsonOK(&noted, "note", "-", "evening listening")
+	if len(noted.Items) != 2 || noted.Items[0].JudgmentID == 0 {
+		t.Fatalf("note stdin = %+v", noted)
+	}
 
-	e.ok("vocab", "add", "Bittersweet", "--kind", "mood", "--description", "happy and sad at once")
+	// show album takes subject syntax too.
+	var al struct {
+		ID   string `json:"id"`
+		Tags []any  `json:"tags"`
+	}
+	e.jsonOK(&al, "show", "album", "album:"+fakespotify.AlbumConTodo)
+	if al.ID != fakespotify.AlbumConTodo || al.Tags == nil {
+		t.Fatalf("show album = %+v", al)
+	}
+
+	var added struct {
+		Name string `json:"name"`
+		Kind string `json:"kind"`
+		Rank *int   `json:"rank"`
+	}
+	e.jsonOK(&added, "vocab", "add", "Bittersweet", "--kind", "mood", "--description", "happy and sad at once")
+	if added.Name != "bittersweet" || added.Kind != "mood" || added.Rank != nil {
+		t.Fatalf("vocab add = %+v", added)
+	}
 	if r := e.fail("vocab", "add", "bittersweet", "--kind", "mood"); r.code != exitUsage || !strings.Contains(r.stderr, "already a mood tag") {
 		t.Fatalf("duplicate tag: %s", r.stderr)
 	}
-	r = e.fail("vocab", "add", "simmering", "--kind", "energy")
-	if r.code != exitUsage || !strings.Contains(r.stderr, "fix: spindle vocab add simmering --kind energy --rank <n>") {
+	if r := e.fail("vocab", "add", "simmering", "--kind", "energy"); r.code != exitUsage || !strings.Contains(r.stderr, "need --rank") {
 		t.Fatalf("energy without rank: %s", r.stderr)
 	}
 	if r := e.fail("vocab", "add", "simmering", "--kind", "energy", "--rank", "20"); !strings.Contains(r.stderr, `taken by "mid"`) {
@@ -1375,18 +1489,56 @@ func TestTagNoteVocabExport(t *testing.T) {
 	if r := e.fail("vocab", "add", "x", "--kind", "colour"); r.code != exitUsage {
 		t.Fatalf("bad kind: %s", r.stderr)
 	}
-	e.ok("vocab", "alias", "Mellow", "calm")
-	if r := e.fail("vocab", "alias", "calm", "warm"); !strings.Contains(r.stderr, "is a tag itself") {
+	for _, name := range []string{"track:abc", "rock, roll", "a;b"} {
+		if r := e.fail("vocab", "add", name, "--kind", "genre"); r.code != exitUsage {
+			t.Fatalf("bad name %q accepted: %s", name, r.stderr)
+		}
+	}
+	e.ok("vocab", "alias", "Groovy", "funk")
+	if r := e.fail("vocab", "alias", "calm", "warm"); !strings.Contains(r.stderr, "already a mood tag") {
 		t.Fatalf("alias of a tag: %s", r.stderr)
 	}
 	if r := e.fail("vocab", "alias", "chill", "warm"); !strings.Contains(r.stderr, `already an alias of "calm"`) {
 		t.Fatalf("alias reuse: %s", r.stderr)
 	}
-	if r := e.fail("vocab", "alias", "x", "nonexistent"); r.code != exitNotFound {
+	if r := e.fail("vocab", "alias", "x", "nonexistent"); r.code != exitUsage || !strings.Contains(r.stderr, `no tag "nonexistent"`) || strings.Contains(r.stderr, "vocab alias nonexistent") {
 		t.Fatalf("alias to unknown: %s", r.stderr)
 	}
 	if r := e.fail("vocab", "add", "mellow", "--kind", "mood"); !strings.Contains(r.stderr, `already an alias of "calm"`) {
 		t.Fatalf("tag named like an alias: %s", r.stderr)
+	}
+	e.ok("vocab", "unalias", "groovy")
+	if r := e.fail("tag", "add", "artist:Bonobo", "groovy", "--reason", "x"); r.code != exitNotFound {
+		t.Fatalf("removed alias still resolves: %s", r.stderr)
+	}
+
+	// Renaming re-tags subjects; the old name keeps resolving.
+	var vc store.VocabChange
+	e.jsonOK(&vc, "vocab", "rename", "late night", "after hours", "--reason", "clearer")
+	if vc.Action != "renamed" || vc.Subjects != 1 {
+		t.Fatalf("rename = %+v", vc)
+	}
+	e.jsonOK(&ch, "tag", "add", "artist:Bonobo", "late night", "--reason", "x")
+	if ch.Aliases["late night"] != "after hours" || ch.Items[0].Added[0] != "after hours" {
+		t.Fatalf("old name after rename = %+v", ch)
+	}
+	e.jsonOK(&vc, "vocab", "rename", "euphoric", "playful", "--reason", "too close")
+	if vc.Action != "merged" {
+		t.Fatalf("merge = %+v", vc)
+	}
+	if r := e.fail("vocab", "rename", "warm", "high", "--reason", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "only tags of one kind merge") {
+		t.Fatalf("cross-kind merge: %s", r.stderr)
+	}
+	e.jsonOK(&vc, "vocab", "rm", "simmering", "--reason", "unused")
+	if vc.Action != "deleted" {
+		t.Fatalf("rm unused = %+v", vc)
+	}
+	e.jsonOK(&vc, "vocab", "rm", "dreamy", "--reason", "too vague")
+	if vc.Action != "retired" || vc.Subjects != 1 {
+		t.Fatalf("rm used = %+v", vc)
+	}
+	if r := e.fail("tag", "add", "artist:Bonobo", "dreamy", "--reason", "x"); r.code != exitNotFound {
+		t.Fatalf("retired tag still usable: %s", r.stderr)
 	}
 	var vocab struct {
 		Items []struct {
@@ -1395,11 +1547,28 @@ func TestTagNoteVocabExport(t *testing.T) {
 			Uses    int      `json:"uses"`
 		} `json:"items"`
 	}
-	e.jsonOK(&vocab, "vocab", "ls", "--kind", "mood")
+	e.jsonOK(&vocab, "vocab", "ls")
 	for _, v := range vocab.Items {
-		if v.Name == "calm" && (!slices.Contains(v.Aliases, "mellow") || v.Uses != 1) {
-			t.Fatalf("calm = %+v", v)
+		switch v.Name {
+		case "calm":
+			if !slices.Contains(v.Aliases, "mellow") || v.Uses != 1 {
+				t.Fatalf("calm = %+v", v)
+			}
+		case "after hours":
+			if !slices.Contains(v.Aliases, "late night") || !slices.Contains(v.Aliases, "night") || v.Uses != 2 {
+				t.Fatalf("after hours = %+v", v)
+			}
+		case "late night", "dreamy", "simmering", "euphoric":
+			t.Fatalf("retired tag listed: %+v", v)
 		}
+	}
+
+	var prof struct {
+		Coverage store.TagCoverage `json:"tag_coverage"`
+	}
+	e.jsonOK(&prof, "profile")
+	if prof.Coverage.Tagged == 0 || prof.Coverage.Energy != 1 || prof.Coverage.Subjects < 5 {
+		t.Fatalf("tag coverage = %+v", prof.Coverage)
 	}
 
 	yml := e.ok("export")
@@ -1407,12 +1576,17 @@ func TestTagNoteVocabExport(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(yml), &exp); err != nil {
 		t.Fatalf("export is not YAML: %v\n%s", err, yml)
 	}
-	if len(exp.Judgments) != 10 || exp.Judgments[0].Subject.Name != "Khruangbin - Maria También" || exp.Judgments[0].Reason != "unhurried groove" {
-		t.Fatalf("export judgments = %d %+v", len(exp.Judgments), exp.Judgments[0])
+	if exp.Version != 1 || exp.Judgments[0].Subject.Name != "Khruangbin - Maria También" || exp.Judgments[0].Reason != "unhurried groove" {
+		t.Fatalf("export = %d %+v", exp.Version, exp.Judgments[0])
 	}
-	last := exp.Judgments[len(exp.Judgments)-1]
-	if last.Op != "note" || last.Note != "Best as a late-night backdrop" || last.Tag != "" {
-		t.Fatalf("last judgment = %+v", last)
+	retired := map[string]string{}
+	for _, v := range exp.Vocab {
+		if v.RetiredAt != "" {
+			retired[v.Name] = v.ReplacedBy
+		}
+	}
+	if retired["late night"] != "after hours" || retired["euphoric"] != "playful" || retired["dreamy"] != "" || len(retired) != 3 {
+		t.Fatalf("retired tags in export = %v", retired)
 	}
 	path := filepath.Join(t.TempDir(), "judgments.json")
 	var wrote struct {
@@ -1421,8 +1595,16 @@ func TestTagNoteVocabExport(t *testing.T) {
 	}
 	e.jsonOK(&wrote, "export", "--output", path)
 	data, err := os.ReadFile(path)
-	if err != nil || wrote.Judgments != 10 || !json.Valid(data) {
+	if err != nil || wrote.Judgments != len(exp.Judgments) || !json.Valid(data) {
 		t.Fatalf("export file: %+v %v", wrote, err)
+	}
+	ypath := filepath.Join(t.TempDir(), "judgments.yaml")
+	e.ok("export", "-o", ypath, "--json")
+	if data, err := os.ReadFile(ypath); err != nil || json.Valid(data) || yaml.Unmarshal(data, &exp) != nil {
+		t.Fatalf("yaml export file: %v", err)
+	}
+	if r := e.fail("export", "-o", filepath.Join(t.TempDir(), "missing", "x.yaml")); !strings.Contains(r.stderr, "fix: spindle export --output") {
+		t.Fatalf("bad export path: %s", r.stderr)
 	}
 }
 

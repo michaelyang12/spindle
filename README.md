@@ -101,25 +101,44 @@ fetches the similar lists and candidate tags again.
 
 ## Judgments
 
-Tags come from a fixed vocabulary of moods, energy levels (ranked
-low < mid < high < peak), contexts and genres; aliases such as `chill` map to
-`calm`. Every tag added or removed, and every note, is kept as an append-only
-judgment with its reason.
+Tags come from a fixed vocabulary of moods (the feeling), energy levels (the
+intensity, ranked low < mid < high < peak, one per subject), contexts (when
+to play it) and genres (broad buckets; Last.fm tags give the detail).
+Aliases such as `chill` map to `calm`. Every tag added or removed is kept as
+an append-only judgment with its reason; notes are kept the same way.
 
 ```sh
 spindle vocab ls                            # the vocabulary, aliases and usage
 spindle tag add track:"Khruangbin - Maria También" warm mid dinner --reason "unhurried groove"
+spindle tag add artist:Bonobo artist:Tycho electronic --reason "downtempo electronic"
 spindle tag rm spotify:track:6Ga9n1uOhK1T1F1oTeNFMw dinner --reason "too sparse"
-spindle tag ls focus low --type track       # what currently carries all these tags
+spindle tag apply judgments.jsonl           # per-subject changes, all or nothing
+spindle tag ls workout --energy high..peak --not sleep --sort affinity
 spindle note artist:Khruangbin "best as a late-night backdrop"
-spindle vocab add bittersweet --kind mood   # or: spindle vocab alias mellow calm
-spindle export > judgments.yaml             # vocabulary and full history
+spindle vocab add bittersweet --kind mood   # or: spindle vocab alias groovy funk
+spindle vocab rename euphoric playful --reason "too close to tell apart"
+spindle export -o judgments.yaml            # vocabulary and full history
 ```
 
-Subjects are Spotify URIs or URLs, or `type:ref` (track, artist, album,
-playlist; ref is an ID or a name). `-` reads subjects from stdin, one per line.
-Unknown tags are refused with suggestions and the `vocab add` command. A
-subject has one energy level, so adding one replaces the previous one.
+- Subjects are Spotify URIs or URLs, or `type:ref` (track, artist, album,
+  playlist; ref is an ID or a name, "artist - title" for tracks and albums).
+  Subjects come first, then tags. `-` reads subjects from stdin, one per
+  line, for example `spindle sql --raw "SELECT 'track:' || id FROM ..." |
+  spindle tag add - focus --reason "..."`.
+- `tag apply` reads JSON lines such as
+  `{"subject": "track:Bonobo - Kerala", "add": ["dreamy"], "remove": ["party"], "reason": "hazy"}`;
+  if any line is bad, every problem is reported and nothing is recorded.
+- Unknown tags are refused with suggestions (`suggestions` in `--json`
+  errors); the error names `vocab alias` and `vocab add`. Add tags only when
+  the vocabulary really lacks one.
+- Tags are not inherited: an artist tagged `funk` does not make its tracks
+  `funk`. `spindle schema current_tags` shows the SQL for that.
+- Tag names use letters, digits, spaces, `&` and `'`; `-` and `_` read as
+  spaces (`late-night` is `late night`). Quote multi-word tags and `r&b` in
+  the shell.
+- `vocab rename` re-tags every subject (with judgments) and keeps the old
+  name resolving; `vocab rm` deletes a tag never used, or removes a used one
+  from its subjects and retires it. History is never rewritten.
 
 The seed vocabulary is a starting proposal:
 
@@ -129,6 +148,11 @@ The seed vocabulary is a starting proposal:
 | mood | calm, warm, melancholy, euphoric, dark, dreamy, playful, tense, romantic, nostalgic |
 | context | focus, workout, commute, party, dinner, morning, late night, sleep, road trip |
 | genre | soul, funk, jazz, hip hop, r&b, electronic, ambient, house, rock, indie, folk, pop, classical, latin, psychedelic |
+
+Seed aliases: chill, relaxing, mellow, relaxed (calm); sad (melancholy);
+happy (euphoric); study, work (focus); gym, running (workout); night (late
+night); hiphop, rap (hip hop); rnb (r&b); electronica (electronic); medium
+(mid); upbeat, energetic (high); intense (peak).
 
 ## Files
 

@@ -160,7 +160,9 @@ type errorJSON struct {
 	Fix        string            `json:"fix,omitempty"`
 	Note       string            `json:"note,omitempty"`
 	Candidates []store.Candidate `json:"candidates,omitempty"`
-	Code       int               `json:"exit_code"`
+	// Suggestions maps each unknown tag to the closest vocabulary tags.
+	Suggestions map[string][]string `json:"suggestions,omitempty"`
+	Code        int                 `json:"exit_code"`
 }
 
 // explain maps an error to the command that fixes it, a note, candidates to
@@ -172,6 +174,7 @@ func explain(err error, cmdPath string) errorJSON {
 	var amb *store.AmbiguousError
 	var unknownTag *store.UnknownTagError
 	var vocabErr *store.VocabError
+	var invalid *store.InvalidError
 	var nf *store.NotFoundError
 	var rl *spotify.RateLimitError
 	var ae *spotify.APIError
@@ -201,18 +204,30 @@ func explain(err error, cmdPath string) errorJSON {
 		out.Code = exitNotFound
 	case errors.As(err, &unknownTag):
 		u := unknownTag.Tags[0]
-		out.Fix = "spindle vocab add " + shellQuote(u) + " --kind <mood|energy|context|genre>"
+		out.Suggestions = unknownTag.Suggestions
 		var hints []string
 		for _, t := range unknownTag.Tags {
 			if sug := unknownTag.Suggestions[t]; len(sug) > 0 {
 				hints = append(hints, fmt.Sprintf("%s: did you mean %s?", t, strings.Join(sug, ", ")))
 			}
 		}
-		out.Note = "the vocabulary is in spindle vocab ls; to map the word to an existing tag: spindle vocab alias " + shellQuote(u) + " <tag>"
-		if len(hints) > 0 {
-			out.Note = strings.Join(hints, " ") + " Otherwise " + out.Note
+		add := "spindle vocab add " + shellQuote(u) + " --kind <mood|energy|context|genre>"
+		alias := "spindle vocab alias " + shellQuote(u) + " <tag>"
+		switch {
+		case len(hints) > 0:
+			out.Fix = "spindle vocab ls"
+			out.Note = strings.Join(hints, " ") + " Otherwise map the word to a tag (" + alias + "), or add it if the user agrees the vocabulary needs it (" + add + ")."
+		case strings.HasPrefix(cmdPath, "spindle tag ls"):
+			out.Fix = "spindle vocab ls"
+			out.Note = "no close tag; list the vocabulary"
+		default:
+			out.Fix = add
+			out.Note = "the vocabulary is in spindle vocab ls; to map the word to an existing tag instead: " + alias + ". Add tags only when the user agrees the vocabulary needs them."
 		}
 		out.Code = exitNotFound
+	case errors.As(err, &invalid):
+		out.Fix = cmdPath + " --help"
+		out.Code = exitUsage
 	case errors.As(err, &vocabErr):
 		out.Fix = vocabErr.Fix
 		if out.Fix == "" {
@@ -300,11 +315,4 @@ func (a *app) printError(err error, cmdPath string) int {
 
 // shellQuote quotes s for a POSIX shell when it contains anything beyond
 // plain word characters.
-func shellQuote(s string) string {
-	if s != "" && strings.IndexFunc(s, func(r rune) bool {
-		return !(r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
-	}) < 0 {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
+func shellQuote(s string) string { return store.ShellQuote(s) }
