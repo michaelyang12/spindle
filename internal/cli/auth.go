@@ -73,9 +73,9 @@ refreshed automatically.`,
 			if err := a.printAuthStatus(cmd.Context(), "Logged in"); err != nil {
 				// The token is saved; checking it is advisory.
 				e := explain(err, "spindle auth login")
-				fmt.Fprintf(a.stderr, "warning: logged in, but checking the account failed: %s\n", e.Error)
+				fmt.Fprintf(a.stderr, "%s logged in, but checking the account failed: %s\n", a.errColor.yellow("warning:"), e.Error)
 				if e.Note != "" {
-					fmt.Fprintf(a.stderr, "note: %s\n", e.Note)
+					fmt.Fprintf(a.stderr, "%s %s\n", a.errColor.yellow("note:"), e.Note)
 				}
 				if a.jsonOut {
 					return a.writeJSON(map[string]any{"logged_in": true, "token_file": a.paths.TokenFile(), "warning": e.Error})
@@ -129,17 +129,17 @@ func (a *app) printAuthStatus(ctx context.Context, banner string) error {
 		return a.writeJSON(st)
 	}
 	if banner != "" {
-		fmt.Fprintln(a.stdout, banner)
+		fmt.Fprintln(a.stdout, a.color.green(banner))
 	}
 	a.printFields(
-		"user", fmt.Sprintf("%s (%s)", st.DisplayName, st.UserID),
+		"user", a.color.bold(st.DisplayName)+" "+a.color.dim("("+st.UserID+")"),
 		"scopes", strings.Join(st.Scopes, " "),
-		"missing", strings.Join(st.MissingScopes, " "),
+		"missing", a.color.red(strings.Join(st.MissingScopes, " ")),
 		"expires", st.ExpiresAt.Local().Format(time.RFC3339),
 		"token", st.TokenFile,
 	)
 	if len(st.MissingScopes) > 0 {
-		fmt.Fprintln(a.stdout, "-- Some scopes are missing. Fix: spindle auth login")
+		a.warn("some scopes are missing; fix: %s", a.color.command("spindle auth login"))
 	}
 	return nil
 }

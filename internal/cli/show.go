@@ -136,14 +136,14 @@ func (a *app) showAlbumCmd() *cobra.Command {
 				names[i] = ar.Name
 			}
 			a.printFields(
-				"album", al.Name,
-				"id", al.ID,
+				"album", a.color.bold(al.Name),
+				"id", a.color.dim(al.ID),
 				"artists", strings.Join(names, ", "),
 				"type", al.AlbumType,
 				"released", al.ReleaseDate,
 				"tracks", strconv.Itoa(al.TotalTracks),
 				"saved", al.SavedAt,
-				"tags", judgedTags(al.Tags),
+				"tags", a.judgedTags(al.Tags),
 			)
 			a.printNotes(al.Notes)
 			if al.Tracks.Total > 0 {
@@ -192,8 +192,8 @@ func (a *app) showTrackCmd() *cobra.Command {
 				pls[i] = fmt.Sprintf("%s (#%d)", p.Name, p.Position+1)
 			}
 			a.printFields(
-				"track", t.Name,
-				"id", t.ID,
+				"track", a.color.bold(t.Name),
+				"id", a.color.dim(t.ID),
 				"artists", strings.Join(names, ", "),
 				"album", t.Album.Name,
 				"released", t.ReleaseDate,
@@ -205,7 +205,7 @@ func (a *app) showTrackCmd() *cobra.Command {
 				"plays", plays(t),
 				"affinity", strconv.FormatFloat(t.Affinity, 'f', 2, 64)+" (spindle schema track_affinity)",
 				"lastfm tags", tagCounts(t.LastfmTags),
-				"tags", judgedTags(t.Tags),
+				"tags", a.judgedTags(t.Tags),
 			)
 			a.printNotes(t.Notes)
 			return nil
@@ -241,14 +241,14 @@ func (a *app) showArtistCmd() *cobra.Command {
 				genres = "(none from Spotify)"
 			}
 			a.printFields(
-				"artist", ar.Name,
-				"id", ar.ID,
+				"artist", a.color.bold(ar.Name),
+				"id", a.color.dim(ar.ID),
 				"lastfm tags", tagCounts(ar.LastfmTags),
 				"genres", genres,
 				"followed", yesNo(ar.Followed),
 				"saved tracks", strconv.Itoa(ar.SavedTracks),
 				"saved albums", strconv.Itoa(ar.SavedAlbums),
-				"tags", judgedTags(ar.Tags),
+				"tags", a.judgedTags(ar.Tags),
 			)
 			a.printNotes(ar.Notes)
 			if ar.Tracks.Total > 0 {
@@ -305,14 +305,14 @@ func (a *app) showPlaylistCmd() *cobra.Command {
 				flags = append(flags, "public")
 			}
 			a.printFields(
-				"playlist", p.Name,
-				"id", p.ID,
+				"playlist", a.color.bold(p.Name),
+				"id", a.color.dim(p.ID),
 				"description", p.Description,
 				"flags", strings.Join(flags, ", "),
-				"snapshot", p.SnapshotID,
+				"snapshot", a.color.dim(p.SnapshotID),
 				"snapshots", strconv.Itoa(p.Snapshots),
 				"removed", p.RemovedAt,
-				"tags", judgedTags(p.Tags),
+				"tags", a.judgedTags(p.Tags),
 			)
 			a.printNotes(p.Notes)
 			fmt.Fprintln(a.stdout)
@@ -344,16 +344,16 @@ func tagCounts(tags []store.TagCount) string {
 	return strings.Join(out, ", ")
 }
 
-func judgedTags(tags []store.CurrentTag) string {
+func (a *app) judgedTags(tags []store.CurrentTag) string {
 	parts := make([]string, len(tags))
 	for i, t := range tags {
-		parts[i] = t.Tag + " (" + t.Kind + ")"
+		parts[i] = kindStyle(a.color, t.Kind)(t.Tag) + a.color.dim(" ("+t.Kind+")")
 	}
 	return strings.Join(parts, ", ")
 }
 
 func (a *app) printNotes(notes []store.Note) {
 	for _, n := range notes {
-		fmt.Fprintf(a.stdout, "note %s: %s\n", localDate(n.CreatedAt), oneLine(n.Text))
+		fmt.Fprintf(a.stdout, "%s %s\n", a.color.yellow("note "+localDate(n.CreatedAt)+":"), oneLine(n.Text))
 	}
 }

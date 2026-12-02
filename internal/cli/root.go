@@ -39,6 +39,11 @@ type app struct {
 	// logStamp prefixes error lines; sync --quiet sets it to a timestamp
 	// because its output goes to the scheduled job's log.
 	logStamp string
+	// color styles stdout and errColor stderr; both are off unless the
+	// stream is a terminal. width is stdout's terminal width, 0 when unknown.
+	color    style
+	errColor style
+	width    int
 
 	spotifyAPI      string
 	spotifyAccounts string
@@ -75,6 +80,9 @@ func defaultApp() (*app, error) {
 		lastfmInterval: lastfm.DefaultMinInterval,
 		executable:     os.Executable,
 		newLaunchd:     schedule.NewLaunchd,
+		color:          style{colorFor(os.Stdout, os.Getenv)},
+		errColor:       style{colorFor(os.Stderr, os.Getenv)},
+		width:          widthOf(os.Stdout),
 	}, nil
 }
 

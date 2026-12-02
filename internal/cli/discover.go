@@ -292,14 +292,14 @@ candidate to get its Spotify URI.`,
 			for i, s := range ds {
 				labels[i] = s.Label()
 			}
-			fmt.Fprintf(a.stdout, "Seeds: %s\n", clip(strings.Join(labels, "; "), 200))
+			fmt.Fprintf(a.stdout, "%s %s\n", a.color.dim("Seeds:"), clip(strings.Join(labels, "; "), 200))
 			for _, sd := range res.Seeds {
 				if sd.Error != "" {
-					fmt.Fprintf(a.stdout, "warning: %s: %s\n", sd.Label(), sd.Error)
+					a.warn("%s: %s", sd.Label(), sd.Error)
 				}
 			}
 			if warning != "" {
-				fmt.Fprintf(a.stdout, "warning: %s\n", warning)
+				a.warn("%s", warning)
 			}
 			if note != "" {
 				fmt.Fprintln(a.stdout, strings.ToUpper(note[:1])+note[1:]+".")

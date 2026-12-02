@@ -188,10 +188,11 @@ items first. Agents: managing a playlist is the user's decision; ask first.`,
 				out = append(out, result{id, info.Name, manage, changed})
 				if !a.jsonOut {
 					state := map[bool]string{true: "managed", false: "not managed"}[manage]
+					name := a.color.bold(info.Name) + " " + a.color.dim("("+id+")")
 					if changed {
-						fmt.Fprintf(a.stdout, "%s (%s) is now %s.\n", info.Name, id, state)
+						fmt.Fprintf(a.stdout, "%s is now %s.\n", name, state)
 					} else {
-						fmt.Fprintf(a.stdout, "%s (%s) was already %s.\n", info.Name, id, state)
+						fmt.Fprintf(a.stdout, "%s was already %s.\n", name, state)
 					}
 					if manage && changed && info.Collaborative {
 						fmt.Fprintln(a.stdout, "  It is collaborative: others can change it too; plan apply refuses if it changed since plan check.")
@@ -386,12 +387,13 @@ is changed. The check is recorded; plan apply runs exactly what it showed.
 }
 
 func (a *app) printCheck(res *plan.Checked, limit int) {
-	head := "Plan " + res.File + " (" + res.Hash[:12] + ")"
+	s := a.color
+	head := s.bold("Plan "+res.File) + s.dim(" ("+res.Hash[:12]+")")
 	if res.Description != "" {
 		head += ": " + res.Description
 	}
 	fmt.Fprintln(a.stdout, head)
-	entries := func(sign string, es []plan.Entry) {
+	entries := func(sign string, es []plan.Entry, color func(string) string) {
 		shown := es
 		if limit > 0 && len(es) > limit {
 			shown = es[:limit]
@@ -404,10 +406,10 @@ func (a *app) printCheck(res *plan.Checked, limit int) {
 			if label == "" {
 				label = e.URI
 			}
-			fmt.Fprintf(a.stdout, "  %s %3d  %s\n", sign, e.Position+1, label)
+			fmt.Fprintf(a.stdout, "  %s %s  %s\n", color(sign), s.dim(fmt.Sprintf("%3d", e.Position+1)), color(label))
 		}
 		if len(shown) < len(es) {
-			fmt.Fprintf(a.stdout, "    and %d more (--limit 0 shows all)\n", len(es)-len(shown))
+			fmt.Fprintln(a.stdout, s.dim(fmt.Sprintf("    and %d more (--limit 0 shows all)", len(es)-len(shown))))
 		}
 	}
 	for _, pc := range res.Playlists {
@@ -418,30 +420,30 @@ func (a *app) printCheck(res *plan.Checked, limit int) {
 			if pc.Public != nil && *pc.Public {
 				vis = "public"
 			}
-			fmt.Fprintf(a.stdout, "%s  (new, %s)\n", pc.Name, vis)
+			fmt.Fprintf(a.stdout, "%s  %s\n", s.bold(pc.Name), s.cyan("(new, "+vis+")"))
 		default:
-			fmt.Fprintf(a.stdout, "%s  %s\n", pc.Name, pc.ID)
+			fmt.Fprintf(a.stdout, "%s  %s\n", s.bold(pc.Name), s.dim(pc.ID))
 		}
 		if pc.RenamedFrom != "" {
-			fmt.Fprintf(a.stdout, "  renamed from %q\n", pc.RenamedFrom)
+			fmt.Fprintf(a.stdout, "  %s %q\n", s.yellow("renamed from"), pc.RenamedFrom)
 		}
 		if pc.Description != nil {
-			fmt.Fprintf(a.stdout, "  description: %q\n", *pc.Description)
+			fmt.Fprintf(a.stdout, "  %s %q\n", s.yellow("description:"), *pc.Description)
 		}
 		summary := fmt.Sprintf("  %d -> %s: %d added, %d removed", pc.Before, plural(pc.After, "track", "tracks"), len(pc.Added), len(pc.Removed))
 		if pc.Moves > 0 {
 			summary += ", reordered with " + plural(pc.Moves, "move", "moves")
 		}
-		fmt.Fprintf(a.stdout, "%s; %s\n", summary, plural(pc.Requests, "request", "requests"))
-		entries("+", pc.Added)
-		entries("-", pc.Removed)
+		fmt.Fprintln(a.stdout, s.dim(summary+"; "+plural(pc.Requests, "request", "requests")))
+		entries("+", pc.Added, s.green)
+		entries("-", pc.Removed, s.red)
 	}
 	fmt.Fprintln(a.stdout)
 	for _, w := range res.Warnings {
-		fmt.Fprintf(a.stdout, "warning: %s\n", w)
+		a.warn("%s", w)
 	}
-	fmt.Fprintf(a.stdout, "%s. Once the user agrees, apply with: spindle plan apply %s\n",
-		plural(res.Requests, "Spotify request", "Spotify requests"), store.ShellQuote(res.File))
+	fmt.Fprintf(a.stdout, "%s. Once the user agrees, apply with: %s\n",
+		plural(res.Requests, "Spotify request", "Spotify requests"), s.command("spindle plan apply "+store.ShellQuote(res.File)))
 }
 
 func (a *app) planApplyCmd() *cobra.Command {
@@ -515,7 +517,7 @@ use it only when the playlist surely was not made).`,
 			if res.Resumed {
 				verb = "Resumed and finished"
 			}
-			fmt.Fprintf(a.stdout, "%s plan %d (%s).\n", verb, res.PlanID, plural(res.Requests, "Spotify request", "Spotify requests"))
+			fmt.Fprintf(a.stdout, "%s plan %d %s\n", a.color.green(verb), res.PlanID, a.color.dim("("+plural(res.Requests, "Spotify request", "Spotify requests")+")"))
 			rows := make([][]string, len(res.Playlists))
 			for i, p := range res.Playlists {
 				note := ""
@@ -529,10 +531,10 @@ use it only when the playlist surely was not made).`,
 			}
 			a.printTable([]string{"ID", "NAME", "TRACKS", "SNAPSHOT_ID", ""}, rows)
 			for _, w := range res.Warnings {
-				fmt.Fprintf(a.stdout, "warning: %s\n", w)
+				a.warn("%s", w)
 			}
 			if res.Requests > 0 {
-				fmt.Fprintf(a.stdout, "Undo with: spindle undo --plan %d -o undo.json\n", res.PlanID)
+				fmt.Fprintf(a.stdout, "Undo with: %s\n", a.color.command(fmt.Sprintf("spindle undo --plan %d -o undo.json", res.PlanID)))
 			}
 			return nil
 		},
@@ -571,7 +573,7 @@ it), and how many of their Spotify requests were made.`,
 			a.printRows([]string{"ID", "ACTION", "STATUS", "REQUESTS", "WHEN", "FILE", "DESCRIPTION"}, rows, res.Total, limitHint)
 			for _, e := range res.Items {
 				if e.Resumable {
-					fmt.Fprintf(a.stdout, "Plan %d stopped (%s); resume with: spindle plan apply %s\n", e.ID, e.Error, store.ShellQuote(e.File))
+					fmt.Fprintf(a.stdout, "%s (%s); resume with: %s\n", a.color.yellow(fmt.Sprintf("Plan %d stopped", e.ID)), e.Error, a.color.command("spindle plan apply "+store.ShellQuote(e.File)))
 				}
 			}
 			return nil
@@ -672,7 +674,7 @@ unfollow it in Spotify to remove it).`,
 					Playlists []plan.UndoInfo `json:"playlists"`
 				}{output, p, infos})
 			}
-			fmt.Fprintf(a.stdout, "Wrote %s: %s.\n", output, p.Description)
+			fmt.Fprintf(a.stdout, "Wrote %s: %s.\n", a.color.bold(output), p.Description)
 			for _, u := range infos {
 				var parts []string
 				if u.Removes > 0 {
@@ -690,15 +692,15 @@ unfollow it in Spotify to remove it).`,
 				if len(parts) == 0 {
 					parts = append(parts, "already as it was")
 				}
-				fmt.Fprintf(a.stdout, "  %s: %s\n", u.Playlist, strings.Join(parts, ", "))
+				fmt.Fprintf(a.stdout, "  %s: %s\n", a.color.bold(u.Playlist), strings.Join(parts, ", "))
 				for _, s := range u.Skipped {
-					fmt.Fprintf(a.stdout, "    cannot restore local file %s\n", s)
+					fmt.Fprintf(a.stdout, "    %s %s\n", a.color.yellow("cannot restore local file"), s)
 				}
 				for _, s := range u.KeptCopies {
-					fmt.Fprintf(a.stdout, "    keeps extra copies of local file %s (removing one would remove them all)\n", s)
+					fmt.Fprintf(a.stdout, "    %s %s (removing one would remove them all)\n", a.color.yellow("keeps extra copies of local file"), s)
 				}
 			}
-			fmt.Fprintf(a.stdout, "Review it with: spindle plan check %s\n", store.ShellQuote(output))
+			fmt.Fprintf(a.stdout, "Review it with: %s\n", a.color.command("spindle plan check "+store.ShellQuote(output)))
 			return nil
 		},
 	}
@@ -736,7 +738,7 @@ duplicates.`,
 			if a.jsonOut {
 				return a.writeJSON(res)
 			}
-			fmt.Fprintf(a.stdout, "Duplicates in playlists (%d)\n", res.Duplicates.Total)
+			fmt.Fprintln(a.stdout, a.sectionTitle("Duplicates in playlists", res.Duplicates.Total, ""))
 			rows := make([][]string, len(res.Duplicates.Items))
 			for i, d := range res.Duplicates.Items {
 				pos := make([]string, len(d.Positions))
@@ -747,17 +749,17 @@ duplicates.`,
 			}
 			a.printRows([]string{"PLAYLIST", "KIND", "TRACK", "POSITIONS"}, rows, res.Duplicates.Total, res.Duplicates.Hint)
 			if res.Duplicates.Total > 0 {
-				fmt.Fprintln(a.stdout, "To keep one copy, a plan's set op lists the playlist's entries with each track once (spindle plan check --help).")
+				fmt.Fprintln(a.stdout, a.color.dim("To keep one copy, a plan's set op lists the playlist's entries with each track once (spindle plan check --help)."))
 			}
 
-			fmt.Fprintf(a.stdout, "\nLiked songs in no playlist (%d)\n", res.Unplaylisted.Total)
+			fmt.Fprintln(a.stdout, "\n"+a.sectionTitle("Liked songs in no playlist", res.Unplaylisted.Total, ""))
 			rows = make([][]string, len(res.Unplaylisted.Items))
 			for i, u := range res.Unplaylisted.Items {
 				rows[i] = []string{u.URI, u.Artists + " - " + u.Name, day(u.SavedAt)}
 			}
 			a.printRows([]string{"URI", "TRACK", "SAVED"}, rows, res.Unplaylisted.Total, res.Unplaylisted.Hint)
 
-			fmt.Fprintf(a.stdout, "\nStale playlists (%d): empty, or nothing added in %d days\n", res.Stale.Total, staleDays)
+			fmt.Fprintln(a.stdout, "\n"+a.sectionTitle("Stale playlists", res.Stale.Total, fmt.Sprintf("empty, or nothing added in %d days", staleDays)))
 			rows = make([][]string, len(res.Stale.Items))
 			for i, s := range res.Stale.Items {
 				rows[i] = []string{s.ID, s.Name, strconv.Itoa(s.Tracks), day(s.LastAdded), yesNo(s.Managed)}

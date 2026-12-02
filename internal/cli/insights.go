@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,7 +50,7 @@ deeper with spindle top, spindle find, spindle show and spindle sql.`,
 			if a.jsonOut {
 				return a.writeJSON(p)
 			}
-			writeProfile(a.stdout, p)
+			writeProfile(a.stdout, a.color, p)
 			return nil
 		},
 	}
@@ -57,68 +58,76 @@ deeper with spindle top, spindle find, spindle show and spindle sql.`,
 	return cmd
 }
 
-func writeProfile(w io.Writer, p *store.Profile) {
-	fmt.Fprintf(w, "# Taste profile\n\n")
-	fmt.Fprintf(w, "Generated %s; last sync %s.\n\n", localTime(p.GeneratedAt), orDash(localTime(p.LastSync)))
-	fmt.Fprintf(w, "- %d liked songs, %d saved albums, %d followed artists\n", p.SavedTracks, p.SavedAlbums, p.Followed)
-	fmt.Fprintf(w, "- %d playlists you own (%d managed by spindle)\n", p.Playlists, p.Managed)
+// writeProfile prints the profile as markdown; on a terminal the markup is
+// dimmed and the headings coloured.
+func writeProfile(w io.Writer, s style, p *store.Profile) {
+	fmt.Fprintf(w, "%s%s\n\n", s.dim("# "), s.wrap("1;35", "Taste profile"))
+	fmt.Fprintln(w, s.dim(fmt.Sprintf("Generated %s; last sync %s.", localTime(p.GeneratedAt), orDash(localTime(p.LastSync)))))
+	fmt.Fprintln(w)
+	bullet := func(format string, args ...any) { fmt.Fprintln(w, listItem(s, fmt.Sprintf(format, args...))) }
+	bullet("- %d liked songs, %d saved albums, %d followed artists", p.SavedTracks, p.SavedAlbums, p.Followed)
+	bullet("- %d playlists you own (%d managed by spindle)", p.Playlists, p.Managed)
 	if p.Plays > 0 {
-		fmt.Fprintf(w, "- %d plays recorded since %s, %d in the last 7 days\n", p.Plays, localDate(p.FirstPlay), p.Plays7d)
+		bullet("- %d plays recorded since %s, %d in the last 7 days", p.Plays, localDate(p.FirstPlay), p.Plays7d)
+	}
+	section := func(title string, sec store.Section, line func(store.ProfileItem) string) {
+		profileSection(w, s, title, sec, line)
 	}
 	for _, r := range store.TopRanges {
-		section(w, "Top artists, "+rangeLabels[r], p.TopArtists[r], func(it store.ProfileItem) string {
+		section("Top artists, "+rangeLabels[r], p.TopArtists[r], func(it store.ProfileItem) string {
 			return withDetail(fmt.Sprintf("%d. %s", it.Rank, it.Name), it.Detail)
 		})
 	}
 	for _, r := range store.TopRanges {
-		if s := p.TopTracks[r]; s.Total > 0 {
-			section(w, "Top tracks, "+rangeLabels[r], s, func(it store.ProfileItem) string {
+		if sec := p.TopTracks[r]; sec.Total > 0 {
+			section("Top tracks, "+rangeLabels[r], sec, func(it store.ProfileItem) string {
 				return fmt.Sprintf("%d. %s - %s", it.Rank, it.Detail, it.Name)
 			})
 			break
 		}
 	}
-	section(w, "On repeat (plays, last 30 days)", p.OnRepeat, func(it store.ProfileItem) string {
+	section("On repeat (plays, last 30 days)", p.OnRepeat, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s - %s (%d)", it.Detail, it.Name, *it.Count)
 	})
-	section(w, "Most-liked artists (liked songs)", p.MostLiked, func(it store.ProfileItem) string {
+	section("Most-liked artists (liked songs)", p.MostLiked, func(it store.ProfileItem) string {
 		return withDetail(fmt.Sprintf("- %s (%d)", it.Name, *it.Count), it.Detail)
 	})
 	if c := p.TagCoverage; c.Subjects > 0 {
-		fmt.Fprintf(w, "\nTag coverage: %d of %d liked songs tagged (mood %d, energy %d, context %d, genre %d); %d subjects tagged in all\n",
-			c.Tagged, c.LikedSongs, c.Mood, c.Energy, c.Context, c.Genre, c.Subjects)
+		fmt.Fprintf(w, "\n%s %d of %d liked songs tagged (mood %d, energy %d, context %d, genre %d); %d subjects tagged in all\n",
+			s.bold("Tag coverage:"), c.Tagged, c.LikedSongs, c.Mood, c.Energy, c.Context, c.Genre, c.Subjects)
 	}
-	section(w, "Your tags (spindle tag)", p.Judged, func(it store.ProfileItem) string {
+	section("Your tags (spindle tag)", p.Judged, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s, %s", it.Name, it.Detail)
 	})
-	section(w, "Your notes (newest first)", p.Notes, func(it store.ProfileItem) string {
+	section("Your notes (newest first)", p.Notes, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s: %s (%s)", it.Detail, it.Name, localDate(it.NotedAt))
 	})
-	section(w, "Last.fm tags (liked songs, weighted)", p.Tags, func(it store.ProfileItem) string {
+	section("Last.fm tags (liked songs, weighted)", p.Tags, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s (%.1f)", it.Name, it.Score)
 	})
-	section(w, "Spotify genres (liked songs)", p.Genres, func(it store.ProfileItem) string {
+	section("Spotify genres (liked songs)", p.Genres, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s (%d)", it.Name, *it.Count)
 	})
-	section(w, "Decades (liked songs)", p.Decades, func(it store.ProfileItem) string {
+	section("Decades (liked songs)", p.Decades, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s: %d", it.Name, *it.Count)
 	})
-	section(w, "Highest affinity tracks", p.Affinity, func(it store.ProfileItem) string {
+	section("Highest affinity tracks", p.Affinity, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s - %s (%.2f)", it.Detail, it.Name, it.Score)
 	})
-	section(w, "Recently liked", p.RecentSaves, func(it store.ProfileItem) string {
+	section("Recently liked", p.RecentSaves, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s - %s (%s)", it.Detail, it.Name, localDate(it.SavedAt))
 	})
-	section(w, "Playlists by size", p.PlaylistSizes, func(it store.ProfileItem) string {
+	section("Playlists by size", p.PlaylistSizes, func(it store.ProfileItem) string {
 		return withDetail(fmt.Sprintf("- %s (%d items)", it.Name, *it.Count), it.Detail)
 	})
 	if len(p.Gaps) > 0 {
-		fmt.Fprintf(w, "\n## Missing data\n\n")
+		fmt.Fprintf(w, "\n%s%s\n\n", s.dim("## "), s.heading("Missing data"))
 		for _, g := range p.Gaps {
-			fmt.Fprintf(w, "- %s\n", g)
+			bullet("- %s", g)
 		}
 	}
-	fmt.Fprintf(w, "\nAffinity weights: spindle schema track_affinity. Explore: spindle top, spindle find, spindle show, spindle sql. More per section: --limit N.\n")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, s.dim("Affinity weights: spindle schema track_affinity. Explore: spindle top, spindle find, spindle show, spindle sql. More per section: --limit N."))
 }
 
 func withDetail(s, detail string) string {
@@ -128,18 +137,27 @@ func withDetail(s, detail string) string {
 	return s + ": " + detail
 }
 
-// section prints a markdown section, noting when it was cut.
-func section(w io.Writer, title string, s store.Section, line func(store.ProfileItem) string) {
-	if len(s.Items) == 0 {
+// profileSection prints a markdown section, noting when it was cut.
+func profileSection(w io.Writer, s style, title string, sec store.Section, line func(store.ProfileItem) string) {
+	if len(sec.Items) == 0 {
 		return
 	}
-	if s.Total > len(s.Items) {
-		title += fmt.Sprintf(" (%d of %d)", len(s.Items), s.Total)
+	cut := ""
+	if sec.Total > len(sec.Items) {
+		cut = fmt.Sprintf(" (%d of %d)", len(sec.Items), sec.Total)
 	}
-	fmt.Fprintf(w, "\n## %s\n\n", title)
-	for _, it := range s.Items {
-		fmt.Fprintln(w, oneLine(line(it)))
+	fmt.Fprintf(w, "\n%s%s%s\n\n", s.dim("## "), s.heading(title), s.dim(cut))
+	for _, it := range sec.Items {
+		fmt.Fprintln(w, listItem(s, oneLine(line(it))))
 	}
+}
+
+var listMarker = regexp.MustCompile(`^(- |\d+\. )`)
+
+// listItem dims a markdown list item's marker.
+func listItem(s style, line string) string {
+	m := listMarker.FindString(line)
+	return s.dim(m) + line[len(m):]
 }
 
 func orDash(s string) string {
@@ -205,11 +223,11 @@ detail is their top three Last.fm tags, or Spotify genres when they have none.`,
 				if kind == "track" {
 					detail = "ARTISTS"
 				}
-				header := fmt.Sprintf("Top %ss, %s (captured %s", kind, rangeLabels[r], localTime(top.CapturedAt))
+				when := "captured " + localTime(top.CapturedAt)
 				if top.PrevCapturedAt != "" {
-					header += "; MOVE vs " + localTime(top.PrevCapturedAt)
+					when += "; MOVE vs " + localTime(top.PrevCapturedAt)
 				}
-				fmt.Fprintln(a.stdout, header+")")
+				fmt.Fprintln(a.stdout, a.color.heading(fmt.Sprintf("Top %ss, %s", kind, rangeLabels[r]))+a.color.dim(" ("+when+")"))
 				a.printRows([]string{"#", "MOVE", strings.ToUpper(kind) + "_ID", "NAME", detail}, rows, top.Total, hint)
 				return nil
 			},

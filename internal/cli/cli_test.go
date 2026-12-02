@@ -658,7 +658,7 @@ func TestSyncStatusAndBackup(t *testing.T) {
 		t.Fatalf("second backup the same day: %v", st.Backups)
 	}
 	out := e.ok("sync", "status")
-	for _, want := range []string{"STEP", "library", "ok", "plays=3", "followed=1", "last backup", "schedule", "not installed"} {
+	for _, want := range []string{"STEP", "library", "ok", "3 plays", "1 followed artist", "last backup", "schedule", "not installed"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("sync status missing %q:\n%s", want, out)
 		}
@@ -1083,7 +1083,7 @@ func TestSimilarDiscoverResolve(t *testing.T) {
 	e.withLastfm()
 
 	out := e.ok("similar", "artist", fakespotify.ArtistKhruangbin)
-	if !strings.Contains(out, "Men I Trust") || !strings.Contains(out, fakespotify.ArtistBonobo) || !strings.Contains(out, "LIBRARY_ID") {
+	if !strings.Contains(out, "Men I Trust") || !strings.Contains(out, fakespotify.ArtistBonobo) || !strings.Contains(out, "LIBRARY ID") {
 		t.Fatalf("similar artist:\n%s", out)
 	}
 	out = e.ok("similar", "artist", "khruangbin", "--new")

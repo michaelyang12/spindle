@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -41,7 +40,7 @@ func spotifySteps(steps []string) bool {
 // runSync runs the steps, filling out["steps"]. While Spotify's back-off
 // lasts (unless forced) only the Last.fm tags step runs, and the back-off
 // is returned as the error. client may be nil when only tags run.
-func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, steps []string, log io.Writer, out map[string]any, o syncOptions) error {
+func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, steps []string, progress *syncProgress, out map[string]any, o syncOptions) error {
 	ctx := cmd.Context()
 	var backoff error
 	if until, reason, err := syncer.RateLimitedUntil(ctx, db); err != nil {
@@ -59,20 +58,22 @@ func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, 
 		steps = []string{"tags"}
 		client = nil
 	}
-	if log != nil && client != nil {
+	if progress != nil && client != nil {
 		client.OnWait = func(d time.Duration, reason string) {
-			fmt.Fprintf(log, "%s; waiting %s\n", reason, d.Round(time.Second))
+			fmt.Fprintf(progress, "%s %s; waiting %s\n", a.errColor.yellow("note:"), reason, d.Round(time.Second))
 		}
 	}
 	s := &syncer.Syncer{
 		DB:                 db,
 		API:                client,
-		Log:                log,
 		Full:               o.full,
 		ArtistLookups:      o.lookups,
 		ForceArtistLookups: cmd.Flags().Changed("artist-lookups"),
 		LastFM:             o.lastfm,
 		TagLookups:         o.tagLookups,
+	}
+	if progress != nil {
+		s.Log, s.OnStart, s.OnDone = progress, progress.begin, progress.end
 	}
 	results, runErr := s.Run(ctx, steps)
 	out["steps"] = results
@@ -176,18 +177,18 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 					return err
 				}
 			}
-			var log io.Writer = a.stderr
-			if quiet || a.jsonOut {
-				log = nil
+			var progress *syncProgress
+			if !quiet && !a.jsonOut {
+				progress = &syncProgress{w: a.stderr, s: a.errColor, live: isTerminal(a.stderr)}
 			}
 			out := map[string]any{"steps": []syncer.StepResult{}}
 			opts := syncOptions{full: full, force: force, quiet: quiet, lookups: lookups, lastfm: lf, tagLookups: tagLookups}
 			runErr := clientErr
 			switch {
 			case clientErr == nil:
-				runErr = a.runSync(cmd, db, client, steps, log, out, opts)
+				runErr = a.runSync(cmd, db, client, steps, progress, out, opts)
 			case lf != nil && slices.Contains(steps, "tags"):
-				runErr = errors.Join(clientErr, a.runSync(cmd, db, nil, []string{"tags"}, log, out, opts))
+				runErr = errors.Join(clientErr, a.runSync(cmd, db, nil, []string{"tags"}, progress, out, opts))
 			}
 			if backup {
 				res, err := db.Backup(ctx, a.paths.BackupDir(), time.Now(), backupsKept)
@@ -195,8 +196,8 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 					runErr = errors.Join(runErr, fmt.Errorf("backup: %w", err))
 				} else {
 					out["backup"] = res
-					if res.Made && log != nil {
-						fmt.Fprintf(log, "%-10s %s\n", "backup", res.Path)
+					if res.Made && progress != nil {
+						fmt.Fprintf(progress, "%s %s\n", a.errColor.bold(pad("backup", 10, false)), res.Path)
 					}
 				}
 			}
@@ -290,7 +291,7 @@ func (a *app) syncStatusCmd() *cobra.Command {
 					if r.Error != "" {
 						result = "error: " + r.Error
 					}
-					rows[i] = []string{s.Step, ago(r.FinishedAt), result, syncer.CountsSummary(r.Counts)}
+					rows[i] = []string{s.Step, ago(r.FinishedAt), result, countsText(s.Step, r.Counts)}
 				}
 			}
 			a.printTable([]string{"STEP", "LAST RUN", "RESULT", "COUNTS"}, rows)
@@ -304,36 +305,36 @@ func (a *app) syncStatusCmd() *cobra.Command {
 			}
 			running, gaps := "", ""
 			if out.Running {
-				running = "a sync is running now"
+				running = a.color.cyan("a sync is running now")
 			}
 			if n := len(out.PlayGaps); n > 0 {
 				g := out.PlayGaps[n-1]
-				gaps = fmt.Sprintf("%d recorded; latest between %s and %s", n, localTime(g.After), localTime(g.Before))
+				gaps = a.color.yellow(fmt.Sprintf("%d recorded; latest between %s and %s", n, localTime(g.After), localTime(g.Before)))
 			}
 			backoff := ""
 			if st.RateLimitedUntil != "" {
-				backoff = fmt.Sprintf("until %s: %s (spindle sync --force overrides)", localTime(st.RateLimitedUntil), st.RateLimitReason)
+				backoff = a.color.red(fmt.Sprintf("until %s: %s", localTime(st.RateLimitedUntil), st.RateLimitReason)) + a.color.dim(" (spindle sync --force overrides)")
 			}
 			sched := ""
 			if out.Schedule != nil {
 				sched = out.Schedule.Summary()
 			}
 			a.printFields(
-				"user", st.User,
+				"user", a.color.bold(st.User),
 				"running", running,
 				"back-off", backoff,
 				"artists pending", pending,
 				"last play", localTime(st.LastPlay),
 				"plays lost", gaps,
 				"top checked", localTime(st.TopCapturedAt),
-				"database", fmt.Sprintf("%s (%s)", db.Path, humanBytes(out.DBBytes)),
+				"database", db.Path+" "+a.color.dim("("+humanBytes(out.DBBytes)+")"),
 				"last backup", out.LastBackup,
 				"schedule", sched,
 			)
 			for _, s := range st.Steps {
 				if s.LastRun != nil {
 					for _, w := range s.LastRun.Warnings {
-						fmt.Fprintf(a.stdout, "warning (%s): %s\n", s.Step, w)
+						a.warn("%s: %s", s.Step, w)
 					}
 				}
 			}

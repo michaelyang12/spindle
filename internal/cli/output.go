@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 	"unicode/utf8"
 
@@ -55,47 +55,401 @@ func printList[T any](a *app, cols []string, rows [][]string, items []T, total i
 // printRows prints a table and, when rows were cut, the narrowing footer.
 func (a *app) printRows(cols []string, rows [][]string, total int, hint string) {
 	if len(rows) == 0 {
-		fmt.Fprintln(a.stdout, "(no results)")
+		fmt.Fprintln(a.stdout, a.color.dim("(no results)"))
 		return
 	}
 	a.printTable(cols, rows)
 	if total > len(rows) {
-		fmt.Fprintf(a.stdout, "-- %d of %d shown. %s\n", len(rows), total, hint)
+		fmt.Fprintln(a.stdout, a.color.dim(fmt.Sprintf("%d of %d shown. %s", len(rows), total, hint)))
 	}
 }
 
-// printTable prints aligned columns. Long names are clipped, but never a
-// column whose header ends in ID or URI (those get copied verbatim) or the
-// COUNTS column.
+// clipAt is the widest a clippable cell gets when the terminal width is
+// unknown (pipes, files, agents).
+const clipAt = 48
+
+// tableColumn is how one column is laid out: IDs, URIs and counts are
+// copied verbatim, so they are never clipped; numbers are right-aligned; a
+// wrapped column continues on the next lines instead of being clipped.
+type tableColumn struct {
+	header   string
+	verbatim bool
+	right    bool
+	wrap     bool
+	width    int
+}
+
+func idColumn(h string) bool {
+	return strings.HasSuffix(h, "ID") || strings.HasSuffix(h, "URI")
+}
+
+var number = regexp.MustCompile(`^[-+]?\d+(\.\d+)?(/\d+)?$`)
+
+// printTable prints aligned columns sized by display width. On a terminal
+// the table is fitted to its width: the last column wraps and the other
+// text columns are clipped as little as possible. Elsewhere text columns
+// are clipped at clipAt columns.
 func (a *app) printTable(cols []string, rows [][]string) {
-	tw := tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
-	if len(cols) > 0 {
-		fmt.Fprintln(tw, strings.Join(cols, "\t"))
-	}
+	n := len(cols)
 	for _, r := range rows {
-		cells := make([]string, len(r))
-		for i, c := range r {
-			if i < len(cols) && (strings.HasSuffix(cols[i], "ID") || strings.HasSuffix(cols[i], "URI") || cols[i] == "COUNTS") {
-				cells[i] = oneLine(c)
-			} else {
-				cells[i] = clip(c, 48)
+		n = max(n, len(r))
+	}
+	cells := make([][]string, len(rows))
+	for i, r := range rows {
+		cells[i] = make([]string, n)
+		for j, c := range r {
+			cells[i][j] = oneLine(c)
+		}
+	}
+	if len(cells) > 0 {
+		cols, cells = dropEmptyColumns(cols, cells)
+		n = len(cells[0])
+	}
+	spec := make([]tableColumn, n)
+	for j := range spec {
+		h := ""
+		if j < len(cols) {
+			h = cols[j]
+		}
+		c := tableColumn{header: h, verbatim: idColumn(h) || h == "COUNTS", right: h == "MOVE"}
+		numeric, seen := true, false
+		for _, r := range cells {
+			if r[j] != "" {
+				seen = true
+				numeric = numeric && number.MatchString(r[j])
 			}
 		}
-		fmt.Fprintln(tw, strings.Join(cells, "\t"))
+		c.right = c.right || (numeric && seen)
+		if h == strings.ToUpper(h) {
+			c.header = strings.ReplaceAll(h, "_", " ")
+		}
+		c.width = textWidth(c.header)
+		for _, r := range cells {
+			c.width = max(c.width, textWidth(r[j]))
+		}
+		spec[j] = c
 	}
-	tw.Flush()
+	a.fitColumns(spec)
+	headers := make([]string, n)
+	for j, c := range spec {
+		headers[j] = c.header
+	}
+	if len(cols) > 0 {
+		a.tableRow(spec, headers, func(_ int, v string) string { return a.color.bold(v) })
+	}
+	for _, r := range cells {
+		a.tableRow(spec, r, func(j int, v string) string { return a.styleCell(cols, j, v) })
+	}
 }
 
-// printFields prints label/value pairs, skipping empty values.
+// dropEmptyColumns leaves out spindle's own columns (upper-case headers)
+// that no row has a value in; columns a spindle sql query asked for stay.
+func dropEmptyColumns(cols []string, cells [][]string) ([]string, [][]string) {
+	var keep []int
+	for j := range cells[0] {
+		asked := j < len(cols) && cols[j] != strings.ToUpper(cols[j])
+		if asked || slices.ContainsFunc(cells, func(r []string) bool { return r[j] != "" }) {
+			keep = append(keep, j)
+		}
+	}
+	if len(keep) == len(cells[0]) {
+		return cols, cells
+	}
+	pick := func(r []string) []string {
+		out := make([]string, 0, len(keep))
+		for _, j := range keep {
+			if j < len(r) {
+				out = append(out, r[j])
+			} else {
+				out = append(out, "")
+			}
+		}
+		return out
+	}
+	for i, r := range cells {
+		cells[i] = pick(r)
+	}
+	if len(cols) > 0 {
+		cols = pick(cols)
+	}
+	return cols, cells
+}
+
+// tableRow prints one row, and the continuation lines of a wrapped cell.
+func (a *app) tableRow(spec []tableColumn, r []string, styleCell func(j int, v string) string) {
+	end := -1
+	for j := len(r) - 1; j >= 0; j-- {
+		if r[j] != "" {
+			end = j
+			break
+		}
+	}
+	var b strings.Builder
+	var more []string
+	indent := 0
+	for j := 0; j <= end; j++ {
+		c := spec[j]
+		v := r[j]
+		switch {
+		case c.wrap:
+			lines := wrapText(v, c.width)
+			v, more = lines[0], lines[1:]
+		case !c.verbatim:
+			v = clipWidth(v, c.width)
+		}
+		gap := strings.Repeat(" ", max(c.width-textWidth(v), 0))
+		if v != "" {
+			v = styleCell(j, v)
+		}
+		if j > 0 {
+			b.WriteString("  ")
+			indent += 2
+		}
+		switch {
+		case c.right:
+			b.WriteString(gap + v)
+		case j == end:
+			b.WriteString(v)
+		default:
+			b.WriteString(v + gap)
+		}
+		if j < end {
+			indent += c.width
+		}
+	}
+	fmt.Fprintln(a.stdout, b.String())
+	for _, l := range more {
+		fmt.Fprintln(a.stdout, strings.Repeat(" ", indent)+styleCell(end, l))
+	}
+}
+
+// wrapText breaks s into lines of at most n columns at spaces, splitting
+// words longer than a line.
+func wrapText(s string, n int) []string {
+	if n <= 0 || textWidth(s) <= n {
+		return []string{s}
+	}
+	var lines []string
+	cur := ""
+	for _, w := range strings.Fields(s) {
+		for textWidth(w) > n {
+			if cur != "" {
+				lines = append(lines, cur)
+				cur = ""
+			}
+			head := cutWidth(w, n)
+			if head == "" {
+				_, size := utf8.DecodeRuneInString(w)
+				head = w[:size]
+			}
+			lines = append(lines, head)
+			w = w[len(head):]
+		}
+		switch {
+		case cur == "":
+			cur = w
+		case textWidth(cur)+1+textWidth(w) <= n:
+			cur += " " + w
+		default:
+			lines = append(lines, cur)
+			cur = w
+		}
+	}
+	if cur != "" || len(lines) == 0 {
+		lines = append(lines, cur)
+	}
+	return lines
+}
+
+// cutWidth is the longest prefix of s that fits in n columns.
+func cutWidth(s string, n int) string {
+	used := 0
+	for i, r := range s {
+		used += runeWidth(r)
+		if used > n {
+			return s[:i]
+		}
+	}
+	return s
+}
+
+// fitColumns sizes the columns. Off a terminal, text columns are clipped at
+// clipAt. On a terminal that the table overflows, a text last column wraps
+// and keeps what room is left (at least wrapMin), and the other text
+// columns are clipped to the widest common cap that makes the row fit.
+func (a *app) fitColumns(spec []tableColumn) {
+	if a.width <= 0 {
+		for j, c := range spec {
+			if !c.verbatim {
+				spec[j].width = min(c.width, clipAt)
+			}
+		}
+		return
+	}
+	const wrapMin = 24
+	used := 2 * (len(spec) - 1)
+	for _, c := range spec {
+		used += c.width
+	}
+	if used <= a.width || len(spec) == 0 {
+		return
+	}
+	last := &spec[len(spec)-1]
+	reserve := 0
+	if !last.right {
+		last.wrap = true
+		reserve = min(last.width, wrapMin)
+	}
+	flexible := func(j int) bool {
+		c := spec[j]
+		return !c.verbatim && !c.right && !c.wrap
+	}
+	floor := func(c tableColumn, limit int) int {
+		return min(c.width, max(limit, textWidth(c.header), 8))
+	}
+	total := func(limit int) int {
+		sum := 2*(len(spec)-1) + reserve
+		for j, c := range spec {
+			switch {
+			case c.wrap:
+			case flexible(j):
+				sum += floor(c, limit)
+			default:
+				sum += c.width
+			}
+		}
+		return sum
+	}
+	widest := 0
+	for _, c := range spec {
+		widest = max(widest, c.width)
+	}
+	lo, hi := 0, widest
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if total(mid) <= a.width {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	for j, c := range spec {
+		if flexible(j) {
+			spec[j].width = floor(c, lo)
+		}
+	}
+	if last.wrap {
+		last.width = max(a.width-(total(lo)-reserve), reserve)
+	}
+}
+
+// styleCell colours a table cell by its column and value.
+func (a *app) styleCell(cols []string, j int, v string) string {
+	s := a.color
+	h := ""
+	if j < len(cols) {
+		h = cols[j]
+	}
+	if idColumn(h) || h == "#" || h == "TYPE" {
+		return s.dim(v)
+	}
+	switch h {
+	case "STATUS", "RESULT":
+		switch {
+		case v == "ok":
+			return s.green(v)
+		case v == "running":
+			return s.yellow(v)
+		}
+		return s.red(v)
+	case "MANAGED", "PUBLIC":
+		if v == "yes" {
+			return s.green(v)
+		}
+		return s.dim(v)
+	case "MOVE":
+		switch {
+		case v == "new":
+			return s.cyan(v)
+		case strings.HasPrefix(v, "+"):
+			return s.green(v)
+		case strings.HasPrefix(v, "-"):
+			return s.red(v)
+		}
+		return s.dim(v)
+	case "KIND":
+		return kindColor(s, v)
+	case "QUALITY":
+		switch v {
+		case "exact":
+			return s.green(v)
+		case "close":
+			return s.yellow(v)
+		}
+		return s.red(v)
+	case "SOURCE":
+		if v == "default" {
+			return s.dim(v)
+		}
+	case "":
+		if v == "unchanged" {
+			return s.dim(v)
+		}
+		return s.cyan(v)
+	}
+	return v
+}
+
+// kindColor gives each vocabulary kind its own colour.
+func kindColor(s style, kind string) string {
+	return kindStyle(s, kind)(kind)
+}
+
+// kindStyle is the colour of a vocabulary kind, for its tags too.
+func kindStyle(s style, kind string) func(string) string {
+	switch kind {
+	case "mood":
+		return s.magenta
+	case "energy":
+		return s.yellow
+	case "context":
+		return s.cyan
+	case "genre":
+		return s.blue
+	}
+	return func(t string) string { return t }
+}
+
+// printFields prints label/value pairs, skipping empty values. Values may
+// carry colour; labels are dimmed.
 func (a *app) printFields(pairs ...string) {
-	tw := tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
+	w := 0
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if pairs[i+1] != "" {
+			w = max(w, textWidth(pairs[i]))
+		}
+	}
 	for i := 0; i+1 < len(pairs); i += 2 {
 		if pairs[i+1] == "" {
 			continue
 		}
-		fmt.Fprintf(tw, "%s\t%s\n", pairs[i], oneLine(pairs[i+1]))
+		fmt.Fprintf(a.stdout, "%s  %s\n", a.color.dim(pad(pairs[i], w, false)), oneLine(pairs[i+1]))
 	}
-	tw.Flush()
+}
+
+// sectionTitle heads one part of a longer report: "Stale playlists (2):
+// detail".
+func (a *app) sectionTitle(title string, n int, detail string) string {
+	t := a.color.heading(title) + a.color.dim(fmt.Sprintf(" (%d)", n))
+	if detail != "" {
+		t += a.color.dim(": " + detail)
+	}
+	return t
+}
+
+// warn prints a warning line on stdout.
+func (a *app) warn(format string, args ...any) {
+	fmt.Fprintf(a.stdout, "%s %s\n", a.color.yellow("warning:"), fmt.Sprintf(format, args...))
 }
 
 func oneLine(s string) string {
@@ -103,12 +457,7 @@ func oneLine(s string) string {
 }
 
 func clip(s string, n int) string {
-	s = oneLine(s)
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	r := []rune(s)
-	return string(r[:n-3]) + "..."
+	return clipWidth(oneLine(s), n)
 }
 
 func duration(ms int) string {
@@ -352,19 +701,20 @@ func (a *app) printError(err error, cmdPath string) int {
 		enc.Encode(e)
 		return e.Code
 	}
+	s := a.errColor
 	line := func(format string, args ...any) {
 		for _, l := range strings.Split(fmt.Sprintf(format, args...), "\n") {
 			fmt.Fprintf(a.stderr, "%s%s\n", a.logStamp, l)
 		}
 	}
-	line("error: %s", e.Error)
+	line("%s %s", s.wrap("1;31", "error:"), e.Error)
 	for _, c := range e.Candidates {
-		line("  %s  %s", c.ID, c.Label)
+		line("  %s  %s", s.cyan(c.ID), c.Label)
 	}
 	for _, p := range e.Problems {
-		line("  %s: %s", p.Where, p.Error)
+		line("  %s %s", s.bold(p.Where+":"), p.Error)
 		for _, c := range p.Candidates {
-			line("      %s  %s", c.ID, c.Label)
+			line("      %s  %s", s.cyan(c.ID), c.Label)
 		}
 		for _, t := range slices.Sorted(maps.Keys(p.Suggestions)) {
 			if sug := p.Suggestions[t]; len(sug) > 0 {
@@ -372,14 +722,14 @@ func (a *app) printError(err error, cmdPath string) int {
 			}
 		}
 		if p.Fix != "" {
-			line("      fix: %s", p.Fix)
+			line("      %s %s", s.green("fix:"), s.command(p.Fix))
 		}
 	}
 	if e.Note != "" {
-		line("note: %s", e.Note)
+		line("%s %s", s.yellow("note:"), e.Note)
 	}
 	if e.Fix != "" {
-		line("fix: %s", e.Fix)
+		line("%s %s", s.green("fix:"), s.command(e.Fix))
 	}
 	return e.Code
 }

@@ -317,6 +317,12 @@ rows by default (`--limit 0` for all); in JSON they are
 `{"items": [...], "total": N, "shown": N, "hint": "..."}`, where `hint`
 says how to narrow the list when it was cut.
 
+In a terminal, output is coloured and tables fit the window: long text is
+cut short with an ellipsis, and the last column wraps. Piped or redirected
+output (and what agents read) is plain text with long names cut at 48
+columns. `NO_COLOR=1` turns colour off; `CLICOLOR_FORCE=1` keeps it on when
+piping, for example into `less -R`.
+
 Errors go to stderr with the command that fixes them:
 
 ```

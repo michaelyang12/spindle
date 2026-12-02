@@ -148,7 +148,7 @@ status or spindle sync status.`,
 				"every", every.String()+" and at login",
 				"log", a.paths.LogFile(),
 			)
-			fmt.Fprintln(a.stdout, "\nThe first run has started; check it with: spindle sync status")
+			fmt.Fprintf(a.stdout, "\n%s check it with: %s\n", a.color.green("The first run has started;"), a.color.command("spindle sync status"))
 			return nil
 		},
 	}
@@ -254,7 +254,7 @@ func (a *app) scheduleStatusCmd() *cobra.Command {
 				"log", a.paths.LogFile(),
 			)
 			if st.LastExitCode != "" && st.LastExitCode != "0" && st.LastExitCode != "(never exited)" {
-				fmt.Fprintf(a.stdout, "\nThe last run failed; see the log above or run: spindle sync status\n")
+				fmt.Fprintf(a.stdout, "\n%s see the log above or run: %s\n", a.color.red("The last run failed;"), a.color.command("spindle sync status"))
 			}
 			return nil
 		},

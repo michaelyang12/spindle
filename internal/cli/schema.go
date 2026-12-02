@@ -53,7 +53,7 @@ func (a *app) schemaCmd() *cobra.Command {
 				if i > 0 {
 					fmt.Fprintln(a.stdout)
 				}
-				fmt.Fprintf(a.stdout, "%s (%s): %s\n", t.Name, t.Kind, t.Description)
+				fmt.Fprintf(a.stdout, "%s %s %s\n", a.color.heading(t.Name), a.color.dim("("+t.Kind+"):"), t.Description)
 				for _, c := range t.Columns {
 					var attrs []string
 					if c.PK {
@@ -65,12 +65,12 @@ func (a *app) schemaCmd() *cobra.Command {
 					if c.Ref != "" {
 						attrs = append(attrs, "-> "+c.Ref)
 					}
-					line := "  " + c.Name
+					line := "  " + a.color.bold(c.Name)
 					if c.Type != "" {
-						line += " " + c.Type
+						line += " " + a.color.yellow(c.Type)
 					}
 					if len(attrs) > 0 {
-						line += " (" + strings.Join(attrs, ", ") + ")"
+						line += " " + a.color.dim("("+strings.Join(attrs, ", ")+")")
 					}
 					fmt.Fprintln(a.stdout, line)
 				}
@@ -79,12 +79,12 @@ func (a *app) schemaCmd() *cobra.Command {
 				}
 			}
 			if len(schemaNotes) > 0 {
-				fmt.Fprintln(a.stdout, "\nNotes:")
+				fmt.Fprintln(a.stdout, "\n"+a.color.heading("Notes:"))
 				for _, n := range schemaNotes {
-					fmt.Fprintf(a.stdout, "- %s\n", n)
+					fmt.Fprintln(a.stdout, listItem(a.color, "- "+n))
 				}
 			}
-			fmt.Fprintln(a.stdout, "\nTimestamps are UTC RFC 3339 text. Query with: spindle sql \"SELECT ...\"")
+			fmt.Fprintln(a.stdout, "\n"+a.color.dim("Timestamps are UTC RFC 3339 text. Query with: spindle sql \"SELECT ...\""))
 			return nil
 		},
 	}

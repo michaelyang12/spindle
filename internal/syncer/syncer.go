@@ -36,8 +36,13 @@ const DefaultArtistLookups = store.DefaultArtistLookups
 type Syncer struct {
 	DB  *store.DB
 	API *spotify.Client
-	// Log receives one progress line per step; may be nil.
+	// Log receives one progress line per step, unless OnDone is set; may be
+	// nil.
 	Log io.Writer
+	// OnStart and OnDone, when set, are called as each step starts and
+	// finishes.
+	OnStart func(step string)
+	OnDone  func(StepResult)
 	// Full ignores incremental shortcuts, re-reads everything and rewrites
 	// every stored row from what Spotify returns.
 	Full bool
@@ -75,6 +80,11 @@ type step struct {
 
 func (st *step) warn(format string, args ...any) {
 	st.warnings = append(st.warnings, fmt.Sprintf(format, args...))
+}
+
+// CountKeys lists the counts step reports, in a meaningful order.
+func CountKeys(step string) []string {
+	return slices.Clone(stepKeys[step])
 }
 
 func ValidateSteps(only []string) ([]string, error) {
@@ -121,6 +131,9 @@ func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) 
 		if stopped && name != "tags" {
 			continue
 		}
+		if s.OnStart != nil {
+			s.OnStart(name)
+		}
 		start := time.Now()
 		before := s.requests()
 		st := &step{counts: map[string]int{}}
@@ -147,7 +160,11 @@ func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) 
 			errs = append(errs, serr)
 		}
 		results = append(results, res)
-		s.logf("%-10s %s", name, summarize(res))
+		if s.OnDone != nil {
+			s.OnDone(res)
+		} else {
+			s.logf("%-10s %s", name, summarize(res))
+		}
 		var rl *spotify.RateLimitError
 		if errors.As(err, &rl) {
 			limited, stopped = true, true
