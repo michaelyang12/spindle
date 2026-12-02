@@ -123,7 +123,11 @@ func subjects(cmd *cobra.Command, db *store.DB, args []string, retry func(subjec
 	for i, r := range refs {
 		s, err := parseSubject(cmd, db, r)
 		if err != nil {
-			err = subjectError(err, retry)
+			// Only a single subject gets a full command to rerun: in a
+			// batch it would cover that subject alone.
+			if len(refs) == 1 {
+				err = subjectError(err, retry)
+			}
 			if first == nil {
 				first = err
 			}

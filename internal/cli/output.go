@@ -162,8 +162,8 @@ type problem struct {
 	Where string `json:"where"`
 	Error string `json:"error"`
 	Fix   string `json:"fix,omitempty"`
-	// Candidates are type-prefixed IDs with labels ("track:ID (label)").
-	Candidates []string `json:"candidates,omitempty"`
+	// Candidates have type-prefixed IDs ("track:2V5V...").
+	Candidates []store.Candidate `json:"candidates,omitempty"`
 	// Suggestions maps each unknown tag to the closest vocabulary tags.
 	Suggestions map[string][]string `json:"suggestions,omitempty"`
 }
@@ -180,7 +180,7 @@ func newProblem(where string, err error) problem {
 	}
 	if errors.As(err, &amb) {
 		for _, c := range amb.Candidates {
-			p.Candidates = append(p.Candidates, amb.Kind+":"+c.ID+" ("+c.Label+")")
+			p.Candidates = append(p.Candidates, store.Candidate{ID: amb.Kind + ":" + c.ID, Label: c.Label})
 		}
 	}
 	if errors.As(err, &ut) {
@@ -364,7 +364,7 @@ func (a *app) printError(err error, cmdPath string) int {
 	for _, p := range e.Problems {
 		line("  %s: %s", p.Where, p.Error)
 		for _, c := range p.Candidates {
-			line("      %s", c)
+			line("      %s  %s", c.ID, c.Label)
 		}
 		for _, t := range slices.Sorted(maps.Keys(p.Suggestions)) {
 			if sug := p.Suggestions[t]; len(sug) > 0 {

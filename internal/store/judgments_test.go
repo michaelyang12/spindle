@@ -222,8 +222,18 @@ func TestRenameKeepsEnergyScale(t *testing.T) {
 	if _, err := store.RenameTag(ctx, db, "max", "loudest", "x"); err != nil {
 		t.Fatal(err)
 	}
+	var ve *store.VocabError
+	if _, err := store.RemoveAlias(ctx, db, "max"); !errors.As(err, &ve) || ve.Fix != "spindle vocab add max --kind energy --rank <a free rank>" {
+		t.Fatalf("unalias a renamed tag: %v", err)
+	}
 	if ch, err := store.RetireTag(ctx, db, "loudest", "x"); err != nil || ch.Action != "retired" {
 		t.Fatalf("retire renamed = %+v, %v", ch, err)
+	}
+	all, _ := store.ListVocab(ctx, db, "energy", true)
+	for _, v := range all {
+		if v.Name == "max" && v.ReplacedBy != "" {
+			t.Fatalf("max still points at retired loudest: %+v", v)
+		}
 	}
 }
 
@@ -262,8 +272,20 @@ func TestLegacyNamesAndNormalization(t *testing.T) {
 	if err != nil || tags[0].Name != "lo-fi" {
 		t.Fatalf("legacy name = %+v, %v", tags, err)
 	}
-	if _, err := store.RenameTag(ctx, db, "lo-fi", "lofi", "normalize"); err != nil {
-		t.Fatalf("rename legacy: %v", err)
+	var ve *store.VocabError
+	if _, err := store.AddVocab(ctx, db, "lo fi", "genre", nil, ""); !errors.As(err, &ve) || !strings.Contains(ve.Fix, "vocab rename lo-fi 'lo fi'") {
+		t.Fatalf("shadowing a legacy name: %v", err)
+	}
+	if _, err := store.RenameTag(ctx, db, "lo-fi", "lo fi", "new spelling"); err != nil {
+		t.Fatalf("rename legacy to its own spelling: %v", err)
+	}
+	if tags, err := store.LookupTags(ctx, db, []string{"lo-fi"}); err != nil || tags[0].Name != "lo fi" {
+		t.Fatalf("after respelling = %+v, %v", tags, err)
+	}
+	var n int
+	db.QueryRow(`SELECT count(*) FROM tag_alias WHERE alias = 'hip-hop'`).Scan(&n)
+	if n != 0 {
+		t.Fatal("the hip-hop seed alias survived migration 0006")
 	}
 	if store.NormalizeTag("Cafe\u0301") != "café" {
 		t.Fatalf("NFC = %q", store.NormalizeTag("Cafe\u0301"))

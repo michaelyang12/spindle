@@ -1791,7 +1791,7 @@ func TestVocabMaintenanceAndBatchErrors(t *testing.T) {
 	var ej errorJSON
 	r = e.fail("tag", "add", "track:a", "album:Nothing Here", "artist:Bonobo", "warm", "--reason", "x", "--json")
 	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || len(ej.Problems) != 2 || ej.Problems[0].Where != "argument 1" ||
-		!strings.HasPrefix(ej.Problems[0].Candidates[0], "track:") || !strings.Contains(ej.Problems[0].Fix, "track:<one of the candidate IDs>") ||
+		!strings.HasPrefix(ej.Problems[0].Candidates[0].ID, "track:") || ej.Problems[0].Fix != "" ||
 		ej.Problems[1].Where != "argument 2" || ej.Code != exitNotFound {
 		t.Fatalf("batch subject errors: %s", r.stderr)
 	}

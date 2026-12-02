@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -215,8 +216,9 @@ func rankFree(ctx context.Context, q Querier, rank *int) error {
 	return nil
 }
 
-// nameUse says what name is in the vocabulary: "" (free), "tag", "retired"
-// or "alias"; what is the tag's kind, or the tag an alias resolves to.
+// nameUse says what name is in the vocabulary: "" (free), "tag", "retired",
+// "alias" or "legacy" (an older spelling with "-" or "_" reads the same);
+// what is the tag's kind, the tag an alias resolves to, or the older name.
 func nameUse(ctx context.Context, q Querier, name string) (use, what string, err error) {
 	var kind, retired string
 	err = q.QueryRowContext(ctx, `SELECT kind, coalesce(retired_at, '') FROM tag_vocab WHERE name = ?`, name).Scan(&kind, &retired)
@@ -229,14 +231,23 @@ func nameUse(ctx context.Context, q Querier, name string) (use, what string, err
 		return "", "", err
 	}
 	of, err := lookupString(ctx, q, `SELECT tag FROM tag_alias WHERE alias = ?`, name)
-	if err != nil || of == "" {
+	if err != nil || of != "" {
+		return "alias", of, err
+	}
+	// A name stored before "-" and "_" read as spaces would be shadowed.
+	legacy, err := lookupString(ctx, q, `SELECT name FROM tag_vocab WHERE name <> ?1 AND replace(replace(name, '-', ' '), '_', ' ') = ?1
+		UNION ALL SELECT alias FROM tag_alias WHERE alias <> ?1 AND replace(replace(alias, '-', ' '), '_', ' ') = ?1 LIMIT 1`, name)
+	if err != nil || legacy == "" {
 		return "", "", err
 	}
-	return "alias", of, nil
+	return "legacy", legacy, nil
 }
 
 func nameTaken(name, use, what string) error {
 	switch use {
+	case "legacy":
+		return &VocabError{Msg: fmt.Sprintf("%q is how the older name %q reads now; rename that one instead", name, what),
+			Fix: "spindle vocab rename " + ShellQuote(what) + " " + ShellQuote(name) + " --reason 'new spelling'"}
 	case "alias":
 		return &VocabError{Msg: fmt.Sprintf("%q is already an alias of %q", name, what), Fix: "spindle vocab unalias " + ShellQuote(name)}
 	case "retired":
@@ -291,19 +302,41 @@ func AddAlias(ctx context.Context, db *DB, alias, tag string) (string, error) {
 func RemoveAlias(ctx context.Context, db *DB, alias string) (string, error) {
 	var tag string
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
-		alias, err := storedName(ctx, tx, alias)
-		if err != nil {
+		raw := strings.Join(strings.Fields(strings.ToLower(alias)), " ")
+		if exact, err := lookupString(ctx, tx, `SELECT alias FROM tag_alias WHERE alias = ?`, raw); err != nil {
 			return err
+		} else if exact == "" {
+			if alias, err = storedName(ctx, tx, alias); err != nil {
+				return err
+			}
+		} else {
+			alias = exact
 		}
+		var err error
 		if tag, err = lookupString(ctx, tx, `SELECT tag FROM tag_alias WHERE alias = ?`, alias); err != nil {
 			return err
 		}
 		if tag == "" {
-			if into, err := lookupString(ctx, tx, `SELECT replaced_by FROM tag_vocab WHERE name = ?`, alias); err != nil {
+			var into, kind string
+			var rank sql.NullInt64
+			err := tx.QueryRowContext(ctx, `SELECT coalesce(replaced_by, ''), kind, rank FROM tag_vocab WHERE name = ?`, alias).Scan(&into, &kind, &rank)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
-			} else if into != "" {
-				return &VocabError{Msg: fmt.Sprintf("%q is not an alias but a tag renamed to %q, kept for its judgments", alias, into),
-					Fix: "spindle vocab add " + ShellQuote(alias) + " --kind <kind>"}
+			}
+			if into != "" {
+				fix := "spindle vocab add " + ShellQuote(alias) + " --kind " + kind
+				if rank.Valid {
+					taken, err := lookupString(ctx, tx, `SELECT name FROM tag_vocab WHERE kind = 'energy' AND rank = ? AND retired_at IS NULL`, rank.Int64)
+					if err != nil {
+						return err
+					}
+					if taken == "" {
+						fix += " --rank " + strconv.FormatInt(rank.Int64, 10)
+					} else {
+						fix += " --rank <a free rank>"
+					}
+				}
+				return &VocabError{Msg: fmt.Sprintf("%q is not an alias but a tag renamed to %q, kept for its judgments; reviving it frees it from %q", alias, into, into), Fix: fix}
 			}
 			return &VocabError{Msg: fmt.Sprintf("%q is not an alias", alias), Fix: "spindle vocab ls"}
 		}
@@ -399,6 +432,10 @@ func RenameTag(ctx context.Context, db *DB, old, new, reason string) (VocabChang
 			return err
 		}
 		switch {
+		case use == "legacy" && what == old:
+			use = ""
+		case use == "legacy":
+			return nameTaken(new, use, what)
 		case use == "alias" && what == old:
 			if _, err := tx.ExecContext(ctx, `DELETE FROM tag_alias WHERE alias = ?`, new); err != nil {
 				return err
@@ -499,12 +536,12 @@ func RetireTag(ctx context.Context, db *DB, tag, reason string) (VocabChange, er
 		if _, err := tx.ExecContext(ctx, `DELETE FROM tag_alias WHERE tag = ?`, tag); err != nil {
 			return err
 		}
+		// Old names renamed into the tag stay retired, now without a
+		// replacement (vocab add revives any of them).
+		if _, err := tx.ExecContext(ctx, `UPDATE tag_vocab SET replaced_by = NULL WHERE replaced_by = ?`, tag); err != nil {
+			return err
+		}
 		if used == "" {
-			// Old names renamed into the tag stay retired, now without a
-			// replacement.
-			if _, err := tx.ExecContext(ctx, `UPDATE tag_vocab SET replaced_by = NULL WHERE replaced_by = ?`, tag); err != nil {
-				return err
-			}
 			_, err := tx.ExecContext(ctx, `DELETE FROM tag_vocab WHERE name = ?`, tag)
 			return err
 		}
