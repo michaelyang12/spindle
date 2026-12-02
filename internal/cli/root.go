@@ -50,6 +50,7 @@ type app struct {
 	lastfmAPI       string
 	lastfmInterval  time.Duration
 	httpClient      *http.Client
+	spotifySleep    func(context.Context, time.Duration) error
 	openBrowser     func(string) error
 	goos            string
 	executable      func() (string, error)
@@ -319,6 +320,7 @@ func (a *app) spotifyClient() (*spotify.Client, error) {
 		BaseURL: a.spotifyAPI,
 		HTTP:    a.httpClient,
 		Tokens:  &spotify.TokenStore{Path: a.paths.TokenFile(), Auth: a.auth(cfg)},
+		Sleep:   a.spotifySleep,
 	}, nil
 }
 

@@ -20,6 +20,17 @@ func (s *Server) validURI(uri string) bool {
 
 func (s *Server) changed(p *Playlist) {
 	p.Snapshot = s.NewSnapshot()
+	if s.StaleReads > 0 && p.lagged != nil {
+		p.lagLeft = s.StaleReads
+	}
+}
+
+// beforeChange records the view reads keep serving after a change when
+// StaleReads is set; a stale view already due is kept.
+func (s *Server) beforeChange(p *Playlist) {
+	if s.StaleReads > 0 && p.lagLeft == 0 {
+		p.lagged = &lagView{snapshot: p.Snapshot, items: slices.Clone(p.Items)}
+	}
 }
 
 func (s *Server) addItems(w http.ResponseWriter, r *http.Request, p *Playlist) {
@@ -180,6 +191,7 @@ func (s *Server) changeDetails(w http.ResponseWriter, r *http.Request, id string
 		apiError(w, 403, "Forbidden")
 		return
 	}
+	s.beforeChange(p)
 	var body struct {
 		Name        *string `json:"name"`
 		Description *string `json:"description"`

@@ -321,6 +321,8 @@ func planError(err error) error {
 			code = exitNotFound
 		case errors.As(se.Err, &inv):
 			code = exitUsage
+		case errors.Is(se.Err, plan.ErrStaleRead):
+			code = exitRateLimit
 		}
 		return &cliError{err: se, fix: se.Fix, note: se.Note, code: code}
 	}

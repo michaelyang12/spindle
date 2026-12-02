@@ -345,7 +345,7 @@ refused batch or plan (each with `where`, `error` and its own `fix`).
 | 3 | not found, or a name matched more than one thing, or no database yet (`spindle sync`) |
 | 4 | configuration or login needed, or the account is not allowed |
 | 69 | not available on this platform (`schedule install` on Linux) |
-| 75 | try again later: Spotify asked spindle to back off (the error says until when), Last.fm is rate limiting or down, or another sync or apply is running |
+| 75 | try again later: Spotify asked spindle to back off (the error says until when), Last.fm is rate limiting or down, another sync or apply is running, or `plan check` found Spotify still showing a playlist as it was before the last apply |
 
 After a 429 from Spotify (including `QUOTA_EXCEEDED`, counted per developer
 account), spindle records the back-off and every command that would call

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
@@ -512,6 +513,76 @@ func (a *applier) do(ctx context.Context, r Request) error {
 	return err
 }
 
+// readBackDelays space out re-reads of a changed playlist while Spotify still
+// serves an older snapshot than the last write returned.
+var readBackDelays = []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 30 * time.Second}
+
+func readBackWait() time.Duration {
+	var total time.Duration
+	for _, d := range readBackDelays {
+		total += d
+	}
+	return total
+}
+
+// readBack refreshes a changed playlist's stored copy, reading it again until
+// Spotify serves the snapshot the apply's last write returned. caughtUp is
+// false when it never did; meta is then the stale playlist.
+func (a *applier) readBack(ctx context.Context, pid string) (*spotify.Playlist, bool, error) {
+	want := a.st.Current[pid]
+	return awaitRead(ctx, a.db, a.api, pid, "plan", func(s string) bool { return want != "" && s != want })
+}
+
+// awaitRead refreshes a playlist's stored copy, reading it again while stale
+// says Spotify still serves an outdated snapshot. caughtUp is false when it
+// never moved on; meta is then the stale playlist.
+func awaitRead(ctx context.Context, db *store.DB, api *spotify.Client, pid, source string, stale func(string) bool) (meta *spotify.Playlist, caughtUp bool, err error) {
+	for i := 0; ; i++ {
+		meta, err = syncer.RefreshPlaylist(ctx, db, api, pid, source)
+		if err != nil || !stale(meta.SnapshotID) {
+			return meta, true, err
+		}
+		if i == len(readBackDelays) {
+			return meta, false, nil
+		}
+		if err := api.Pause(ctx, readBackDelays[i]); err != nil {
+			return nil, false, err
+		}
+	}
+}
+
+// replaced maps each playlist an apply wrote to to the snapshots its
+// confirmed writes left behind, and to the latest apply that wrote to it.
+// Snapshot IDs only move forward, so a read showing one of them is stale.
+func replaced(ctx context.Context, db *store.DB) (map[string]map[string]bool, map[string]int64, error) {
+	applies, err := store.PlanApplies(ctx, db)
+	if err != nil {
+		return nil, nil, err
+	}
+	old, latest := map[string]map[string]bool{}, map[string]int64{}
+	for _, l := range applies {
+		st, err := loadState(&l)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, id := range Changed(st, l.Done, "ok") {
+			if old[id] == nil {
+				old[id], latest[id] = map[string]bool{}, l.ID
+			} else if s := st.Current[id]; s != "" {
+				old[id][s] = true
+			}
+			if s := st.Before[id].Snapshot; s != "" {
+				old[id][s] = true
+			}
+		}
+	}
+	return old, latest, nil
+}
+
+// ErrStaleRead means Spotify kept serving a playlist as it was before an
+// apply's writes.
+var ErrStaleRead = errors.New("spotify has not caught up with the last apply")
+
 // finish reads every changed playlist back and records the apply as done.
 func (a *applier) finish(ctx context.Context, hash string) (*Applied, error) {
 	out := &Applied{PlanID: a.planID, Hash: hash, Resumed: a.resumed, Requests: len(a.st.Requests), Warnings: []string{}, Playlists: []AppliedPlaylist{}}
@@ -539,13 +610,20 @@ func (a *applier) finish(ctx context.Context, hash string) (*Applied, error) {
 			out.Playlists = append(out.Playlists, ap)
 			continue
 		}
-		meta, err := syncer.RefreshPlaylist(ctx, a.db, a.api, pid, "plan")
+		meta, caughtUp, err := a.readBack(ctx, pid)
 		if err != nil {
 			var rl *spotify.RateLimitError
 			if errors.As(err, &rl) {
 				err = errors.Join(err, syncer.RecordRateLimit(a.bg, a.db, rl))
 			}
 			return nil, a.fail(fmt.Errorf("every change was made, but reading %s back failed (rerunning plan apply finishes this): %w", a.st.Names[key], err))
+		}
+		if !caughtUp {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("Spotify still shows %s as it was before this apply after waiting %s (its reads can lag its writes); run spindle sync later and compare with spindle show playlist %s",
+				meta.Name, readBackWait(), pid))
+			ap.Name, ap.Snapshot = meta.Name, meta.SnapshotID
+			out.Playlists = append(out.Playlists, ap)
+			continue
 		}
 		if err := store.TagSnapshot(a.bg, a.db, pid, meta.SnapshotID, a.planID); err != nil {
 			return nil, err
