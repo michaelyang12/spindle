@@ -109,7 +109,7 @@ func UpsertPlaylist(ctx context.Context, q execer, p *spotify.Playlist) error {
 			name = excluded.name, description = excluded.description, owner_id = excluded.owner_id,
 			public = excluded.public, collaborative = excluded.collaborative, total = excluded.total,
 			raw = excluded.raw, fetched_at = excluded.fetched_at, removed_at = NULL`,
-		p.ID, p.Name, p.Description, p.Owner.ID, public, boolInt(p.Collaborative), p.Total(), string(p.Raw), Now())
+		p.ID, p.Name, p.Description, p.Owner.ID, public, boolInt(p.Collaborative), p.Total(), playlistRaw(p), Now())
 	return err
 }
 

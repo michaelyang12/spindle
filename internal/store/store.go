@@ -85,7 +85,25 @@ func Open(path string) (*DB, error) {
 		db.Close()
 		return nil, err
 	}
+	compact(db)
 	return &DB{DB: db, Path: path}, nil
+}
+
+// compact runs VACUUM when a migration asked for it by setting the
+// sync_state key compact.pending, after shrinking rows (0008 trims the raw
+// columns): SQLite leaves the pages of shrunken rows sparse rather than free.
+// It is best effort: while another spindle process holds the database, a
+// later open tries again.
+func compact(db *sql.DB) {
+	var pending int
+	if db.QueryRow(`SELECT count(*) FROM sync_state WHERE key = 'compact.pending'`).Scan(&pending) != nil || pending == 0 {
+		return
+	}
+	if _, err := db.Exec(`VACUUM`); err != nil {
+		return
+	}
+	db.Exec(`DELETE FROM sync_state WHERE key = 'compact.pending'`)
+	db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 }
 
 // pingRetry opens the first connection. Switching a brand-new file to WAL

@@ -45,7 +45,7 @@ func UpsertArtist(ctx context.Context, q execer, a *spotify.Artist) error {
 	_, err = q.ExecContext(ctx, `INSERT INTO artists (id, name, name_key, genres, raw, fetched_at) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_key = excluded.name_key, genres = excluded.genres,
 			raw = excluded.raw, fetched_at = excluded.fetched_at`,
-		a.ID, a.Name, Fold(a.Name), string(g), string(a.Raw), Now())
+		a.ID, a.Name, Fold(a.Name), string(g), artistRaw(a), Now())
 	return err
 }
 
@@ -75,7 +75,7 @@ func UpsertAlbum(ctx context.Context, q execer, a *spotify.Album) error {
 			raw = CASE WHEN excluded.is_full >= albums.is_full THEN excluded.raw ELSE albums.raw END,
 			is_full = max(albums.is_full, excluded.is_full),
 			fetched_at = excluded.fetched_at`,
-		a.ID, a.Name, nullString(a.AlbumType), nullString(a.ReleaseDate), a.TotalTracks, full, string(a.Raw), Now())
+		a.ID, a.Name, nullString(a.AlbumType), nullString(a.ReleaseDate), a.TotalTracks, full, albumRaw(a), Now())
 	if err != nil {
 		return err
 	}
@@ -118,7 +118,7 @@ func UpsertTrack(ctx context.Context, q execer, t *spotify.Track) error {
 			disc_number = excluded.disc_number, track_number = excluded.track_number,
 			raw = excluded.raw, fetched_at = excluded.fetched_at`,
 		t.ID, t.Name, Fold(t.Name), nullString(t.Album.ID), t.DurationMS, boolInt(t.Explicit), nullString(t.ExternalIDs.ISRC),
-		t.DiscNumber, t.TrackNumber, string(t.Raw), Now())
+		t.DiscNumber, t.TrackNumber, trackRaw(t), Now())
 	if err != nil {
 		return err
 	}
