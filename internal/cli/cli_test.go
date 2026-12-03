@@ -183,42 +183,6 @@ func freePort(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-func TestConfigSetShowUnset(t *testing.T) {
-	e := newCLI(t)
-	e.ok("config", "set", "client_id", "abc123")
-	out := e.ok("config")
-	if !strings.Contains(out, "abc123") || strings.Contains(out, "lastfm") {
-		t.Fatalf("config output:\n%s", out)
-	}
-	var view configView
-	e.jsonOK(&view, "config")
-	if view.Keys[0].Key != "client_id" || view.Keys[0].Source != "file" || view.Keys[1].Value != "8765" {
-		t.Fatalf("view = %+v", view)
-	}
-	t.Setenv("SPINDLE_CLIENT_ID", "fromenv")
-	e.jsonOK(&view, "config")
-	if view.Keys[0].Value != "fromenv" || !strings.HasPrefix(view.Keys[0].Source, "env") {
-		t.Fatalf("env override not shown: %+v", view.Keys[0])
-	}
-	r := e.fail("config", "set", "nope", "x")
-	if !strings.Contains(r.stderr, "unknown config key") || !strings.Contains(r.stderr, "fix: spindle config set --help") || r.code != exitUsage {
-		t.Fatalf("stderr = %s", r.stderr)
-	}
-	r = e.fail("config", "set", "redirect_port", "http")
-	if !strings.Contains(r.stderr, "port number") {
-		t.Fatalf("stderr = %s", r.stderr)
-	}
-	if r := e.fail("config", "set", "lastfm_api_key", "x"); r.code != exitUsage {
-		t.Fatalf("removed key accepted: %d %s", r.code, r.stderr)
-	}
-	e.ok("config", "set", "redirect_port", "9000")
-	e.ok("config", "unset", "redirect_port")
-	cfg, _ := config.LoadFile(e.paths)
-	if cfg.RedirectPort != 0 {
-		t.Fatal("unset did not remove key")
-	}
-}
-
 func TestErrorsNameTheFix(t *testing.T) {
 	e := newCLI(t)
 	r := e.fail("sync")

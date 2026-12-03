@@ -42,6 +42,7 @@ func DefaultPaths() (Paths, error) {
 
 func (p Paths) ConfigFile() string { return filepath.Join(p.ConfigDir, "config.json") }
 func (p Paths) TokenFile() string  { return filepath.Join(p.ConfigDir, "token.json") }
+func (p Paths) TokenLock() string  { return p.TokenFile() + ".lock" }
 func (p Paths) DBFile() string     { return filepath.Join(p.DataDir, "spindle.db") }
 func (p Paths) BackupDir() string  { return filepath.Join(p.DataDir, "backups") }
 func (p Paths) SyncLock() string   { return filepath.Join(p.DataDir, "sync.lock") }
@@ -52,15 +53,24 @@ type Config struct {
 	RedirectPort int    `json:"redirect_port,omitempty"`
 }
 
+// Key describes one setting.
 type Key struct {
 	Name string
 	Env  string
 	Help string
+	// Type is the JSON type of the key's value: string or integer.
+	Type string
+	// Default is the value used when neither the environment nor
+	// config.json sets the key; nil when there is none.
+	Default any
+	// Secret keys never have their value printed (Entry.Redacted).
+	Secret bool
 }
 
 var Keys = []Key{
-	{Name: "client_id", Env: "SPINDLE_CLIENT_ID", Help: "Client ID of your Spotify developer app"},
-	{Name: "redirect_port", Env: "SPINDLE_REDIRECT_PORT", Help: fmt.Sprintf("Port for the login callback http://127.0.0.1:<port>/callback (default %d)", DefaultRedirectPort)},
+	{Name: "client_id", Env: "SPINDLE_CLIENT_ID", Help: "Client ID of your Spotify developer app", Type: "string"},
+	{Name: "redirect_port", Env: "SPINDLE_REDIRECT_PORT", Help: fmt.Sprintf("Port for the login callback http://127.0.0.1:<port>/callback (default %d)", DefaultRedirectPort),
+		Type: "integer", Default: DefaultRedirectPort},
 }
 
 func LookupKey(name string) (Key, bool) {
