@@ -25,6 +25,23 @@ func addLimitFlag(cmd *cobra.Command, p *int) {
 	cmd.Flags().IntVar(p, "limit", defaultLimit, "maximum rows to show (0 for all)")
 }
 
+// addPageFlags adds --limit (default def, 0 for no cap) and --offset.
+func addPageFlags(cmd *cobra.Command, limit, offset *int, def int) {
+	cmd.Flags().IntVar(limit, "limit", def, "maximum items to list (0 for all)")
+	cmd.Flags().IntVar(offset, "offset", 0, "skip this many items of the ordered list")
+}
+
+// checkPage refuses a negative --limit or --offset.
+func checkPage(cmd *cobra.Command, limit, offset int) error {
+	switch {
+	case limit < 0:
+		return usageError(cmd, fmt.Errorf("--limit must be 0 (no cap) or more, not %d", limit))
+	case offset < 0:
+		return usageError(cmd, fmt.Errorf("--offset must be 0 or more, not %d", offset))
+	}
+	return nil
+}
+
 // writeJSON prints one compact JSON document per command.
 func (a *app) writeJSON(v any) error {
 	return writeJSONTo(a.stdout, v)

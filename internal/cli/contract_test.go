@@ -242,3 +242,28 @@ func TestBareGroupIsUsage(t *testing.T) {
 		t.Fatalf("only %d groups found", groups)
 	}
 }
+
+// matchDoc decodes a match result in tests.
+type matchDoc struct {
+	Status string `json:"status"`
+	Top    *struct {
+		MatchType string    `json:"match_type"`
+		Entity    entityDoc `json:"entity"`
+	} `json:"top"`
+	Candidates struct {
+		Items []struct {
+			Rank      int       `json:"rank"`
+			MatchType string    `json:"match_type"`
+			Source    string    `json:"source"`
+			Entity    entityDoc `json:"entity"`
+		} `json:"items"`
+		Total      int  `json:"total"`
+		NextOffset *int `json:"next_offset"`
+	} `json:"candidates"`
+}
+
+type entityDoc struct {
+	Type, ID, URI, Name string
+	Artists             []struct{ ID, Name string }
+	Album               *struct{ ID, Name string }
+}

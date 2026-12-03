@@ -675,38 +675,36 @@ func TestListeningCommands(t *testing.T) {
 	}
 
 	out = e.ok("find", "maria")
-	if !strings.Contains(out, "track") || !strings.Contains(out, fakespotify.TrackMaria) {
+	if !strings.Contains(out, "track") || !strings.Contains(out, fakespotify.TrackMaria) || !strings.Contains(out, "none: 1 candidate") {
 		t.Fatalf("find maria:\n%s", out)
 	}
-	var found struct {
-		Items []struct {
-			Type string `json:"type"`
-			Name string `json:"name"`
-		} `json:"items"`
-		Total int `json:"total"`
-	}
-	e.jsonOK(&found, "find", "khruangbin", "--type", "artist")
-	if found.Total != 1 || found.Items[0].Type != "artist" {
+	var found matchDoc
+	e.docOK("find", &found, "find", "khruangbin", "--type", "artist")
+	if found.Status != "unique" || found.Candidates.Total != 1 || found.Top.Entity.Type != "artist" {
 		t.Fatalf("find artist = %+v", found)
 	}
-	var credited struct {
-		Items []struct {
-			Artists []struct{ ID, Name string } `json:"artists"`
-			Album   *struct{ ID, Name string }  `json:"album"`
-		} `json:"items"`
-	}
-	e.jsonOK(&credited, "find", "texas", "sun", "--type", "track")
-	if len(credited.Items) == 0 || len(credited.Items[0].Artists) != 2 || credited.Items[0].Artists[1].Name != "Leon Bridges" ||
-		credited.Items[0].Album == nil || credited.Items[0].Album.Name != "Texas Sun" {
-		t.Fatalf("find track credits = %+v", credited)
+	e.docOK("find", &found, "find", "Khruangbin - Texas Sun", "--type", "track")
+	if top := found.Top; top == nil || len(top.Entity.Artists) != 2 || top.Entity.Artists[1].Name != "Leon Bridges" ||
+		top.Entity.Album == nil || top.Entity.Album.Name != "Texas Sun" || top.MatchType != "exact" {
+		t.Fatalf("find track credits = %+v", found)
 	}
 	out = e.ok("find", "texas", "sun")
-	if !strings.Contains(out, "ARTIST") || !strings.Contains(out, "ALBUM") || !strings.Contains(out, "Khruangbin; Leon Bridges") || strings.Contains(out, " / ") {
+	if !strings.Contains(out, "ARTIST") || !strings.Contains(out, "ALBUM") || !strings.Contains(out, "Khruangbin, Leon Bridges") || !strings.Contains(out, "ambiguous:") {
 		t.Fatalf("find table:\n%s", out)
 	}
-	e.jsonOK(&found, "find", "sunday slow")
-	if found.Total != 1 || found.Items[0].Type != "playlist" {
+	e.docOK("find", &found, "find", "sunday slow")
+	if found.Status != "unique" || found.Top.Entity.Type != "playlist" {
 		t.Fatalf("find playlist = %+v", found)
+	}
+	e.docOK("find", &found, "find", "khruangbin", "--limit", "2", "--offset", "1")
+	if len(found.Candidates.Items) != 2 || found.Candidates.Items[0].Rank != 2 || found.Candidates.NextOffset == nil || *found.Candidates.NextOffset != 3 {
+		t.Fatalf("find page = %+v", found.Candidates)
+	}
+	if r := e.fail("find", "x", "--offset", "-1"); r.code != exitUsage {
+		t.Fatalf("negative offset: %s", r.stderr)
+	}
+	if r, ej := e.failJSON("find", "spotify:episode:"+fakespotify.TrackMaria); r.code != exitUsage || ej.Code != "kind_mismatch" {
+		t.Fatalf("episode URI: %s", r.stderr)
 	}
 	if r := e.fail("find", "x", "--type", "podcast"); r.code != exitUsage {
 		t.Fatalf("bad type: %s", r.stderr)
@@ -1020,18 +1018,13 @@ func TestFindAndNotFoundFixes(t *testing.T) {
 	e.login()
 	e.seedLibrary()
 	e.ok("sync")
-	var res struct {
-		Items []struct {
-			ID string `json:"id"`
-		} `json:"items"`
-		Total int `json:"total"`
-	}
-	e.jsonOK(&res, "find", "maria", "--type", "track,Tracks,artist,track")
-	if res.Total != 1 || len(res.Items) != 1 {
+	var res matchDoc
+	e.docOK("find", &res, "find", "maria", "--type", "track,Tracks,artist,track")
+	if res.Candidates.Total != 1 || len(res.Candidates.Items) != 1 {
 		t.Fatalf("repeated types = %+v", res)
 	}
-	e.jsonOK(&res, "find", "khruangbin", "-", "maria")
-	if res.Total == 0 {
+	e.docOK("find", &res, "find", "khruangbin", "-", "maria")
+	if res.Candidates.Total == 0 {
 		t.Fatal("a lone dash stopped find from matching")
 	}
 	r := e.fail("show", "track", "Khruangbin - Nope")
@@ -1242,12 +1235,15 @@ func TestFindPunctuationOnly(t *testing.T) {
 	e.login()
 	e.seedLibrary()
 	e.ok("sync")
-	var res struct {
-		Total int `json:"total"`
+	var res matchDoc
+	e.docOK("find", &res, "find", "!!!")
+	if res.Candidates.Total != 0 {
+		t.Fatalf("punctuation-only query matched %d items", res.Candidates.Total)
 	}
-	e.jsonOK(&res, "find", "!!!")
-	if res.Total != 0 {
-		t.Fatalf("punctuation-only query matched %d items", res.Total)
+	e.exec(`INSERT INTO artists (id, name) VALUES ('0Bang00000000000000000', '!!!')`)
+	e.docOK("find", &res, "find", "!!!")
+	if res.Status != "unique" || res.Top.Entity.Name != "!!!" {
+		t.Fatalf("the band !!! = %+v", res)
 	}
 }
 

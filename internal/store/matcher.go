@@ -164,6 +164,21 @@ func Candidates(ctx context.Context, q Querier, raw string, opts MatchOptions) (
 		}
 	}
 	var out []Scored
+	if parsed.Key == "" {
+		// A name of punctuation only (the band !!!) has an empty key; it
+		// matches the same text, ignoring case and accents.
+		for _, k := range opts.Types {
+			rows, err := entityRows(ctx, q, k, liveOnly(k, `fold(x.name) = fold(?)`), []any{strings.TrimSpace(raw)})
+			if err != nil {
+				return query, nil, err
+			}
+			for _, r := range rows {
+				out = append(out, Scored{Kind: k, ID: r.id, NameKey: "", Result: match.Result{Type: match.Exact, Score: 1, Fields: []string{"name"}},
+					Source: "library", Pref: r.pref, Managed: k == "playlist" && r.pref, Affinity: r.affinity})
+			}
+		}
+		return query, out, nil
+	}
 	for _, k := range opts.Types {
 		rows, err := nameRows(ctx, q, k, parsed)
 		if err != nil {
@@ -301,13 +316,16 @@ func nameRows(ctx context.Context, q Querier, kind string, p match.Query) ([]ent
 	if len(conds) == 0 {
 		return nil, nil
 	}
-	where := "(" + strings.Join(conds, " OR ") + ")"
+	return entityRows(ctx, q, kind, liveOnly(kind, "("+strings.Join(conds, " OR ")+")"), args)
+}
+
+// liveOnly restricts a name search to playlists still in the library; an
+// ID also finds a deleted one.
+func liveOnly(kind, where string) string {
 	if kind == "playlist" {
-		// Names match playlists still in the library; an ID also finds a
-		// deleted one.
-		where = "x.removed_at IS NULL AND " + where
+		return "x.removed_at IS NULL AND " + where
 	}
-	return entityRows(ctx, q, kind, where, args)
+	return where
 }
 
 // Finish ranks candidates by the total order, applies the acceptance rule

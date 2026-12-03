@@ -299,72 +299,64 @@ func move(e store.TopEntry) string {
 
 func (a *app) findCmd() *cobra.Command {
 	var types []string
-	var limit int
+	var limit, offset int
 	cmd := &cobra.Command{
 		Use:   "find <words...>",
-		Short: "Search the local library for tracks, artists, albums and playlists",
-		Long: `Finds items whose name (or artist, album or playlist description) contains
-every word, ignoring case and accents. Only what sync stored is searched: your
-liked songs, saved albums, followed artists, own playlists, plays and top
-items. Tracks are ranked by affinity. Local: it never calls Spotify.
+		Short: "Look up tracks, artists, albums and playlists in the local library",
+		Long: `Looks the words up in the library by the rules of
+docs/contract/matching.md: a Spotify URI, URL or ID matches that item;
+otherwise names compare by match key (case, accents and punctuation
+ignored), a track or album query is also read as "artist - title", and an
+item whose words all start with the query's words is a prefix match. Only
+what sync stored is searched: your liked songs, saved albums, followed
+artists, own playlists, plays and top items. Local: it never calls
+Spotify.
 
-With --json, track rows carry artists ([{id, name}] in credit order) and
-album ({id, name}); album rows carry artists. Match on artists[].name rather
-than detail, which joins the names with ", " for older readers.
-
-exact marks a row that is exactly the query: its name, or for a track or
-album a credited artist and the title in either order ("bonobo - kerala",
-"kerala bonobo"), ignoring case, accents, punctuation and edition suffixes
-such as "- Remastered 2011", but not version words: "Kerala (Live)" is not
-exactly "Kerala". Exact rows come first within their type.`,
+The result is a match: status is unique when one candidate is the best
+match of an accepted kind (id, exact, edition), ambiguous when several tie,
+none otherwise; candidates list every match in rank order. find exits 0
+whatever the status.`,
 		Example: `  spindle find khruangbin
-  spindle find "texas sun" --type track
-  spindle find chill --type playlist`,
+  spindle find "Khruangbin - Texas Sun" --type track
+  spindle find chill --type playlist --json`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			for i, t := range types {
-				t = strings.ToLower(t)
-				if !slices.Contains(store.FindTypes, t) {
-					t = strings.TrimSuffix(t, "s")
-				}
-				if !slices.Contains(store.FindTypes, t) {
-					return usageError(cmd, fmt.Errorf("unknown type %q (types: %s)", types[i], strings.Join(store.FindTypes, ", ")))
-				}
-				types[i] = t
+			if err := checkPage(cmd, limit, offset); err != nil {
+				return err
 			}
-			if len(types) == 0 {
-				types = store.FindTypes
+			var want []string
+			for _, t := range types {
+				n := strings.ToLower(t)
+				if !slices.Contains(store.FindTypes, n) {
+					n = strings.TrimSuffix(n, "s")
+				}
+				if !slices.Contains(store.FindTypes, n) {
+					return usageError(cmd, fmt.Errorf("unknown type %q (types: %s)", t, strings.Join(store.FindTypes, ", ")))
+				}
+				if !slices.Contains(want, n) {
+					want = append(want, n)
+				}
 			}
-			var words []string
-			for _, arg := range args {
-				words = append(words, strings.Fields(arg)...)
+			if len(want) == 0 {
+				want = store.FindTypes
 			}
 			db, err := a.existingDB()
 			if err != nil {
 				return err
 			}
-			const hint = "Add words or --type to narrow the search, or pass --limit N (0 for all)."
-			res, err := store.Find(cmd.Context(), db, words, types, limit, hint)
+			m, err := store.Match(cmd.Context(), db, strings.Join(args, " "), store.MatchOptions{Types: want, Limit: limit, Offset: offset})
 			if err != nil {
 				return err
 			}
 			if a.jsonOut {
-				return a.writeJSON(res)
+				return a.writeDoc("find", m, nil)
 			}
-			rows := make([][]string, len(res.Items))
-			for i, r := range res.Items {
-				album := ""
-				if r.Album != nil {
-					album = r.Album.Name
-				}
-				rows[i] = []string{r.Type, r.ID, r.Name, refNames(r.Artists), album, r.Extra}
-			}
-			a.printRows([]string{"TYPE", "ID", "NAME", "ARTIST", "ALBUM", "DETAIL"}, rows, res.Total, hint)
+			a.printMatch(m)
 			return nil
 		},
 	}
 	cmd.Flags().StringSliceVar(&types, "type", nil, "only these types ("+strings.Join(store.FindTypes, ",")+")")
-	addLimitFlag(cmd, &limit)
+	addPageFlags(cmd, &limit, &offset, defaultLimit)
 	return cmd
 }
 
