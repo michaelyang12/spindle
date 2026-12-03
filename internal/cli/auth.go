@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -20,13 +18,10 @@ func (a *app) authCmd() *cobra.Command {
 	return cmd
 }
 
-type authStatus struct {
-	UserID        string    `json:"user_id"`
-	DisplayName   string    `json:"display_name"`
-	Scopes        []string  `json:"scopes"`
-	MissingScopes []string  `json:"missing_scopes,omitempty"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	TokenFile     string    `json:"token_file"`
+// logoutDoc is urn:spindle:auth.logout:2 data.
+type logoutDoc struct {
+	Removed   bool   `json:"removed"`
+	TokenFile string `json:"token_file"`
 }
 
 func (a *app) authLoginCmd() *cobra.Command {
@@ -38,7 +33,7 @@ func (a *app) authLoginCmd() *cobra.Command {
 		Long: `Opens Spotify's consent page and waits for the redirect to
 http://127.0.0.1:<port>/callback, which must be registered as a redirect URI
 in your Spotify app. The token is saved to token.json (mode 0600) and
-refreshed automatically.`,
+refreshed automatically. The output is the same as spindle auth status.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := a.config()
@@ -70,17 +65,16 @@ refreshed automatically.`,
 			if err := spotify.StoreToken(cmd.Context(), a.paths.TokenFile(), tok); err != nil {
 				return err
 			}
-			if err := a.printAuthStatus(cmd.Context(), "Logged in"); err != nil {
-				// The token is saved; checking it is advisory.
-				e := a.classify(err)
-				fmt.Fprintf(a.stderr, "%s logged in, but checking the account failed: %s\n", a.errColor.yellow("warning:"), e.Message)
-				for _, act := range e.Actions {
-					fmt.Fprintf(a.stderr, "%s %s\n", a.errColor.yellow("note:"), act.Description)
-				}
-				if a.jsonOut {
-					return a.writeJSON(map[string]any{"logged_in": true, "token_file": a.paths.TokenFile(), "warning": e.Message})
-				}
+			// The login is saved; a failed account check is reported in
+			// the document, not as a failure.
+			doc, err := a.checkAuth(cmd.Context(), false, false)
+			if err != nil {
+				return err
 			}
+			if a.jsonOut {
+				return a.writeDoc("auth.status", doc, nil)
+			}
+			a.printAuth(doc, "Logged in")
 			return nil
 		},
 	}
@@ -90,58 +84,28 @@ refreshed automatically.`,
 }
 
 func (a *app) authStatusCmd() *cobra.Command {
-	return &cobra.Command{
+	var force bool
+	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show who is logged in and which scopes were granted",
-		Args:  cobra.NoArgs,
+		Short: "Show the saved login, its scopes, and whether Spotify accepts it",
+		Long: `Reports the saved login and checks it by reading your account from
+Spotify. A refused or expired login is reported, not a failure: the command
+fails only when Spotify asked spindle to back off.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.printAuthStatus(cmd.Context(), "")
+			doc, err := a.checkAuth(cmd.Context(), true, force)
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				return a.writeDoc("auth.status", doc, nil)
+			}
+			a.printAuth(doc, "")
+			return nil
 		},
 	}
-}
-
-func (a *app) printAuthStatus(ctx context.Context, banner string) error {
-	client, err := a.spotifyClient()
-	if err != nil {
-		return err
-	}
-	me, err := client.Me(ctx)
-	if err != nil {
-		return err
-	}
-	tok, err := spotify.LoadToken(a.paths.TokenFile())
-	if err != nil {
-		return err
-	}
-	st := authStatus{
-		UserID:      me.ID,
-		DisplayName: me.DisplayName,
-		Scopes:      strings.Fields(tok.Scope),
-		ExpiresAt:   tok.ExpiresAt,
-		TokenFile:   a.paths.TokenFile(),
-	}
-	for _, s := range spotify.Scopes {
-		if !slices.Contains(st.Scopes, s) {
-			st.MissingScopes = append(st.MissingScopes, s)
-		}
-	}
-	if a.jsonOut {
-		return a.writeJSON(st)
-	}
-	if banner != "" {
-		fmt.Fprintln(a.stdout, a.color.green(banner))
-	}
-	a.printFields(
-		"user", a.color.bold(st.DisplayName)+" "+a.color.dim("("+st.UserID+")"),
-		"scopes", strings.Join(st.Scopes, " "),
-		"missing", a.color.red(strings.Join(st.MissingScopes, " ")),
-		"expires", st.ExpiresAt.Local().Format(time.RFC3339),
-		"token", st.TokenFile,
-	)
-	if len(st.MissingScopes) > 0 {
-		a.warn("some scopes are missing; fix: %s", a.color.command("spindle auth login"))
-	}
-	return nil
+	cmd.Flags().BoolVar(&force, "force", false, "call Spotify even if it recently asked spindle to back off")
+	return cmd
 }
 
 func (a *app) authLogoutCmd() *cobra.Command {
@@ -155,7 +119,7 @@ func (a *app) authLogoutCmd() *cobra.Command {
 				return err
 			}
 			if a.jsonOut {
-				return a.writeJSON(map[string]bool{"removed": removed})
+				return a.writeDoc("auth.logout", logoutDoc{Removed: removed, TokenFile: a.paths.TokenFile()}, nil)
 			}
 			if removed {
 				fmt.Fprintln(a.stdout, "Logged out; token deleted.")

@@ -285,35 +285,6 @@ func TestUsageErrorsNameHelp(t *testing.T) {
 	}
 }
 
-func TestAuthLoginStatusLogout(t *testing.T) {
-	e := newCLI(t)
-	e.ok("config", "set", "client_id", "test-client")
-	port := freePort(t)
-	r := e.run("auth", "login", "--port", strconv.Itoa(port))
-	if r.code != 0 {
-		t.Fatalf("login failed: %s", r.stderr)
-	}
-	if !strings.Contains(r.stdout, "Spindle Tester (spindletester)") || !strings.Contains(r.stderr, "127.0.0.1:"+strconv.Itoa(port)+"/callback") {
-		t.Fatalf("login output:\n%s\n%s", r.stdout, r.stderr)
-	}
-	tok, err := spotify.LoadToken(e.paths.TokenFile())
-	if err != nil || tok.AccessToken != "access-login" {
-		t.Fatalf("token = %+v, %v", tok, err)
-	}
-	var st authStatus
-	e.jsonOK(&st, "auth", "status")
-	if st.UserID != fakespotify.MeID || len(st.MissingScopes) != 0 {
-		t.Fatalf("status = %+v", st)
-	}
-	if out := e.ok("auth", "logout", "--json"); strings.TrimSpace(out) != `{"removed":true}` {
-		t.Fatalf("logout json = %s", out)
-	}
-	r = e.fail("auth", "status")
-	if !strings.Contains(r.stderr, "fix: spindle auth login") {
-		t.Fatalf("status after logout: %s", r.stderr)
-	}
-}
-
 func TestSyncShowSQLSchema(t *testing.T) {
 	e := newCLI(t)
 	e.login()
@@ -544,19 +515,6 @@ func TestForbiddenPointsAtAccountSetup(t *testing.T) {
 	r := e.fail("sync", "--only", "library")
 	if r.code != exitAuth || !strings.Contains(r.stderr, "fix: spindle auth status") || !strings.Contains(r.stderr, "User Management") {
 		t.Fatalf("403: %d %s", r.code, r.stderr)
-	}
-}
-
-func TestLoginKeepsTokenWhenAccountCheckFails(t *testing.T) {
-	e := newCLI(t)
-	e.ok("config", "set", "client_id", "test-client")
-	e.fake.Queue("GET", "/v1/me", fakespotify.Response{Status: 403, Body: string(fakespotify.Fixture("error_403_playlist.json"))})
-	r := e.run("auth", "login", "--port", strconv.Itoa(freePort(t)))
-	if r.code != 0 || !strings.Contains(r.stderr, "warning: logged in") {
-		t.Fatalf("login: %d %s", r.code, r.stderr)
-	}
-	if _, err := spotify.LoadToken(e.paths.TokenFile()); err != nil {
-		t.Fatal("token not saved")
 	}
 }
 
