@@ -185,8 +185,24 @@ func UndoApply(ctx context.Context, db *store.DB, planID int64) (*Plan, []UndoIn
 		return nil, nil, &StateError{Msg: fmt.Sprintf("the playlists plan %d changed already match how they were before it; nothing to undo, so no plan was written", planID),
 			Fix: "spindle plan log --applies"}
 	}
+	p.Ops = joinDeletes(p.Ops)
 	p.Description = fmt.Sprintf("undo plan %d: restore %s to before it", planID, strings.Join(names, ", "))
 	return p, infos, nil
+}
+
+// joinDeletes merges each run of adjacent delete ops into one op listing
+// its playlists, which reads as the single batch apply sends.
+func joinDeletes(ops []Op) []Op {
+	var out []Op
+	for _, o := range ops {
+		if o.Op != "delete" || len(out) == 0 || out[len(out)-1].Op != "delete" {
+			out = append(out, o)
+			continue
+		}
+		last := out[len(out)-1]
+		out[len(out)-1] = Op{Op: "delete", Playlists: append(slices.Clone(last.refs()), o.refs()...)}
+	}
+	return out
 }
 
 // laterApplies returns the applies after planID that changed playlistID,
@@ -245,11 +261,8 @@ func restoreFrom(ctx context.Context, db *store.DB, info store.PlaylistInfo, pla
 	u.FromPlan, u.Later, u.ToSnapshot = planID, []int64{}, b.Snapshot
 	if err == nil && !inLibrary {
 		// Restored first: check refuses other ops on a deleted playlist.
-		op := Op{Op: "restore", Playlist: info.ID}
-		if b.Public != nil && *b.Public {
-			op.Public = b.Public
-		}
-		ops, u.Restore = append([]Op{op}, ops...), true
+		// A delete leaves visibility alone, so the restore does too.
+		ops, u.Restore = append([]Op{{Op: "restore", Playlist: info.ID}}, ops...), true
 	}
 	return ops, u, err
 }

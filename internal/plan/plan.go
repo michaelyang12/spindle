@@ -28,12 +28,14 @@ type Plan struct {
 
 // Op is one change. Playlist is a playlist ID, URI or URL, or the name of
 // a managed playlist (or of one an earlier op creates or renames).
+// Playlists lists several, for a delete of many at once.
 type Op struct {
-	Op          string  `json:"op"`
-	Playlist    string  `json:"playlist,omitempty"`
-	Name        string  `json:"name,omitempty"`
-	Description *string `json:"description,omitempty"`
-	Public      *bool   `json:"public,omitempty"`
+	Op          string   `json:"op"`
+	Playlist    string   `json:"playlist,omitempty"`
+	Playlists   []string `json:"playlists,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	Description *string  `json:"description,omitempty"`
+	Public      *bool    `json:"public,omitempty"`
 	// Tracks keeps an empty list: set to [] empties a playlist.
 	Tracks   []string `json:"tracks,omitzero"`
 	Position *int     `json:"position,omitempty"`
@@ -54,7 +56,7 @@ var fields = map[string][]string{
 	"reorder": {"playlist", "tracks"},
 	"set":     {"playlist", "tracks"},
 	"rename":  {"playlist", "name", "description"},
-	"delete":  {"playlist"},
+	"delete":  {"playlist", "playlists"},
 	"restore": {"playlist", "public"},
 }
 
@@ -62,6 +64,9 @@ func (o Op) present() []string {
 	var f []string
 	if o.Playlist != "" {
 		f = append(f, "playlist")
+	}
+	if o.Playlists != nil {
+		f = append(f, "playlists")
 	}
 	if o.Name != "" {
 		f = append(f, "name")
@@ -85,6 +90,14 @@ func (o Op) present() []string {
 		f = append(f, "all_copies")
 	}
 	return f
+}
+
+// refs is the playlists the op names: Playlists, or Playlist alone.
+func (o Op) refs() []string {
+	if o.Playlists != nil {
+		return o.Playlists
+	}
+	return []string{o.Playlist}
 }
 
 // Problem is one thing wrong with a plan; Op is 1-based, 0 for the whole
@@ -169,6 +182,12 @@ func Parse(data []byte) (*Plan, error) {
 				probs = append(probs, Problem{Op: i + 1, Kind: o.Op, Message: fmt.Sprintf("%s does not take %q (it takes %s)", o.Op, f, strings.Join(allowed, ", "))})
 			}
 		}
+		switch {
+		case o.Playlist != "" && o.Playlists != nil:
+			probs = append(probs, Problem{Op: i + 1, Kind: o.Op, Message: "give playlist (one) or playlists (a list), not both"})
+		case o.Playlists != nil && len(o.Playlists) == 0:
+			probs = append(probs, Problem{Op: i + 1, Kind: o.Op, Message: "playlists is empty; list the playlists to " + o.Op})
+		}
 	}
 	if len(probs) > 0 {
 		return nil, &InvalidPlanError{probs}
@@ -211,8 +230,8 @@ type Before struct {
 
 // Request is one Spotify write. Playlist is a playlist ID, or "new:N" for
 // the playlist op N creates. A delete removes the playlist from the library
-// (making it private first when Private); a restore adds it back (and makes
-// it public when Public). Both are safe to send twice.
+// and leaves its visibility alone; a restore adds it back (and makes it
+// public when Public). Both are safe to send twice.
 type Request struct {
 	Kind        string   `json:"kind"`
 	Playlist    string   `json:"playlist"`
@@ -222,7 +241,6 @@ type Request struct {
 	Name        *string  `json:"name,omitempty"`
 	Description *string  `json:"description,omitempty"`
 	Public      bool     `json:"public,omitempty"`
-	Private     bool     `json:"private,omitempty"`
 }
 
 func isLibrary(r Request) bool { return r.Kind == "delete" || r.Kind == "restore" }
@@ -355,10 +373,11 @@ func (t *target) showFix() string {
 }
 
 type checker struct {
-	db      *store.DB
-	api     *spotify.Client
-	plan    *Plan
-	keys    []string
+	db   *store.DB
+	api  *spotify.Client
+	plan *Plan
+	// keys are each op's playlists: one, or several for a delete.
+	keys    [][]string
 	targets map[string]*target
 	order   []string
 	info    map[string]trackInfo
@@ -483,15 +502,24 @@ func (c *checker) resolve(ctx context.Context) error {
 				}
 			}
 			planNames[store.Fold(o.Name)] = key
-			c.keys = append(c.keys, key)
+			c.keys = append(c.keys, []string{key})
 			c.addTarget(&target{key: key, isNew: true, name: o.Name, public: o.Public, description: o.Description})
 			continue
 		}
-		key, err := c.resolveRef(ctx, i, o.Playlist, planNames)
-		if err != nil {
-			return err
+		var keys []string
+		for _, ref := range o.refs() {
+			key, err := c.resolveRef(ctx, i, ref, planNames)
+			if err != nil {
+				return err
+			}
+			if key != "" && slices.Contains(keys, key) {
+				c.problem(i, fmt.Sprintf("%q is the same playlist as one listed before it (%s); list each once", ref, key), "")
+				continue
+			}
+			keys = append(keys, key)
 		}
-		c.keys = append(c.keys, key)
+		c.keys = append(c.keys, keys)
+		key := keys[0]
 		if o.Op == "rename" && strings.TrimSpace(o.Name) != "" && key != "" {
 			if err := c.checkRename(ctx, i, key, o.Name, planNames); err != nil {
 				return err
@@ -753,10 +781,18 @@ func joinInts(xs []int) string {
 }
 
 func (c *checker) simulate(i int, o Op) {
-	t := c.targets[c.keys[i]]
-	if t == nil || c.skip[i] {
+	if c.skip[i] {
 		return
 	}
+	for _, key := range c.keys[i] {
+		if t := c.targets[key]; t != nil {
+			c.simulateOn(i, o, t)
+		}
+	}
+}
+
+// simulateOn applies op i to one of its playlists.
+func (c *checker) simulateOn(i int, o Op, t *target) {
 	if t.removed && o.Op != "restore" {
 		c.problem(i, fmt.Sprintf("%s (%s) is not in your library at this op (it was deleted); a restore op before this one brings it back", t.name, t.id), "")
 		return
@@ -801,19 +837,20 @@ func (c *checker) simulate(i int, o Op) {
 			c.problem(i, "a plan cannot delete a playlist it creates; leave out the create", "")
 			return
 		}
-		// Unknown visibility counts as public: making it private first
-		// is harmless.
-		c.request(t, Request{Kind: "delete", Private: t.public == nil || *t.public})
-		f := false
-		t.removed, t.public = true, &f
+		c.request(t, Request{Kind: "delete"})
+		t.removed = true
 	case "restore":
 		if !t.removed {
 			c.problem(i, fmt.Sprintf("%s (%s) is in your library at this op; restore brings back a deleted playlist", t.name, t.id), "")
 			return
 		}
+		// Visibility stays as it was unless public asks to make it public.
 		public := o.Public != nil && *o.Public
 		c.request(t, Request{Kind: "restore", Public: public})
-		t.removed, t.public = false, &public
+		t.removed = false
+		if public {
+			t.public = &public
+		}
 	}
 }
 
@@ -1084,7 +1121,7 @@ func (c *checker) record(ctx context.Context, file string) (*Checked, error) {
 		pc.Restored = t.wasRemoved && !t.removed
 		if t.isNew || pc.Restored {
 			pc.Public = t.public
-			if pc.Public == nil {
+			if pc.Public == nil && t.isNew {
 				f := false
 				pc.Public = &f
 			}

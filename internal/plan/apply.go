@@ -514,9 +514,8 @@ func (a *applier) do(ctx context.Context, r Request) error {
 
 // setInLibrary sends the n delete (or restore) requests from start
 // together: one library request for up to spotify.MaxLibraryURIs
-// playlists. A delete first makes each public playlist private, so its
-// link stops opening for others; a restore makes those asked public again
-// afterwards. Spotify has no real delete: a removed playlist still exists,
+// playlists. A restore makes those asked public afterwards. Spotify has no
+// real delete: a removed playlist still exists, keeping its visibility,
 // which is what lets a restore bring it back. Every step is safe to repeat,
 // so a stopped batch is resent whole.
 func (a *applier) setInLibrary(ctx context.Context, start, n int) error {
@@ -526,27 +525,18 @@ func (a *applier) setInLibrary(ctx context.Context, start, n int) error {
 	for i, r := range group {
 		uris[i] = spotify.PlaylistURI(a.id(r.Playlist))
 	}
-	setPublic := func(id string, public bool) error {
-		return a.api.ChangeDetails(ctx, id, nil, nil, &public)
-	}
-	if !in {
-		for _, r := range group {
-			if r.Private {
-				if err := setPublic(a.id(r.Playlist), false); err != nil {
-					return err
-				}
-			}
-		}
-		if err := a.api.RemoveFromLibrary(ctx, uris); err != nil {
+	if in {
+		if err := a.api.SaveToLibrary(ctx, uris); err != nil {
 			return err
 		}
-	} else if err := a.api.SaveToLibrary(ctx, uris); err != nil {
+	} else if err := a.api.RemoveFromLibrary(ctx, uris); err != nil {
 		return err
 	}
 	for _, r := range group {
 		id := a.id(r.Playlist)
 		if in && r.Public {
-			if err := setPublic(id, true); err != nil {
+			public := true
+			if err := a.api.ChangeDetails(ctx, id, nil, nil, &public); err != nil {
 				return err
 			}
 			// Later requests on it (a set after an undo's restore) need
@@ -662,12 +652,26 @@ func replaced(ctx context.Context, db *store.DB) (map[string]map[string]bool, ma
 			} else if s := st.Current[id]; s != "" {
 				old[id][s] = true
 			}
-			if s := st.Before[id].Snapshot; s != "" {
+			if s := st.Before[id].Snapshot; s != "" && !keepsSnapshot(st, id) {
 				old[id][s] = true
 			}
 		}
 	}
 	return old, latest, nil
+}
+
+// keepsSnapshot reports whether every request on the playlist leaves its
+// snapshot as it was: a delete, or a restore that does not make it public,
+// changes only the user's library. Its snapshot from before is then still
+// current, not a stale read.
+func keepsSnapshot(st *State, id string) bool {
+	return !slices.ContainsFunc(st.Requests, func(r Request) bool {
+		pid := r.Playlist
+		if c := st.Created[pid]; c != "" {
+			pid = c
+		}
+		return pid == id && r.Kind != "delete" && (r.Kind != "restore" || r.Public)
+	})
 }
 
 // ErrStaleRead means Spotify kept serving a playlist as it was before an

@@ -24,11 +24,11 @@ Undo
 - `undo --plan <id>`: any apply; lists later applies that changed the same playlists (`later_applies`; their changes are lost too, and the diff shows it). Whether that warns or refuses is laterPolicy in internal/plan/undo.go.
 - Undo is itself an apply, so undoing an undo redoes.
 
-Delete and restore ops: `{"op": "delete", "playlist": "<ID or exact name>"}`, `{"op": "restore", "playlist": "<ID>", "public": true}`
+Delete and restore ops: `{"op": "delete", "playlist": "<ID or exact name>"}` or `{"op": "delete", "playlists": [...]}`, `{"op": "restore", "playlist": "<ID>", "public": true}`
 - Managed playlists only. Ops after a delete on the same playlist are refused unless a restore comes first; a plan cannot delete a playlist it creates. A deleted playlist resolves by ID only (names resolve over library playlists).
-- Apply (one request each, safe to repeat): delete = PUT /playlists/{id} {"public": false} when public or unknown, then DELETE /me/library?uris=spotify:playlist:<id>; restore = PUT /me/library, then public true if asked. Unfollow (DELETE /playlists/{id}/followers) was removed in Spotify's February 2026 changes. Needs the user-library-modify scope (added to spindle's scopes; one more `spindle auth login`).
+- Apply (safe to repeat): consecutive deletes = one DELETE /me/library?uris=spotify:playlist:<id>,... per 40 playlists, visibility left alone (spindle no longer makes a playlist private first); restore = PUT /me/library the same way, then public true if asked. Unfollow (DELETE /playlists/{id}/followers) was removed in Spotify's February 2026 changes. Needs the user-library-modify scope (added to spindle's scopes; one more `spindle auth login`).
 - After: playlists.removed_at set; the row and items stay so tags, notes and undo still work. Sync keeps it removed (not listed); a by-ID refresh no longer clears removed_at, only a library listing, a create or a restore does.
-- before records public and removed. Undo of a delete: restore (public as before), then set/rename if needed. Undo of a create or a restore: delete. Spotify's Recover playlists page (90 days) is the backstop.
+- before records public and removed. Undo of a delete: restore (visibility untouched), then set/rename if needed. Undo of a create or a restore: delete. Spotify's Recover playlists page (90 days) is the backstop.
 - fakespotify: /me/library PUT and DELETE for playlists; unfollowed playlists leave GET /me/playlists but still read by ID.
 
 Migration 0009

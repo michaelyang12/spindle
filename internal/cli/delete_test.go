@@ -27,9 +27,9 @@ func (e *cliEnv) storedRemoved(id string) bool {
 	return info.RemovedAt != ""
 }
 
-// A delete makes the playlist private and takes it out of the library; the
+// A delete takes the playlist out of the library and leaves it public; the
 // row and its tracks stay, later ops on it are refused, undo restores it
-// (public again, same tracks), and a sync keeps it out while deleted.
+// (same tracks, still public), and a sync keeps it out while deleted.
 func TestPlanDeleteRestoreUndo(t *testing.T) {
 	e := managedSunday(t)
 	e.fake.Lock()
@@ -44,10 +44,11 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 		{"op": "delete", "playlist": "Fresh"},
 		{"op": "restore", "playlist": sundayID, "public": true},
 		{"op": "restore", "playlist": sundayID},
+		{"op": "delete", "playlists": []string{sundayID, "Sunday Slow"}},
 	}})
 	probs := strings.Join(e.planErrors(bad), "\n")
 	for _, want := range []string{"op 2 (add): Sunday Slow", "not in your library at this op", "op 4 (delete): a plan cannot delete a playlist it creates",
-		"op 6 (restore): Sunday Slow", "is in your library at this op"} {
+		"op 6 (restore): Sunday Slow", "is in your library at this op", "op 7 (delete): \"Sunday Slow\" is the same playlist as one listed before it"} {
 		if !strings.Contains(probs, want) {
 			t.Fatalf("problems lack %q:\n%s", want, probs)
 		}
@@ -59,12 +60,12 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 	if pc := checked.Playlists[0]; !pc.Deleted || pc.Requests != 1 || pc.After != len(start) {
 		t.Fatalf("check = %+v", checked)
 	}
-	if text := e.ok("plan", "check", del); !strings.Contains(text, "(deleted: removed from your library, made private)") {
+	if text := e.ok("plan", "check", del); !strings.Contains(text, "(deleted: removed from your library)") {
 		t.Fatalf("check text:\n%s", text)
 	}
 	var app plan.Applied
 	e.jsonOK(&app, "plan", "apply", del)
-	if gone, public := e.fakeLibraryState(sundayID); !gone || public {
+	if gone, public := e.fakeLibraryState(sundayID); !gone || !public {
 		t.Fatalf("after delete: unfollowed %v public %v", gone, public)
 	}
 	if !e.storedRemoved(sundayID) {
@@ -85,7 +86,7 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 	var undone undoJSON
 	e.jsonOK(&undone, "undo", sundayID, "-o", undoPath)
 	ops := undone.Plan.Ops
-	if u := undone.Playlists[0]; !u.Restore || u.Delete || len(ops) != 1 || ops[0].Op != "restore" || ops[0].Public == nil || !*ops[0].Public {
+	if u := undone.Playlists[0]; !u.Restore || u.Delete || len(ops) != 1 || ops[0].Op != "restore" || ops[0].Public != nil {
 		t.Fatalf("undo delete = %+v", undone)
 	}
 	e.ok("plan", "check", undoPath)
@@ -106,9 +107,8 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 	}
 }
 
-// A delete that stops after making the playlist private resumes: the
-// snapshot moved but the tracks did not, and a 5xx may have gone through,
-// so the delete is sent again (it is safe to repeat).
+// A delete that stops on a 5xx resumes: the 5xx may have gone through, so
+// the delete is sent again (it is safe to repeat).
 func TestPlanDeleteResumes(t *testing.T) {
 	e := managedSunday(t)
 	e.fake.Lock()
@@ -119,7 +119,7 @@ func TestPlanDeleteResumes(t *testing.T) {
 	e.ok("plan", "check", del)
 	e.fake.Queue("DELETE", "/v1/me/library", fakespotify.Response{Status: 502, Body: `{"error":{"status":502,"message":"Bad gateway"}}`})
 	e.fail("plan", "apply", del)
-	if gone, public := e.fakeLibraryState(sundayID); gone || public {
+	if gone, public := e.fakeLibraryState(sundayID); gone || !public {
 		t.Fatalf("after the stop: unfollowed %v public %v", gone, public)
 	}
 	var app plan.Applied
@@ -129,10 +129,10 @@ func TestPlanDeleteResumes(t *testing.T) {
 	}
 }
 
-// Deleting many playlists costs a few requests, not several per playlist:
-// check and apply read metadata from the playlist list (50 a request),
-// library removals go 40 a request, and deleted playlists are not read
-// back. Undo restores them the same way.
+// Deleting many playlists in one op costs a few requests, none per
+// playlist: check and apply read metadata from the playlist list (50 a
+// request), library removals go 40 a request, visibility is left alone, and
+// deleted playlists are not read back. Undo restores them the same way.
 func TestPlanDeleteManyIsBatched(t *testing.T) {
 	e := newCLI(t)
 	e.login()
@@ -148,11 +148,7 @@ func TestPlanDeleteManyIsBatched(t *testing.T) {
 	e.fake.Unlock()
 	e.ok("sync")
 	e.ok(append([]string{"playlist", "manage"}, ids...)...)
-	var ops []map[string]any
-	for _, id := range ids {
-		ops = append(ops, map[string]any{"op": "delete", "playlist": id})
-	}
-	del := e.writePlan("delete.json", map[string]any{"ops": ops})
+	del := e.writePlan("delete.json", map[string]any{"ops": []map[string]any{{"op": "delete", "playlists": ids}}})
 
 	before := len(e.fake.RequestLog())
 	e.ok("plan", "check", del)
@@ -168,15 +164,14 @@ func TestPlanDeleteManyIsBatched(t *testing.T) {
 		}
 		return n
 	}
-	// Per playlist only the PUT making it private remains.
 	if got := count("GET /v1/playlists/"); got != 0 {
 		t.Fatalf("%d single-playlist reads:\n%s", got, strings.Join(reqs, "\n"))
 	}
-	if count("DELETE /v1/me/library") != 2 || count("PUT /v1/playlists/") != 45 || count("GET /v1/me/playlists") > 4 {
+	if count("DELETE /v1/me/library") != 2 || count("PUT /v1/playlists/") != 0 || count("GET /v1/me/playlists") > 4 {
 		t.Fatalf("requests:\n%s", strings.Join(reqs, "\n"))
 	}
 	t.Logf("check + apply of 45 deletes: %d requests", len(reqs))
-	if len(reqs) > 45+2+4 {
+	if len(reqs) > 2+4 {
 		t.Fatalf("%d requests for 45 deletes", len(reqs))
 	}
 	for _, p := range app.Playlists {
@@ -185,19 +180,23 @@ func TestPlanDeleteManyIsBatched(t *testing.T) {
 		}
 	}
 	for _, id := range []string{ids[0], ids[44]} {
-		if gone, public := e.fakeLibraryState(id); !gone || public || !e.storedRemoved(id) {
+		if gone, public := e.fakeLibraryState(id); !gone || !public || !e.storedRemoved(id) {
 			t.Fatalf("%s after delete: unfollowed %v public %v", id, gone, public)
 		}
 	}
 
 	undoPath := t.TempDir() + "/undo.json"
 	before = len(e.fake.RequestLog())
-	e.ok("undo", "--plan", strconv.FormatInt(app.PlanID, 10), "-o", undoPath)
+	var undone undoJSON
+	e.jsonOK(&undone, "undo", "--plan", strconv.FormatInt(app.PlanID, 10), "-o", undoPath)
+	if len(undone.Plan.Ops) != 45 {
+		t.Fatalf("undo ops = %+v", undone.Plan.Ops)
+	}
 	e.ok("plan", "check", undoPath)
 	e.ok("plan", "apply", undoPath)
 	reqs = e.fake.RequestLog()[before:]
 	t.Logf("undo + check + apply of 45 restores: %d requests", len(reqs))
-	if count("PUT /v1/me/library") != 2 || count("PUT /v1/playlists/") != 45 {
+	if count("PUT /v1/me/library") != 2 || count("PUT /v1/playlists/") != 0 {
 		t.Fatalf("undo requests:\n%s", strings.Join(reqs, "\n"))
 	}
 	for _, id := range []string{ids[0], ids[44]} {
@@ -225,4 +224,41 @@ func TestPlanCheckRespectsCatalogBackoff(t *testing.T) {
 	stored := e.writePlan("stored.json", map[string]any{"ops": []map[string]any{{"op": "rename", "playlist": sundayID, "name": "Sunday Slower"}}})
 	e.ok("plan", "check", stored)
 	e.ok("plan", "check", add, "--force")
+}
+
+// A delete op names one playlist or a list, not both and not an empty list.
+func TestPlanDeleteShape(t *testing.T) {
+	e := managedSunday(t)
+	bad := e.writePlan("bad.json", map[string]any{"ops": []map[string]any{
+		{"op": "delete", "playlist": sundayID, "playlists": []string{sundayID}},
+		{"op": "delete", "playlists": []string{}},
+		{"op": "restore", "playlists": []string{sundayID}},
+	}})
+	probs := strings.Join(e.planErrors(bad), "\n")
+	for _, want := range []string{"op 1 (delete): give playlist (one) or playlists (a list), not both", "op 2 (delete): playlists is empty",
+		`op 3 (restore): restore does not take "playlists"`} {
+		if !strings.Contains(probs, want) {
+			t.Fatalf("problems lack %q:\n%s", want, probs)
+		}
+	}
+}
+
+// A restore leaves a private playlist private unless it asks for public.
+func TestPlanRestorePublic(t *testing.T) {
+	e := managedSunday(t)
+	e.fake.Lock()
+	e.fake.Playlist(sundayID).Public = false
+	e.fake.Unlock()
+	e.ok("sync")
+	del := e.writePlan("delete.json", map[string]any{"ops": []map[string]any{{"op": "delete", "playlists": []string{sundayID}}}})
+	e.ok("plan", "check", del)
+	e.ok("plan", "apply", del)
+	res := e.writePlan("restore.json", map[string]any{"ops": []map[string]any{{"op": "restore", "playlist": sundayID, "public": true}}})
+	if text := e.ok("plan", "check", res); !strings.Contains(text, "(restored to your library, public)") {
+		t.Fatalf("check text:\n%s", text)
+	}
+	e.ok("plan", "apply", res)
+	if gone, public := e.fakeLibraryState(sundayID); gone || !public {
+		t.Fatalf("after restore: unfollowed %v public %v", gone, public)
+	}
 }

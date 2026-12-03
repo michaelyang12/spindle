@@ -209,12 +209,14 @@ Its matches carry `artists` and `album` in the same shape as `find`.
      to the playlist by its new name.
    - Splitting a playlist: `create` the new one with its tracks, then
      `remove` them from the old one.
-   - `delete` retires a playlist: it leaves the user's library and is made
-     private, as deleting it in the app does. Spotify keeps it, so `restore`
-     (by ID), `spindle undo`, or Recover playlists in the user's Spotify
-     account settings (90 days) bring it back. Before deleting, check that
-     tracks the user wants to keep are in another playlist (`spindle sql`
-     over playlist_current).
+   - `delete` retires playlists: they leave the user's library, as deleting
+     them in the app does, and keep their visibility. Put every playlist to
+     delete in one op, `{"op": "delete", "playlists": ["<ID>", ...]}` (or
+     `"playlist"` for one): apply sends 40 to a request. Spotify keeps them,
+     so `restore` (by ID), `spindle undo`, or Recover playlists in the user's
+     Spotify account settings (90 days) bring them back. Before deleting,
+     check that tracks the user wants to keep are in another playlist
+     (`spindle sql` over playlist_current).
 4. Acting on `audit`: duplicates in one playlist go with a `set` op; for the
    same song from different releases, ask which version to keep. Liked songs
    in no playlist: offer to add them to a playlist or build one from them.

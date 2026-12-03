@@ -57,14 +57,16 @@ Ops run in order, each against the playlist as the earlier ops left it.
   set the playlist's entries with each track once; a re-added copy gets a
   new added date.
 - rename: a new name, description, or both.
-- delete: removes the playlist from your library, as deleting it in the
-  Spotify app does. Spotify has no real delete: the playlist is made
-  private first, so its link stops working for others, and it can be
-  brought back (restore, spindle undo, or Recover playlists in your Spotify
-  account settings for 90 days). Later ops cannot change it; a plan cannot
-  delete a playlist it creates.
+- delete: removes playlists from your library, as deleting them in the
+  Spotify app does: "playlist" for one, or "playlists": [...] for many.
+  Deletes go to Spotify 40 to a request, so list them in one op. Spotify
+  has no real delete: the playlist keeps existing with its visibility (a
+  public one still opens from its link) and can be brought back (restore,
+  spindle undo, or Recover playlists in your Spotify account settings for
+  90 days). Later ops cannot change it; a plan cannot delete a playlist it
+  creates.
 - restore: adds a deleted playlist back to your library, by ID, with its
-  tracks; public (default false) makes it public again.`
+  tracks and visibility; "public": true also makes it public.`
 
 func (a *app) playlistCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -401,13 +403,16 @@ func (a *app) printCheck(res *plan.Checked, limit int) {
 			}
 			fmt.Fprintf(a.stdout, "%s  %s\n", s.bold(pc.Name), s.cyan("(new, "+vis+")"))
 		case pc.Deleted:
-			fmt.Fprintf(a.stdout, "%s  %s  %s\n", s.bold(pc.Name), s.dim(pc.ID), s.red("(deleted: removed from your library, made private)"))
+			fmt.Fprintf(a.stdout, "%s  %s  %s\n", s.bold(pc.Name), s.dim(pc.ID), s.red("(deleted: removed from your library)"))
 		case pc.Restored:
-			vis := "private"
-			if pc.Public != nil && *pc.Public {
-				vis = "public"
+			label := "(restored to your library)"
+			if pc.Public != nil {
+				label = "(restored to your library, private)"
+				if *pc.Public {
+					label = "(restored to your library, public)"
+				}
 			}
-			fmt.Fprintf(a.stdout, "%s  %s  %s\n", s.bold(pc.Name), s.dim(pc.ID), s.cyan("(restored to your library, "+vis+")"))
+			fmt.Fprintf(a.stdout, "%s  %s  %s\n", s.bold(pc.Name), s.dim(pc.ID), s.cyan(label))
 		default:
 			fmt.Fprintf(a.stdout, "%s  %s\n", s.bold(pc.Name), s.dim(pc.ID))
 		}
