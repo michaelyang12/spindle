@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -103,17 +104,29 @@ func Execute(docs Docs) int {
 	return a.run(ctx, os.Args[1:])
 }
 
-func (a *app) run(ctx context.Context, args []string) int {
-	root := a.rootCmd()
-	// Errors cobra raises before parsing flags must honour --json too.
+// jsonFlag reads --json from args as pflag will: every spelling of a bool
+// it accepts ("--json", "--json=1", "--json=True", "--json=f", ...), the
+// last one winning, up to "--". A value pflag will refuse changes nothing.
+func jsonFlag(args []string, current bool) bool {
 	for _, arg := range args {
 		if arg == "--" {
 			break
 		}
-		if arg == "--json" || arg == "--json=true" {
-			a.jsonOut = true
+		if arg == "--json" {
+			current = true
+		} else if v, ok := strings.CutPrefix(arg, "--json="); ok {
+			if b, err := strconv.ParseBool(v); err == nil {
+				current = b
+			}
 		}
 	}
+	return current
+}
+
+func (a *app) run(ctx context.Context, args []string) int {
+	root := a.rootCmd()
+	// Errors cobra raises before parsing flags must honour --json too.
+	a.jsonOut = jsonFlag(args, a.jsonOut)
 	if err := commandFirst(root, args); err != nil {
 		return a.printError(err, root.CommandPath())
 	}

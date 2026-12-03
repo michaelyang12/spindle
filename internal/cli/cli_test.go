@@ -248,6 +248,59 @@ func TestJSONErrorsBeforeFlagParsing(t *testing.T) {
 	}
 }
 
+// TestJSONErrorsEverySpelling: every bool spelling pflag accepts turns
+// --json on (or off) for every error, wherever it sits among the args.
+func TestJSONErrorsEverySpelling(t *testing.T) {
+	e := newCLI(t)
+	for _, spelling := range []string{"--json", "--json=true", "--json=1", "--json=t", "--json=T", "--json=TRUE", "--json=True"} {
+		for _, args := range [][]string{
+			{"find", spelling, "foo", "--limit", "x"},
+			{"find", "foo", "--limit", "x", spelling},
+			{spelling, "find", "foo"},
+			{"bogus", spelling},
+		} {
+			r := e.fail(args...)
+			var ej errorJSON
+			if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || ej.Code != exitUsage {
+				t.Errorf("%v: exit %d, stderr not JSON: %q", args, r.code, r.stderr)
+			}
+		}
+	}
+	for _, spelling := range []string{"--json=false", "--json=0", "--json=f", "--json=F", "--json=FALSE", "--json=False"} {
+		for _, args := range [][]string{
+			{"find", "--json", spelling, "foo", "--limit", "x"},
+			{"find", "foo", "--limit", "x", "--json", spelling},
+		} {
+			r := e.fail(args...)
+			if r.code != exitUsage || !strings.HasPrefix(r.stderr, "error:") {
+				t.Errorf("%v: exit %d, want a text error: %q", args, r.code, r.stderr)
+			}
+		}
+	}
+}
+
+func TestJSONFlagPrescan(t *testing.T) {
+	cases := []struct {
+		args []string
+		want bool
+	}{
+		{nil, false},
+		{[]string{"find", "--json"}, true},
+		{[]string{"find", "--json=1"}, true},
+		{[]string{"find", "--json=True"}, true},
+		{[]string{"find", "--json", "--json=0"}, false},
+		{[]string{"find", "--json=f", "--json"}, true},
+		{[]string{"find", "--json=maybe"}, false},
+		{[]string{"find", "--", "--json"}, false},
+		{[]string{"find", "--jsonx"}, false},
+	}
+	for _, c := range cases {
+		if got := jsonFlag(c.args, false); got != c.want {
+			t.Errorf("jsonFlag(%q) = %v, want %v", c.args, got, c.want)
+		}
+	}
+}
+
 func TestUsageErrorsNameHelp(t *testing.T) {
 	e := newCLI(t)
 	cases := map[string][]string{
