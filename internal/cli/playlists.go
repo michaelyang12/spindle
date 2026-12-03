@@ -422,8 +422,14 @@ func (a *app) printCheck(res *plan.Checked, limit int) {
 		if pc.Description != nil {
 			fmt.Fprintf(a.stdout, "  %s %q\n", s.yellow("description:"), *pc.Description)
 		}
-		if pc.Deleted && len(pc.Added)+len(pc.Removed)+pc.Moves == 0 {
-			fmt.Fprintln(a.stdout, s.dim(fmt.Sprintf("  keeps its %s; %s", plural(pc.After, "track", "tracks"), plural(pc.Requests, "request", "requests"))))
+		// Deletes and restores go to Spotify together and count only in
+		// the total.
+		if (pc.Deleted || pc.Restored) && len(pc.Added)+len(pc.Removed)+pc.Moves == 0 {
+			line := "  keeps its " + plural(pc.After, "track", "tracks")
+			if pc.Requests > 0 {
+				line += "; " + plural(pc.Requests, "request", "requests")
+			}
+			fmt.Fprintln(a.stdout, s.dim(line))
 			continue
 		}
 		summary := fmt.Sprintf("  %d -> %s: %d added, %d removed", pc.Before, plural(pc.After, "track", "tracks"), len(pc.Added), len(pc.Removed))

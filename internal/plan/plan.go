@@ -259,6 +259,17 @@ func LibraryRun(reqs []Request, i int) int {
 	return n
 }
 
+// Calls is how many Spotify requests apply sends for reqs: one per request,
+// except that each run of consecutive deletes (or restores) goes as one
+// request per spotify.MaxLibraryURIs playlists.
+func Calls(reqs []Request) int {
+	n := 0
+	for i := 0; i < len(reqs); i += LibraryRun(reqs, i) {
+		n++
+	}
+	return n
+}
+
 // State is what a check hands to apply, kept in plan_log.
 type State struct {
 	Before   map[string]Before   `json:"before"`
@@ -299,7 +310,10 @@ type PlaylistChange struct {
 	Added       []Entry `json:"added"`
 	Removed     []Entry `json:"removed"`
 	Moves       int     `json:"moves"`
-	Requests    int     `json:"requests"`
+	// Requests counts the requests that change its tracks or details. A
+	// delete or restore is sent together with others and counted only in
+	// Checked.Requests.
+	Requests int `json:"requests"`
 	// Deleted: the plan leaves it out of the library; Restored: the plan
 	// brings it back from being deleted.
 	Deleted  bool `json:"deleted,omitempty"`
@@ -313,8 +327,9 @@ type Checked struct {
 	CheckID     int64            `json:"check_id"`
 	Description string           `json:"description,omitempty"`
 	Playlists   []PlaylistChange `json:"playlists"`
-	Requests    int              `json:"requests"`
-	Warnings    []string         `json:"warnings"`
+	// Requests is how many Spotify requests apply will send (see Calls).
+	Requests int      `json:"requests"`
+	Warnings []string `json:"warnings"`
 }
 
 // MaxLookups caps Spotify track lookups for one check (tracks a plan adds
@@ -346,7 +361,9 @@ type target struct {
 	renamedFrom string
 	description *string
 	moves       int
-	reqs        int
+	// reqs counts its own requests; deletes and restores are not, as they
+	// go to Spotify together with other playlists'.
+	reqs int
 	// missing counts entries without an item, which shift positions.
 	missing int
 	// named maps names the plan used for it to an op that used them.
@@ -759,7 +776,9 @@ func (c *checker) entry(pos int, u string) Entry {
 func (c *checker) request(t *target, r Request) {
 	r.Playlist = t.key
 	c.reqs = append(c.reqs, r)
-	t.reqs++
+	if !isLibrary(r) {
+		t.reqs++
+	}
 }
 
 func positions(items []item, u string) []int {
@@ -1107,7 +1126,7 @@ func (c *checker) labels(uris []string) string {
 func (c *checker) record(ctx context.Context, file string) (*Checked, error) {
 	st := State{Before: map[string]Before{}, Requests: c.reqs, Expected: map[string][]string{}, Names: map[string]string{},
 		Created: map[string]string{}, Current: map[string]string{}, Missing: map[string]int{}}
-	out := &Checked{File: file, Hash: c.plan.Hash(), Description: c.plan.Description, Requests: len(c.reqs), Warnings: c.warns, Playlists: []PlaylistChange{}}
+	out := &Checked{File: file, Hash: c.plan.Hash(), Description: c.plan.Description, Requests: Calls(c.reqs), Warnings: c.warns, Playlists: []PlaylistChange{}}
 	if out.Warnings == nil {
 		out.Warnings = []string{}
 	}
@@ -1150,8 +1169,8 @@ func (c *checker) record(ctx context.Context, file string) (*Checked, error) {
 	switch {
 	case len(c.reqs) == 0:
 		out.Warnings = append(out.Warnings, "the plan changes nothing")
-	case len(c.reqs) > manyRequests:
-		out.Warnings = append(out.Warnings, fmt.Sprintf("the plan makes %d Spotify requests (%d of them moves), from the quota every spindle command shares", len(c.reqs), moves))
+	case out.Requests > manyRequests:
+		out.Warnings = append(out.Warnings, fmt.Sprintf("the plan makes %d Spotify requests (%d of them moves), from the quota every spindle command shares", out.Requests, moves))
 	}
 	state, err := json.Marshal(st)
 	if err != nil {

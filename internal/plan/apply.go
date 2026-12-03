@@ -40,7 +40,8 @@ type AppliedPlaylist struct {
 // ApplyError is an apply that stopped part way. Rerunning plan apply
 // resumes it while the playlists are as it left them.
 type ApplyError struct {
-	PlanID    int64
+	PlanID int64
+	// Done and Total count Spotify requests (see Calls), not plan steps.
 	Done      int
 	Total     int
 	Playlists []string
@@ -170,7 +171,7 @@ func (a *applier) fail(err error) error {
 	if serr := a.save("partial", err.Error()); serr != nil {
 		err = errors.Join(err, serr)
 	}
-	return &ApplyError{PlanID: a.planID, Done: a.done, Total: len(a.st.Requests), Playlists: a.touched(), Err: err}
+	return &ApplyError{PlanID: a.planID, Done: Calls(a.st.Requests[:a.done]), Total: Calls(a.st.Requests), Playlists: a.touched(), Err: err}
 }
 
 // stop records an apply that stopped on err. After an error other than a
@@ -680,7 +681,7 @@ var ErrStaleRead = errors.New("spotify has not caught up with the last apply")
 
 // finish reads every changed playlist back and records the apply as done.
 func (a *applier) finish(ctx context.Context, hash string) (*Applied, error) {
-	out := &Applied{PlanID: a.planID, Hash: hash, Resumed: a.resumed, Requests: len(a.st.Requests), Warnings: []string{}, Playlists: []AppliedPlaylist{}}
+	out := &Applied{PlanID: a.planID, Hash: hash, Resumed: a.resumed, Requests: Calls(a.st.Requests), Warnings: []string{}, Playlists: []AppliedPlaylist{}}
 	var keys []string
 	for _, r := range a.st.Requests {
 		if !slices.Contains(keys, r.Playlist) {

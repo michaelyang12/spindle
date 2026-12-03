@@ -57,7 +57,8 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 	del := e.writePlan("delete.json", map[string]any{"ops": []map[string]any{{"op": "delete", "playlist": "Sunday Slow"}}})
 	var checked plan.Checked
 	e.jsonOK(&checked, "plan", "check", del)
-	if pc := checked.Playlists[0]; !pc.Deleted || pc.Requests != 1 || pc.After != len(start) {
+	// The delete counts in the plan's total, not the playlist's own requests.
+	if pc := checked.Playlists[0]; !pc.Deleted || pc.Requests != 0 || checked.Requests != 1 || pc.After != len(start) {
 		t.Fatalf("check = %+v", checked)
 	}
 	if text := e.ok("plan", "check", del); !strings.Contains(text, "(deleted: removed from your library)") {
@@ -151,9 +152,16 @@ func TestPlanDeleteManyIsBatched(t *testing.T) {
 	del := e.writePlan("delete.json", map[string]any{"ops": []map[string]any{{"op": "delete", "playlists": ids}}})
 
 	before := len(e.fake.RequestLog())
-	e.ok("plan", "check", del)
+	// check counts the requests apply sends, not one per playlist.
+	text := e.ok("plan", "check", del)
+	if !strings.Contains(text, "2 Spotify requests.") || strings.Contains(text, "1 request") || strings.Contains(text, "warning") {
+		t.Fatalf("check output:\n%s", text)
+	}
 	var app plan.Applied
 	e.jsonOK(&app, "plan", "apply", del)
+	if app.Requests != 2 {
+		t.Fatalf("apply requests = %d, want 2", app.Requests)
+	}
 	reqs := e.fake.RequestLog()[before:]
 	count := func(prefix string) int {
 		n := 0
@@ -192,7 +200,9 @@ func TestPlanDeleteManyIsBatched(t *testing.T) {
 	if len(undone.Plan.Ops) != 45 {
 		t.Fatalf("undo ops = %+v", undone.Plan.Ops)
 	}
-	e.ok("plan", "check", undoPath)
+	if text := e.ok("plan", "check", undoPath); !strings.Contains(text, "2 Spotify requests.") {
+		t.Fatalf("undo check output:\n%s", text)
+	}
 	e.ok("plan", "apply", undoPath)
 	reqs = e.fake.RequestLog()[before:]
 	t.Logf("undo + check + apply of 45 restores: %d requests", len(reqs))
