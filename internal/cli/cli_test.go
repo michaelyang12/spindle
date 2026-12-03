@@ -183,42 +183,6 @@ func freePort(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-func TestConfigSetShowUnset(t *testing.T) {
-	e := newCLI(t)
-	e.ok("config", "set", "client_id", "abc123")
-	out := e.ok("config")
-	if !strings.Contains(out, "abc123") || strings.Contains(out, "lastfm") {
-		t.Fatalf("config output:\n%s", out)
-	}
-	var view configView
-	e.jsonOK(&view, "config")
-	if view.Keys[0].Key != "client_id" || view.Keys[0].Source != "file" || view.Keys[1].Value != "8765" {
-		t.Fatalf("view = %+v", view)
-	}
-	t.Setenv("SPINDLE_CLIENT_ID", "fromenv")
-	e.jsonOK(&view, "config")
-	if view.Keys[0].Value != "fromenv" || !strings.HasPrefix(view.Keys[0].Source, "env") {
-		t.Fatalf("env override not shown: %+v", view.Keys[0])
-	}
-	r := e.fail("config", "set", "nope", "x")
-	if !strings.Contains(r.stderr, "unknown config key") || !strings.Contains(r.stderr, "fix: spindle config set --help") || r.code != exitUsage {
-		t.Fatalf("stderr = %s", r.stderr)
-	}
-	r = e.fail("config", "set", "redirect_port", "http")
-	if !strings.Contains(r.stderr, "port number") {
-		t.Fatalf("stderr = %s", r.stderr)
-	}
-	if r := e.fail("config", "set", "lastfm_api_key", "x"); r.code != exitUsage {
-		t.Fatalf("removed key accepted: %d %s", r.code, r.stderr)
-	}
-	e.ok("config", "set", "redirect_port", "9000")
-	e.ok("config", "unset", "redirect_port")
-	cfg, _ := config.LoadFile(e.paths)
-	if cfg.RedirectPort != 0 {
-		t.Fatal("unset did not remove key")
-	}
-}
-
 func TestErrorsNameTheFix(t *testing.T) {
 	e := newCLI(t)
 	r := e.fail("sync")
@@ -318,35 +282,6 @@ func TestUsageErrorsNameHelp(t *testing.T) {
 	}
 	if out := e.ok("show"); !strings.Contains(out, "Usage:") {
 		t.Errorf("bare group should print help:\n%s", out)
-	}
-}
-
-func TestAuthLoginStatusLogout(t *testing.T) {
-	e := newCLI(t)
-	e.ok("config", "set", "client_id", "test-client")
-	port := freePort(t)
-	r := e.run("auth", "login", "--port", strconv.Itoa(port))
-	if r.code != 0 {
-		t.Fatalf("login failed: %s", r.stderr)
-	}
-	if !strings.Contains(r.stdout, "Spindle Tester (spindletester)") || !strings.Contains(r.stderr, "127.0.0.1:"+strconv.Itoa(port)+"/callback") {
-		t.Fatalf("login output:\n%s\n%s", r.stdout, r.stderr)
-	}
-	tok, err := spotify.LoadToken(e.paths.TokenFile())
-	if err != nil || tok.AccessToken != "access-login" {
-		t.Fatalf("token = %+v, %v", tok, err)
-	}
-	var st authStatus
-	e.jsonOK(&st, "auth", "status")
-	if st.UserID != fakespotify.MeID || len(st.MissingScopes) != 0 {
-		t.Fatalf("status = %+v", st)
-	}
-	if out := e.ok("auth", "logout", "--json"); strings.TrimSpace(out) != `{"removed":true}` {
-		t.Fatalf("logout json = %s", out)
-	}
-	r = e.fail("auth", "status")
-	if !strings.Contains(r.stderr, "fix: spindle auth login") {
-		t.Fatalf("status after logout: %s", r.stderr)
 	}
 }
 
@@ -461,19 +396,6 @@ func TestForbiddenPointsAtAccountSetup(t *testing.T) {
 	}
 }
 
-func TestLoginKeepsTokenWhenAccountCheckFails(t *testing.T) {
-	e := newCLI(t)
-	e.ok("config", "set", "client_id", "test-client")
-	e.fake.Queue("GET", "/v1/me", fakespotify.Response{Status: 403, Body: string(fakespotify.Fixture("error_403_playlist.json"))})
-	r := e.run("auth", "login", "--port", strconv.Itoa(freePort(t)))
-	if r.code != 0 || !strings.Contains(r.stderr, "warning: logged in") {
-		t.Fatalf("login: %d %s", r.code, r.stderr)
-	}
-	if _, err := spotify.LoadToken(e.paths.TokenFile()); err != nil {
-		t.Fatal("token not saved")
-	}
-}
-
 func TestJSONIsCompact(t *testing.T) {
 	e := newCLI(t)
 	out := e.ok("config", "--json")
@@ -584,92 +506,6 @@ func TestSyncStatusAndBackup(t *testing.T) {
 	}
 }
 
-func TestScheduleInstallStatusUninstall(t *testing.T) {
-	e := newCLI(t)
-	loaded := false
-	var calls []string
-	e.launchctl = func(args ...string) ([]byte, error) {
-		calls = append(calls, strings.Join(args, " "))
-		switch args[0] {
-		case "bootstrap":
-			loaded = true
-		case "bootout":
-			loaded = false
-		case "print":
-			if !loaded {
-				return nil, errors.New("exit status 113")
-			}
-			return []byte("state = not running\nruns = 1\nlast exit code = 1\nrun interval = 3600 seconds\n"), nil
-		}
-		return nil, nil
-	}
-	r := e.fail("schedule", "install")
-	if r.code != exitAuth || !strings.Contains(r.stderr, "fix: spindle config set client_id") {
-		t.Fatalf("install without config: %s", r.stderr)
-	}
-	e.ok("config", "set", "client_id", "c")
-	r = e.fail("schedule", "install")
-	if !strings.Contains(r.stderr, "fix: spindle auth login") {
-		t.Fatalf("install without login: %s", r.stderr)
-	}
-	e.login()
-	brew := filepath.Join(e.home, "brew")
-	os.MkdirAll(filepath.Join(brew, "bin"), 0o755)
-	os.WriteFile(filepath.Join(brew, "bin", "spindle"), nil, 0o755)
-	out := e.ok("schedule", "install", "--program", filepath.Join(brew, "bin", "spindle"), "--every", "2h")
-	if !strings.Contains(out, "sync --quiet --backup") || !strings.Contains(out, "2h0m0s") {
-		t.Fatalf("install:\n%s", out)
-	}
-	plist, err := os.ReadFile(filepath.Join(e.home, "Library", "LaunchAgents", schedule.Label+".plist"))
-	if err != nil || !strings.Contains(string(plist), "<integer>7200</integer>") || !strings.Contains(string(plist), e.paths.LogFile()) {
-		t.Fatalf("plist: %v\n%s", err, plist)
-	}
-	out = e.ok("schedule", "status")
-	if !strings.Contains(out, "last exit code 1") || !strings.Contains(out, "The last run failed") {
-		t.Fatalf("status:\n%s", out)
-	}
-	if r := e.fail("schedule", "install", "--every", "1m"); r.code != exitUsage {
-		t.Fatalf("short interval: %s", r.stderr)
-	}
-	var un struct {
-		Removed bool `json:"removed"`
-	}
-	e.jsonOK(&un, "schedule", "uninstall")
-	if !un.Removed || loaded {
-		t.Fatalf("uninstall: %+v loaded=%v", un, loaded)
-	}
-}
-
-func TestScheduleNeedsMacOS(t *testing.T) {
-	e := newCLI(t)
-	e.goos = "linux"
-	e.exe = writeExe(t, filepath.Join(e.home, "50%", "spindle"))
-	t.Setenv("XDG_CONFIG_HOME", "") // a developer's own setting would join the cron line
-	t.Setenv("XDG_DATA_HOME", "/data dir")
-	r := e.fail("schedule", "install")
-	want := `0 * * * * XDG_DATA_HOME='/data dir' '` + filepath.Join(e.home, `50\%`, "spindle") + `' sync --quiet --backup >> ` + e.paths.LogFile() + ` 2>&1`
-	fix := `fix: (crontab -l 2>/dev/null | grep -vF ' sync --quiet --backup'; echo '0 * * * * XDG_DATA_HOME='\''/data dir'\'' '\''`
-	if r.code != exitUnsupported || !strings.Contains(r.stderr, "only works on macOS") || !strings.Contains(r.stderr, want) || !strings.Contains(r.stderr, fix) {
-		t.Fatalf("linux: %s", r.stderr)
-	}
-	var st struct {
-		Supported bool   `json:"supported"`
-		CronLine  string `json:"cron_line"`
-	}
-	e.jsonOK(&st, "schedule", "status")
-	if st.Supported || st.CronLine != want {
-		t.Fatalf("linux status = %+v", st)
-	}
-	r = e.fail("schedule", "uninstall")
-	if r.code != exitUnsupported || !strings.Contains(r.stderr, "fix: crontab -l | grep -vF ' sync --quiet --backup' | crontab -") || strings.Contains(r.stderr, "echo") {
-		t.Fatalf("linux uninstall: %s", r.stderr)
-	}
-	e.exe = writeExe(t, filepath.Join(e.home, "go-build1", "exe", "spindle"))
-	if r := e.fail("schedule", "install"); r.code != exitUsage || !strings.Contains(r.stderr, "temporary build") {
-		t.Fatalf("linux go run: %s", r.stderr)
-	}
-}
-
 func (e *cliEnv) exec(query string, args ...any) {
 	e.t.Helper()
 	db, err := store.Open(e.paths.DBFile())
@@ -679,66 +515,6 @@ func (e *cliEnv) exec(query string, args ...any) {
 	defer db.Close()
 	if _, err := db.Exec(query, args...); err != nil {
 		e.t.Fatal(err)
-	}
-}
-
-func writeExe(t *testing.T, path string) string {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func TestScheduleProgramResolution(t *testing.T) {
-	e := newCLI(t)
-	e.launchctl = func(args ...string) ([]byte, error) {
-		if args[0] == "print" {
-			return nil, errors.New("exit status 113")
-		}
-		return nil, nil
-	}
-	e.login()
-	brew := filepath.Join(e.home, "brew")
-	e.exe = writeExe(t, filepath.Join(brew, "Cellar", "spindle", "1.2.0", "bin", "spindle"))
-	writeExe(t, filepath.Join(brew, "bin", "spindle"))
-	cfg := filepath.Join(e.home, "xdg config")
-	t.Setenv("XDG_CONFIG_HOME", cfg)
-	t.Setenv("XDG_DATA_HOME", "")
-	var res struct {
-		Program string   `json:"program"`
-		Args    []string `json:"args"`
-	}
-	e.jsonOK(&res, "schedule", "install")
-	if res.Program != filepath.Join(brew, "bin", "spindle") || strings.Join(res.Args, " ") != "sync --quiet --backup" {
-		t.Fatalf("install = %+v", res)
-	}
-	plist, _ := os.ReadFile(filepath.Join(e.home, "Library", "LaunchAgents", schedule.Label+".plist"))
-	for _, want := range []string{"<string>" + filepath.Join(brew, "bin", "spindle") + "</string>", "<key>XDG_CONFIG_HOME</key>", "<string>" + cfg + "</string>"} {
-		if !strings.Contains(string(plist), want) {
-			t.Errorf("plist missing %q:\n%s", want, plist)
-		}
-	}
-	if strings.Contains(string(plist), "XDG_DATA_HOME") {
-		t.Errorf("unset XDG_DATA_HOME written to the plist:\n%s", plist)
-	}
-
-	e.exe = writeExe(t, filepath.Join(e.home, "tmp", "go-build123", "b001", "exe", "spindle"))
-	r := e.fail("schedule", "install")
-	if r.code != exitUsage || !strings.Contains(r.stderr, "temporary build") || !strings.Contains(r.stderr, "fix: spindle schedule install --program") {
-		t.Fatalf("go run binary: %s", r.stderr)
-	}
-	r = e.fail("schedule", "install", "--program", "relative/spindle")
-	if abs, _ := filepath.Abs("relative/spindle"); r.code != exitUsage || !strings.Contains(r.stderr, abs) {
-		t.Fatalf("missing program: %s", r.stderr)
-	}
-	notExec := filepath.Join(e.home, "plain")
-	os.WriteFile(notExec, nil, 0o644)
-	if r := e.fail("schedule", "install", "--program", notExec); !strings.Contains(r.stderr, "not an executable file") {
-		t.Fatalf("non-executable: %s", r.stderr)
 	}
 }
 

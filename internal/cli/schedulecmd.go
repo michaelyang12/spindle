@@ -3,21 +3,18 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"github.com/michaelyang12/spindle/internal/contract"
 	"os"
-	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/michaelyang12/spindle/internal/config"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
 )
-
-// scheduledArgs is what the scheduled job runs.
-var scheduledArgs = []string{"sync", "--quiet", "--backup"}
 
 func (a *app) scheduleCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -28,69 +25,38 @@ func (a *app) scheduleCmd() *cobra.Command {
 	return cmd
 }
 
-// cronMarker identifies spindle's line in a crontab.
-var cronMarker = " " + strings.Join(scheduledArgs, " ")
-
-func (a *app) requireLaunchd() (*schedule.Launchd, error) {
-	if a.goos != "darwin" {
-		line, err := a.cronLine()
-		if err != nil {
-			return nil, err
+// launchdOnly fails schedule install and uninstall where spindle does not
+// manage the job, offering the crontab edit that does what was asked. A
+// program that cannot be scheduled is reported first.
+func (a *app) launchdOnly(install bool, program string) error {
+	mech := a.mechanism()
+	if mech != nil && *mech == contract.MechanismLaunchd {
+		return nil
+	}
+	job, problem, err := a.plannedJob(program, defaultEvery)
+	if err != nil {
+		return err
+	}
+	if install && problem != "" {
+		return programError(job, problem)
+	}
+	var line *string
+	if mech != nil && problem == "" {
+		l := a.cronLine(job)
+		line = &l
+	}
+	if install {
+		msg := fmt.Sprintf("spindle schedule uses launchd and only works on macOS (this is %s)", a.goos)
+		if line == nil {
+			return a.unsupportedSchedule(msg, nil)
 		}
-		return nil, &cliError{
-			err:  fmt.Errorf("spindle schedule uses launchd and only works on macOS (this is %s)", a.goos),
-			fix:  "(crontab -l 2>/dev/null | grep -vF " + shellQuote(cronMarker) + "; echo " + shellQuote(line) + ") | crontab -",
-			note: "the fix adds an hourly cron job instead (replacing any earlier spindle line): " + line,
-			code: contract.UnsupportedPlatform,
-		}
+		return a.unsupportedSchedule(msg, line, cronAddAction(*line))
 	}
-	return a.launchd()
-}
-
-// cronLine is the crontab entry equivalent to the launchd job. cron runs
-// with a minimal PATH and environment, so the binary path is absolute and
-// the XDG variables in effect are passed on; cron reads % as a newline.
-func (a *app) cronLine() (string, error) {
-	exe, err := a.executable()
-	if err != nil {
-		return "", err
+	msg := fmt.Sprintf("spindle schedule uses launchd, which %s does not have, so there is no job to uninstall", a.goos)
+	if mech == nil {
+		return a.unsupportedSchedule(msg, line)
 	}
-	program, err := checkProgram(schedule.ResolveProgram(exe))
-	if err != nil {
-		return "", err
-	}
-	parts := []string{"0 * * * *"}
-	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
-		if v := os.Getenv(k); v != "" {
-			parts = append(parts, k+"="+shellQuote(v))
-		}
-	}
-	parts = append(parts, shellQuote(program))
-	parts = append(parts, scheduledArgs...)
-	parts = append(parts, ">>", shellQuote(a.paths.LogFile()), "2>&1")
-	return strings.ReplaceAll(strings.Join(parts, " "), "%", `\%`), nil
-}
-
-// checkProgram makes sure launchd can start program: an absolute path to an
-// executable that is not a temporary build (go run deletes its binary).
-func checkProgram(program string) (string, error) {
-	abs, err := filepath.Abs(program)
-	if err != nil {
-		return "", err
-	}
-	fix := "spindle schedule install --program <path of an installed spindle binary>"
-	fi, err := os.Stat(abs)
-	if err != nil {
-		return "", &cliError{err: fmt.Errorf("program %s: %w", abs, err), fix: fix, code: contract.Usage}
-	}
-	if fi.IsDir() || fi.Mode().Perm()&0o111 == 0 {
-		return "", &cliError{err: fmt.Errorf("program %s is not an executable file", abs), fix: fix, code: contract.Usage}
-	}
-	if strings.Contains(abs, string(filepath.Separator)+"go-build") {
-		return "", &cliError{err: fmt.Errorf("program %s is a temporary build that will be deleted", abs), fix: fix,
-			note: "install spindle first (go install, or brew install), or pass the path of a built binary", code: contract.Usage}
-	}
-	return abs, nil
+	return a.unsupportedSchedule(msg, line, cronRemoveAction())
 }
 
 func (a *app) scheduleInstallCmd() *cobra.Command {
@@ -100,12 +66,17 @@ func (a *app) scheduleInstallCmd() *cobra.Command {
 		Use:   "install",
 		Short: "Install (or update) the launchd job that runs: spindle " + strings.Join(scheduledArgs, " "),
 		Long: `Installs a per-user LaunchAgent that runs "spindle ` + strings.Join(scheduledArgs, " ") + `"
-every hour and at login (so the first run starts right away). Warnings and
-failures are appended to the sync log; check them with spindle schedule
-status or spindle sync status.`,
+every hour and at login (so the first run starts right away). A run that
+overlaps another sync or a plan apply exits at once. Warnings and failures
+are appended to the sync log; check them with spindle schedule status or
+spindle sync status. Elsewhere spindle does not manage the job: the error
+carries the crontab command that adds it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			l, err := a.requireLaunchd()
+			if err := a.launchdOnly(true, program); err != nil {
+				return err
+			}
+			l, err := a.launchd()
 			if err != nil {
 				return err
 			}
@@ -115,45 +86,42 @@ status or spindle sync status.`,
 			if err := a.checkUnattended(); err != nil {
 				return err
 			}
-			if program == "" {
-				exe, err := a.executable()
-				if err != nil {
-					return err
-				}
-				program = schedule.ResolveProgram(exe)
-			}
-			if program, err = checkProgram(program); err != nil {
+			job, problem, err := a.plannedJob(program, every)
+			if err != nil {
 				return err
 			}
-			env := map[string]string{}
-			for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
-				if v := os.Getenv(k); v != "" {
-					env[k] = v
-				}
+			if problem != "" {
+				return programError(job, problem)
 			}
 			if err := os.MkdirAll(a.paths.DataDir, 0o700); err != nil {
 				return err
 			}
-			job := schedule.Job{Program: program, Args: scheduledArgs, Interval: every, LogPath: a.paths.LogFile(), Env: env}
-			if err := l.Install(job); err != nil {
+			env := map[string]string{}
+			for _, v := range job.Env {
+				env[v.Name] = v.Value
+			}
+			if err := l.Install(schedule.Job{Program: job.Program, Args: job.Argv[1:], Interval: every, LogPath: a.paths.LogFile(), Env: env}); err != nil {
 				return err
 			}
-			st := l.Status()
+			change := "installed"
+			doc, err := a.scheduleState(job, "", &change)
+			if err != nil {
+				return err
+			}
 			if a.jsonOut {
-				return a.writeJSON(map[string]any{"installed": true, "program": program, "args": scheduledArgs,
-					"every": every.String(), "log": a.paths.LogFile(), "status": st})
+				return a.writeDoc("schedule", doc, nil)
 			}
 			a.printFields(
-				"installed", l.PlistPath(),
-				"runs", program+" "+strings.Join(scheduledArgs, " "),
+				"installed", *doc.DefinitionPath,
+				"runs", strings.Join(job.Argv, " "),
 				"every", every.String()+" and at login",
-				"log", a.paths.LogFile(),
+				"log", doc.LogPath,
 			)
 			fmt.Fprintf(a.stdout, "\n%s check it with: %s\n", a.color.green("The first run has started;"), a.color.command("spindle sync status"))
 			return nil
 		},
 	}
-	cmd.Flags().DurationVar(&every, "every", time.Hour, "how often to sync (at least 15m)")
+	cmd.Flags().DurationVar(&every, "every", defaultEvery, "how often to sync (at least 15m)")
 	cmd.Flags().StringVar(&program, "program", "", "path of the spindle binary to run (default: this one)")
 	return cmd
 }
@@ -167,14 +135,10 @@ func (a *app) checkUnattended() error {
 		return err
 	}
 	if c.ClientID == "" {
-		note := ""
-		if os.Getenv("SPINDLE_CLIENT_ID") != "" {
-			note = "SPINDLE_CLIENT_ID is set in this shell, but the scheduled job does not inherit it"
-		}
-		if note == "" {
+		if os.Getenv("SPINDLE_CLIENT_ID") == "" {
 			return spotify.ErrNoClientID
 		}
-		return relabel(spotify.ErrNoClientID.Error()+": "+note, spotify.ErrNoClientID)
+		return relabel(spotify.ErrNoClientID.Error()+": SPINDLE_CLIENT_ID is set in this shell, but the scheduled job does not inherit it", spotify.ErrNoClientID)
 	}
 	if _, err := spotify.LoadToken(a.paths.TokenFile()); err != nil {
 		return err
@@ -188,13 +152,8 @@ func (a *app) scheduleUninstallCmd() *cobra.Command {
 		Short: "Stop and remove the launchd job",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if a.goos != "darwin" {
-				return &cliError{
-					err:  fmt.Errorf("spindle schedule uses launchd, which %s does not have, so there is no job to uninstall", a.goos),
-					fix:  "crontab -l | grep -vF " + shellQuote(cronMarker) + " | crontab -",
-					note: "the fix removes a spindle cron line, if you added one",
-					code: contract.UnsupportedPlatform,
-				}
+			if err := a.launchdOnly(false, ""); err != nil {
+				return err
 			}
 			l, err := a.launchd()
 			if err != nil {
@@ -204,8 +163,20 @@ func (a *app) scheduleUninstallCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			change := "unchanged"
+			if removed {
+				change = "removed"
+			}
+			job, problem, err := a.plannedJob("", defaultEvery)
+			if err != nil {
+				return err
+			}
+			doc, err := a.scheduleState(job, problem, &change)
+			if err != nil {
+				return err
+			}
 			if a.jsonOut {
-				return a.writeJSON(map[string]bool{"removed": removed})
+				return a.writeDoc("schedule", doc, nil)
 			}
 			if removed {
 				fmt.Fprintln(a.stdout, "Removed the scheduled sync.")
@@ -220,47 +191,81 @@ func (a *app) scheduleUninstallCmd() *cobra.Command {
 func (a *app) scheduleStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Show whether the launchd job is installed and how its last run went",
+		Short: "Show whether the background sync job is installed and how its last run went",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if a.goos != "darwin" {
-				line, err := a.cronLine()
-				if err != nil {
-					return err
-				}
-				if a.jsonOut {
-					return a.writeJSON(map[string]any{"supported": false, "schedule": nil, "cron_line": line, "log": a.paths.LogFile()})
-				}
-				a.printFields(
-					"schedule", "not supported on "+a.goos+" (launchd is macOS only)",
-					"cron line", line,
-					"log", a.paths.LogFile(),
-				)
-				return nil
-			}
-			l, err := a.launchd()
+			job, problem, err := a.plannedJob("", defaultEvery)
 			if err != nil {
 				return err
 			}
-			st := l.Status()
+			doc, err := a.scheduleState(job, problem, nil)
+			if err != nil {
+				return err
+			}
 			if a.jsonOut {
-				return a.writeJSON(map[string]any{"supported": true, "schedule": st, "log": a.paths.LogFile()})
+				return a.writeDoc("schedule", doc, nil)
 			}
-			plist := ""
-			if st.Installed {
-				plist = st.Plist
-			}
-			a.printFields(
-				"schedule", st.Summary(),
-				"plist", plist,
-				"program", st.Program,
-				"state", st.State,
-				"log", a.paths.LogFile(),
-			)
-			if st.LastExitCode != "" && st.LastExitCode != "0" && st.LastExitCode != "(never exited)" {
-				fmt.Fprintf(a.stdout, "\n%s see the log above or run: %s\n", a.color.red("The last run failed;"), a.color.command("spindle sync status"))
-			}
+			a.printSchedule(doc)
 			return nil
 		},
 	}
+}
+
+// printSchedule renders schedule status for a person.
+func (a *app) printSchedule(doc scheduleDoc) {
+	problem := ""
+	if doc.ProgramProblem != nil {
+		problem = a.color.red(strings.ReplaceAll(*doc.ProgramProblem, "_", " ") + ": " + doc.Job.Program)
+	}
+	if doc.Mechanism == nil || *doc.Mechanism != contract.MechanismLaunchd {
+		line := ""
+		if doc.CrontabLine != nil {
+			line = *doc.CrontabLine
+		}
+		a.printFields(
+			"schedule", "not managed by spindle on "+doc.Platform+" (launchd is macOS only)",
+			"cron line", line,
+			"program", problem,
+			"log", doc.LogPath,
+		)
+		return
+	}
+	plist, state := "", ""
+	if *doc.Installed {
+		plist = *doc.DefinitionPath
+	}
+	if doc.LastRun != nil && doc.LastRun.State != nil {
+		state = *doc.LastRun.State
+	}
+	a.printFields(
+		"schedule", scheduleSummaryText(doc.ScheduleSummary),
+		"plist", plist,
+		"program", problem,
+		"state", state,
+		"log", doc.LogPath,
+	)
+	if doc.LastRun != nil && doc.LastRun.LastExitCode != nil && *doc.LastRun.LastExitCode != 0 {
+		fmt.Fprintf(a.stdout, "\n%s see the log above or run: %s\n", a.color.red("The last run failed;"), a.color.command("spindle sync status"))
+	}
+}
+
+// scheduleSummaryText describes the launchd job in one line.
+func scheduleSummaryText(s contract.ScheduleSummary) string {
+	switch {
+	case !*s.Installed && !*s.Loaded:
+		return "not installed (spindle schedule install)"
+	case !*s.Loaded:
+		return "installed but not loaded (spindle schedule install to reload)"
+	}
+	parts := []string{"installed"}
+	if s.IntervalSeconds != nil {
+		parts = append(parts, "every "+(time.Duration(*s.IntervalSeconds)*time.Second).String())
+	}
+	if r := s.LastRun; r != nil && r.RunCount != nil {
+		parts = append(parts, plural(*r.RunCount, "run", "runs"))
+	}
+	if r := s.LastRun; r != nil && r.LastExitCode != nil {
+		parts = append(parts, "last exit code "+strconv.Itoa(*r.LastExitCode))
+	}
+	return strings.Join(parts, ", ")
 }
