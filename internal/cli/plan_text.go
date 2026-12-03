@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/plan"
 	"github.com/michaelyang12/spindle/internal/store"
 )
@@ -157,5 +158,33 @@ func (a *app) printApply(res *plan.ApplyResult) {
 	}
 	if requests > 0 {
 		fmt.Fprintf(a.stdout, "Undo with: %s\n", a.color.command(fmt.Sprintf("spindle undo --plan %d -o undo.json", res.ApplyID)))
+	}
+}
+
+// printPlanLog shows the plan log for people.
+func (a *app) printPlanLog(res contract.List[plan.LogEntry]) {
+	rows := make([][]string, len(res.Items))
+	for i, e := range res.Items {
+		file, desc := "-", ""
+		if e.Source.Path != nil {
+			file = *e.Source.Path
+		}
+		if e.Description != nil {
+			desc = *e.Description
+		}
+		steps := e.Progress.Steps
+		rows[i] = []string{strconv.FormatInt(e.ID, 10), e.Action, e.Status, fmt.Sprintf("%d/%d", steps.Done, steps.Total),
+			localTime(e.CreatedAt), file, desc}
+	}
+	a.printRows([]string{"ID", "ACTION", "STATUS", "STEPS", "WHEN", "FILE", "DESCRIPTION"}, rows, res.Total, limitHint)
+	for _, e := range res.Items {
+		if !e.Resumable || e.Resume == nil {
+			continue
+		}
+		why := e.Status
+		if e.Error != nil {
+			why = e.Error.Message
+		}
+		fmt.Fprintf(a.stdout, "%s (%s); resume with: %s\n", a.color.yellow(fmt.Sprintf("Apply %d %s", e.ID, e.Status)), why, a.color.command(actionText(*e.Resume)))
 	}
 }

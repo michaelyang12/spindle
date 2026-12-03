@@ -68,6 +68,34 @@ func scanPlanLog(row interface{ Scan(...any) error }) (*PlanLog, error) {
 // CheckRetention is how long a plan check that was never applied is kept.
 const CheckRetention = 30 * 24 * time.Hour
 
+// SetPlanLogErrorCode records the contract error code a stopped apply
+// stopped with.
+func SetPlanLogErrorCode(ctx context.Context, q execer, id int64, code string) error {
+	_, err := q.ExecContext(ctx, `UPDATE plan_log SET error_code = ? WHERE id = ?`, code, id)
+	return err
+}
+
+// AllPlanLog returns every check and apply, newest first, with its error
+// code ("" when none was recorded).
+func AllPlanLog(ctx context.Context, q Querier) ([]PlanLog, []string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+planLogCols+`, coalesce(error_code, '') FROM plan_log ORDER BY id DESC`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var out []PlanLog
+	var codes []string
+	for rows.Next() {
+		var l PlanLog
+		var code string
+		if err := rows.Scan(&l.ID, &l.Action, &l.Hash, &l.Plan, &l.File, &l.Status, &l.State, &l.Done, &l.Total, &l.Error, &l.CreatedAt, &l.FinishedAt, &code); err != nil {
+			return nil, nil, err
+		}
+		out, codes = append(out, l), append(codes, code)
+	}
+	return out, codes, rows.Err()
+}
+
 // PruneChecks deletes plan checks that apply no longer needs: those of a
 // plan applied since (an apply with a later ID), and unapplied ones older
 // than CheckRetention. Applies are kept: they record what spindle changed,
@@ -463,57 +491,6 @@ func GetPlanLog(ctx context.Context, q Querier, id int64) (*PlanLog, error) {
 		return nil, &NotFoundError{Kind: "plan", Query: strconv.FormatInt(id, 10), ByID: true}
 	}
 	return l, err
-}
-
-// PlanLogEntry is a plan check or apply, for listing.
-type PlanLogEntry struct {
-	ID          int64  `json:"id"`
-	Action      string `json:"action"`
-	Status      string `json:"status"`
-	File        string `json:"file"`
-	Hash        string `json:"plan_hash"`
-	Description string `json:"description"`
-	Done        int    `json:"done"`
-	Total       int    `json:"total"`
-	Error       string `json:"error,omitempty"`
-	CreatedAt   string `json:"created_at"`
-	FinishedAt  string `json:"finished_at,omitempty"`
-	// Resumable is a stopped apply that plan apply on its file resumes: no
-	// later check or apply of the same plan replaced it.
-	Resumable bool `json:"resumable"`
-}
-
-// ListPlanLog lists plan checks and applies, newest first; applyOnly drops
-// the checks.
-func ListPlanLog(ctx context.Context, q Querier, applyOnly bool, limit int, hint string) (List[PlanLogEntry], error) {
-	where := ""
-	if applyOnly {
-		where = `WHERE action = 'apply'`
-	}
-	var total int
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM plan_log `+where).Scan(&total); err != nil {
-		return List[PlanLogEntry]{}, err
-	}
-	if limit <= 0 {
-		limit = -1
-	}
-	rows, err := q.QueryContext(ctx, `SELECT id, action, status, file, plan_hash, coalesce(json_extract(plan, '$.description'), ''), done, total,
-		coalesce(error, ''), created_at, coalesce(finished_at, ''),
-		action = 'apply' AND status <> 'ok' AND id = (SELECT max(l.id) FROM plan_log l WHERE l.plan_hash = plan_log.plan_hash)
-		FROM plan_log `+where+` ORDER BY id DESC LIMIT ?`, limit)
-	if err != nil {
-		return List[PlanLogEntry]{}, err
-	}
-	defer rows.Close()
-	out := []PlanLogEntry{}
-	for rows.Next() {
-		var e PlanLogEntry
-		if err := rows.Scan(&e.ID, &e.Action, &e.Status, &e.File, &e.Hash, &e.Description, &e.Done, &e.Total, &e.Error, &e.CreatedAt, &e.FinishedAt, &e.Resumable); err != nil {
-			return List[PlanLogEntry]{}, err
-		}
-		out = append(out, e)
-	}
-	return NewList(out, total, hint), rows.Err()
 }
 
 // ResolvePlaylistExact resolves a playlist by ID, URI, URL or name. Under

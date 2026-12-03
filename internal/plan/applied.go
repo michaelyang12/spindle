@@ -19,7 +19,7 @@ import (
 // ApplyError.
 type ApplyResult struct {
 	ApplyID               int64                  `json:"apply_id"`
-	CheckID               int64                  `json:"check_id"`
+	CheckID               *int64                 `json:"check_id"`
 	Outcome               string                 `json:"outcome"`
 	Status                string                 `json:"status"`
 	PlanHash              string                 `json:"plan_hash"`
@@ -132,7 +132,7 @@ func (a *applier) waits() []ApplyWait {
 func (a *applier) result(ctx context.Context, outcome string, read map[string]readBackInfo) (*ApplyResult, error) {
 	reqs := a.st.Requests
 	done := reqs[:a.done]
-	out := &ApplyResult{ApplyID: a.planID, CheckID: a.st.CheckID, Outcome: outcome, Status: "ok", PlanHash: a.hash, Source: a.source,
+	out := &ApplyResult{ApplyID: a.planID, CheckID: nonZero(a.st.CheckID), Outcome: outcome, Status: "ok", PlanHash: a.hash, Source: a.source,
 		Description: a.description, StartedAt: a.startedAt,
 		Progress: contract.Progress{Steps: contract.DoneTotal{Done: a.done, Total: len(reqs)},
 			SpotifyRequests: contract.DoneTotal{Done: Calls(done), Total: Calls(reqs)}},
@@ -245,4 +245,12 @@ func applyWarning(code, msg string, details map[string]any) contract.Problem {
 
 func (a *applier) warn(code string, key string, msg string) {
 	a.warnings = append(a.warnings, applyWarning(code, msg, map[string]any{"playlist_key": PlaylistKey(key)}))
+}
+
+// nonZero is id, or nil for 0.
+func nonZero(id int64) *int64 {
+	if id == 0 {
+		return nil
+	}
+	return &id
 }

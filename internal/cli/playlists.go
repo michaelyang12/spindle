@@ -412,6 +412,10 @@ was not made; otherwise you get a duplicate to delete).`,
 				if ae.Result != nil {
 					a.partial = &contract.Partial{Schema: schemas.OutputURN("plan.apply"), Data: ae.Result}
 				}
+				// plan log reports why it stopped by code.
+				if cerr := store.SetPlanLogErrorCode(context.WithoutCancel(ctx), db, ae.PlanID, string(a.classify(err).Code)); cerr != nil {
+					err = errors.Join(err, cerr)
+				}
 				// Apply recorded any rate limit itself; the requests Spotify
 				// answered before it stopped still end back-offs (even after
 				// an interrupt).
@@ -440,42 +444,69 @@ was not made; otherwise you get a duplicate to delete).`,
 
 func (a *app) planLogCmd() *cobra.Command {
 	var applies bool
-	var limit int
+	var limit, offset int
 	cmd := &cobra.Command{
 		Use:   "log",
-		Short: "List plan checks and applies, newest first (find a stopped apply, or a plan ID for undo --plan)",
-		Long: `Lists recorded plan checks and applies with their status: ok, running or
-partial (an apply that stopped; rerunning plan apply on its file resumes
-it), and how many of their Spotify requests were made.`,
+		Short: "List plan checks and applies, newest first (find a stopped apply, or an apply ID for undo --plan)",
+		Long: `Lists recorded plan checks and applies, newest first, with their status.
+An apply is running, interrupted (recorded as running, but no spindle
+process holds the lock), stopped (an error stopped it), superseded (a newer
+check of the same plan replaced it, so it can no longer resume) or ok. A
+check is ok or superseded. Interrupted and stopped applies are resumable:
+plan apply on the same plan resumes them. Local; never calls Spotify.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := checkPage(cmd, limit, offset); err != nil {
+				return err
+			}
 			db, err := a.existingDB()
 			if err != nil {
 				return err
 			}
-			res, err := store.ListPlanLog(cmd.Context(), db, applies, limit, limitHint)
+			res, err := plan.Log(cmd.Context(), db, plan.LogOptions{ApplyOnly: applies, Limit: limit, Offset: offset, LockHeld: a.syncLockHeld})
 			if err != nil {
 				return err
 			}
-			if a.jsonOut {
-				return a.writeJSON(res)
-			}
-			rows := make([][]string, len(res.Items))
 			for i, e := range res.Items {
-				rows[i] = []string{strconv.FormatInt(e.ID, 10), e.Action, e.Status, fmt.Sprintf("%d/%d", e.Done, e.Total), localTime(e.CreatedAt), e.File, e.Description}
-			}
-			a.printRows([]string{"ID", "ACTION", "STATUS", "REQUESTS", "WHEN", "FILE", "DESCRIPTION"}, rows, res.Total, limitHint)
-			for _, e := range res.Items {
 				if e.Resumable {
-					fmt.Fprintf(a.stdout, "%s (%s); resume with: %s\n", a.color.yellow(fmt.Sprintf("Plan %d stopped", e.ID)), e.Error, a.color.command("spindle plan apply "+store.ShellQuote(e.File)))
+					res.Items[i].Resume = a.resumeAction(e)
 				}
 			}
+			if a.jsonOut {
+				return a.writeDoc("plan.log", res, nil)
+			}
+			a.printPlanLog(res)
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&applies, "applies", false, "only applies")
-	addLimitFlag(cmd, &limit)
+	addPageFlags(cmd, &limit, &offset, defaultLimit)
 	return cmd
+}
+
+// resumeAction is how to resume a resumable apply: plan apply on its
+// recorded file, or on stdin for a plan read from stdin.
+func (a *app) resumeAction(e plan.LogEntry) *contract.Action {
+	file := "-"
+	if e.Source.Path != nil {
+		file = store.ShellQuote(*e.Source.Path)
+	}
+	acts := a.fixActions("spindle plan apply "+file, fmt.Sprintf("resume apply %d where it stopped", e.ID))
+	if len(acts) == 0 {
+		return nil
+	}
+	return &acts[0]
+}
+
+// syncLockHeld reports whether a spindle process holds sync.lock (a sync
+// or plan apply is running).
+func (a *app) syncLockHeld() bool {
+	unlock, err := fsutil.Lock(context.Background(), a.paths.SyncLock(), 0)
+	if err != nil {
+		return errors.Is(err, fsutil.ErrLocked)
+	}
+	unlock()
+	return false
 }
 
 func (a *app) undoCmd() *cobra.Command {

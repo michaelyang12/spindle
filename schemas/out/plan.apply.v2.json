@@ -54,8 +54,11 @@
           "minimum": 1
         },
         "check_id": {
-          "description": "The check this apply ran: --check-id, or the newest check of the plan when the flag was omitted.",
-          "type": "integer",
+          "description": "The check this apply ran: --check-id, or the newest check of the plan when the flag was omitted. Null only when resuming an apply recorded before spindle 2.0 whose check is gone.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 1
         },
         "outcome": {

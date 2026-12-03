@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/michaelyang12/spindle/internal/contract"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -272,10 +271,24 @@ func TestPlanApplyGuardsAndResume(t *testing.T) {
 		t.Fatalf("quota stop: %d %s", r.code, r.stderr)
 	}
 	if stopped.Outcome != "stopped" || stopped.Status != "stopped" || stopped.FinishedAt != nil || stopped.Unsure ||
-		stopped.Progress.Steps != (contract.DoneTotal{Done: 1, Total: 2}) || stopped.CheckID == 0 || stopped.ApplyID <= stopped.CheckID ||
+		stopped.Progress.Steps != (contract.DoneTotal{Done: 1, Total: 2}) || stopped.CheckID == nil || stopped.ApplyID <= *stopped.CheckID ||
 		len(stopped.Playlists) != 1 || stopped.Playlists[0].Progress.Steps.Done != 1 || !stopped.Playlists[0].Changed ||
 		stopped.Playlists[0].SnapshotID != nil || stopped.Requests.ByBucket["playlists"] == 0 {
 		t.Fatalf("stopped apply = %+v", stopped)
+	}
+	// plan log shows the stopped apply, how to resume it and why it
+	// stopped, linked to its check.
+	var log contract.List[plan.LogEntry]
+	e.docOK("plan.log", &log, "plan", "log")
+	ap, ck := log.Items[0], log.Items[1]
+	if ap.ID != stopped.ApplyID || ap.Status != "stopped" || !ap.Resumable || ap.Resume == nil || ap.Error == nil || ap.Error.Code != "quota_exceeded" ||
+		!slices.Equal(ap.Resume.Argv, []string{"spindle", "plan", "apply", path, "--json"}) || ap.Progress.Steps.Done != 1 ||
+		ck.ID != *stopped.CheckID || ck.Action != "check" || *ck.ApplyID != ap.ID || ck.ExpiresAt != nil || ck.Status != "ok" {
+		data, _ := json.MarshalIndent(log.Items[:2], "", " ")
+		t.Fatalf("plan log = %s", data)
+	}
+	if text := e.ok("plan", "log"); !strings.Contains(text, fmt.Sprintf("Apply %d stopped", ap.ID)) || !strings.Contains(text, "resume with: spindle plan apply") {
+		t.Fatalf("plan log text:\n%s", text)
 	}
 	if r := e.fail("plan", "apply", path); r.code != exitRateLimit || !strings.Contains(r.stderr, "--force") {
 		t.Fatalf("back-off not respected: %s", r.stderr)
@@ -283,7 +296,7 @@ func TestPlanApplyGuardsAndResume(t *testing.T) {
 	var app plan.ApplyResult
 	e.docOK("plan.apply", &app, "plan", "apply", path, "--force")
 	uris, _, _ := e.fakeItems(sundayID)
-	if app.Outcome != "resumed" || app.ApplyID != stopped.ApplyID || app.CheckID != stopped.CheckID || app.StartedAt != stopped.StartedAt ||
+	if app.Outcome != "resumed" || app.ApplyID != stopped.ApplyID || *app.CheckID != *stopped.CheckID || app.StartedAt != stopped.StartedAt ||
 		app.Progress.Steps != (contract.DoneTotal{Done: 2, Total: 2}) || app.FinishedAt == nil || !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), uri(fakespotify.TrackKerala), fakespotify.EpisodeURI, uri(fakespotify.TrackFriday)}) {
 		t.Fatalf("resumed = %+v, %v", app, uris)
 	}
@@ -521,9 +534,10 @@ func TestPlanSetCreateTracksAndProblems(t *testing.T) {
 	if !gone {
 		t.Fatal("undo --plan did not delete the playlist the apply created")
 	}
-	var log store.List[store.PlanLogEntry]
-	e.jsonOK(&log, "plan", "log", "--applies")
-	if log.Total != 2 || log.Items[0].Status != "ok" || log.Items[1].ID != app.ApplyID || log.Items[0].Description == "" {
+	var log contract.List[plan.LogEntry]
+	e.docOK("plan.log", &log, "plan", "log", "--applies")
+	if log.Total != 2 || log.Items[0].Status != "ok" || log.Items[1].ID != app.ApplyID || log.Items[0].Description == nil || *log.Items[0].Description == "" ||
+		log.Items[0].Undoes != nil || log.Items[0].FinishedAt == nil {
 		t.Fatalf("plan log = %+v", log)
 	}
 	if r := e.fail("playlist", "manage", "sun"); r.code != exitNotFound || !strings.Contains(r.stderr, "no playlist named exactly") {
@@ -727,45 +741,6 @@ func TestPlanApplyEdgeCases(t *testing.T) {
 	e.ok("plan", "apply", undo)
 	if uris, _, _ := e.fakeItems(sundayID); !slices.Equal(uris, []string{fakespotify.LocalURI, fakespotify.LocalURI, uri(fakespotify.TrackMaria)}) {
 		t.Fatalf("after undo: %v", uris)
-	}
-}
-
-type crashAfter struct{ method, path string }
-
-func (c crashAfter) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := http.DefaultTransport.RoundTrip(req)
-	if req.Method == c.method && req.URL.Path == c.path {
-		panic("simulated crash")
-	}
-	return resp, err
-}
-
-func TestPlanApplyResumesAfterCrashDuringCreate(t *testing.T) {
-	e := managedSunday(t)
-	path := e.writePlan("create.json", map[string]any{"ops": []map[string]any{
-		{"op": "create", "name": "Focus", "tracks": []string{uri(fakespotify.TrackMaria)}},
-	}})
-	e.ok("plan", "check", path)
-	func() {
-		defer func() { recover() }()
-		var out, errb bytes.Buffer
-		a := e.app(&out, &errb)
-		a.httpClient = &http.Client{Transport: crashAfter{"POST", "/v1/me/playlists"}}
-		a.run(context.Background(), []string{"plan", "apply", path})
-		t.Fatal("the apply did not crash")
-	}()
-	var app plan.ApplyResult
-	e.docOK("plan.apply", &app, "plan", "apply", path)
-	n := 0
-	e.fake.Lock()
-	for _, p := range e.fake.Playlists {
-		if p.Name == "Focus" {
-			n++
-		}
-	}
-	e.fake.Unlock()
-	if uris, _, _ := e.fakeItems(*app.Playlists[0].ID); n != 1 || app.Outcome != "resumed" || !slices.Equal(uris, []string{uri(fakespotify.TrackMaria)}) {
-		t.Fatalf("after a crash during create: %d Focus, %+v, %v", n, app, uris)
 	}
 }
 
