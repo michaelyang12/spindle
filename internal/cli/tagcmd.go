@@ -1,11 +1,10 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,7 +43,7 @@ func (a *app) tagChangeCmd(op string) *cobra.Command {
 	var reason string
 	use, short, example := "add", "Add tags to subjects", `  spindle tag add track:"Khruangbin - Maria También" warm mid dinner --reason "unhurried groove, soft vocals"
   spindle tag add artist:Bonobo artist:Tycho electronic --reason "downtempo electronic"
-  spindle sql --raw "SELECT 'track:' || id FROM tracks WHERE ..." | spindle tag add - focus --reason "instrumental, steady"`
+  spindle sql --raw "SELECT json_quote('track:' || id) FROM tracks WHERE ..." | spindle tag add - focus --reason "instrumental, steady"`
 	var cmdAliases []string
 	if op == "remove" {
 		cmdAliases = []string{"remove"}
@@ -75,56 +74,92 @@ subject its own tags and reason, use spindle tag apply.
 			case len(tagArgs) == 0:
 				return usageError(cmd, errors.New("no tags given after the subjects"))
 			}
+			inputs, err := readSubjectInputs(cmd, subArgs)
+			if err != nil {
+				return err
+			}
 			db, err := a.existingDB()
 			if err != nil {
 				return err
 			}
-			// stdin is read before the transaction; a problem with it is
-			// reported after unknown tags, as before.
-			refs, where, refsErr := readSubjectRefs(cmd, subArgs)
-			var aliases map[string]string
+			command := "tag add"
+			if op == "remove" {
+				command = "tag rm"
+			}
 			// Tags and subjects resolve inside the write transaction, so a
 			// concurrent vocab change cannot slip in between.
-			changes, err := store.RecordTagOps(cmd.Context(), db, func(q store.Querier) ([]store.TagOp, error) {
-				tags, err := store.LookupTags(cmd.Context(), q, tagArgs)
+			var reqs []tagRequest
+			w, err := store.RecordTagOps(cmd.Context(), db, func(q store.Querier) ([]store.TagOp, error) {
+				tags, locs, err := lookupTagArgs(cmd, q, tagArgs, len(subArgs))
 				if err != nil {
 					return nil, err
 				}
-				if refsErr != nil {
-					return nil, refsErr
-				}
-				subs, err := resolveSubjects(cmd, q, refs, where)
+				subs, err := resolveSubjects(cmd, q, inputs)
 				if err != nil {
 					return nil, err
 				}
-				aliases = tagAliases(tags)
-				return store.TagOpsFor(subs, tags, op, reason)
+				reqs = make([]tagRequest, len(subs))
+				ops := make([]store.TagOp, len(subs))
+				for i, sub := range subs {
+					o := store.TagOp{Subject: sub.subject, Reason: reason}
+					if op == "add" {
+						o.Add = tags
+					} else {
+						o.Remove = tags
+					}
+					ops[i] = o
+					reqs[i] = tagRequest{subject: sub, op: o, tagLocs: map[string][]*contract.Location{op: locs}}
+				}
+				return ops, nil
 			})
 			if err != nil {
 				return err
 			}
-			return a.printTagChanges(op, reason, aliases, changes)
+			return a.reportTagWrite(cmd, db, command, reqs, w)
 		},
 	}
 	cmd.Flags().StringVar(&reason, "reason", "", "why (required; stored with each judgment)")
 	return cmd
 }
 
-func tagAliases(tags []store.ResolvedTag) map[string]string {
-	out := map[string]string{}
-	for _, t := range tags {
-		if g := store.NormalizeTag(t.Given); g != t.Name {
-			out[g] = t.Name
+// lookupTagArgs resolves the tag arguments (from argument index first on)
+// through q, once per distinct tag, with the location of each.
+func lookupTagArgs(cmd *cobra.Command, q store.Querier, names []string, first int) ([]store.ResolvedTag, []*contract.Location, error) {
+	var tags []store.ResolvedTag
+	var locs []*contract.Location
+	var problems []problem
+	for j, name := range names {
+		loc := contract.ArgLocation(first + j)
+		found, err := store.LookupTags(cmd.Context(), q, []string{name})
+		if err != nil {
+			problems = append(problems, newProblem(loc, err))
+			continue
+		}
+		if !slices.ContainsFunc(tags, func(t store.ResolvedTag) bool { return t.Name == found[0].Name }) {
+			tags, locs = append(tags, found[0]), append(locs, loc)
 		}
 	}
-	return out
+	switch {
+	case len(problems) == 1:
+		return nil, nil, problems[0].err
+	case len(problems) > 1:
+		return nil, nil, &batchError{msg: fmt.Sprintf("%d of %d tags are not in the vocabulary; nothing was recorded", len(problems), len(names)),
+			problems: problems, fix: "spindle vocab ls", note: "use vocabulary tags or their aliases"}
+	}
+	return tags, locs, nil
 }
 
-type tagLine struct {
-	Subject string   `json:"subject"`
-	Add     []string `json:"add"`
-	Remove  []string `json:"remove"`
-	Reason  string   `json:"reason"`
+// reportTagWrite writes urn:spindle:tag.write:2, or the table.
+func (a *app) reportTagWrite(cmd *cobra.Command, db *store.DB, command string, reqs []tagRequest, w store.TagWrite) error {
+	data, err := tagWriteResult(cmd, db, command, reqs, w)
+	if err != nil {
+		return err
+	}
+	if a.jsonOut {
+		return a.writeDoc("tag.write", data, nil)
+	}
+	a.printTagWrite(data)
+	return nil
 }
 
 func (a *app) tagApplyCmd() *cobra.Command {
@@ -146,140 +181,53 @@ Otherwise every change is recorded in one transaction.
   printf '%s\n' '{"subject":"artist:Tycho","add":["electronic","dreamy"],"reason":"lush downtempo"}' | spindle tag apply`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			in := cmd.InOrStdin()
+			r, path := cmd.InOrStdin(), ""
 			if len(args) == 1 && args[0] != "-" {
 				f, err := os.Open(args[0])
 				if err != nil {
 					return withFix(err, "spindle tag apply <file of JSON lines>", "")
 				}
 				defer f.Close()
-				in = f
+				if path, err = filepath.Abs(args[0]); err != nil {
+					return err
+				}
+				r = f
 			}
-			lines, nums, err := readLines(in)
+			in, err := readJSONLines(r, path)
 			if err != nil {
 				return err
 			}
-			if len(lines) == 0 {
+			specs := parseTagLines(in)
+			if len(in.probs) > 0 {
+				return tagLineError(in.probs, len(in.lines))
+			}
+			if len(specs) == 0 {
 				return usageError(cmd, errors.New("no lines given"))
 			}
 			db, err := a.existingDB()
 			if err != nil {
 				return err
 			}
-			var aliases map[string]string
-			// Lines are checked inside the write transaction, so a concurrent
+			// Lines resolve inside the write transaction, so a concurrent
 			// vocab change either shows up as a problem or waits.
-			changes, err := store.RecordTagOps(cmd.Context(), db, func(q store.Querier) ([]store.TagOp, error) {
-				ops, al, err := checkTagLines(cmd, q, lines, nums)
-				aliases = al
-				return ops, err
+			var reqs []tagRequest
+			w, err := store.RecordTagOps(cmd.Context(), db, func(q store.Querier) ([]store.TagOp, error) {
+				reqs, err = resolveTagLines(cmd, q, in, specs)
+				if err != nil {
+					return nil, err
+				}
+				ops := make([]store.TagOp, len(reqs))
+				for i, r := range reqs {
+					ops[i] = r.op
+				}
+				return ops, nil
 			})
 			if err != nil {
 				return err
 			}
-			return a.printTagChanges("apply", "", aliases, changes)
+			return a.reportTagWrite(cmd, db, "tag apply", reqs, w)
 		},
 	}
-}
-
-// checkTagLines parses and resolves tag apply's lines through q, returning
-// the ops and the aliases used, or a batch error listing every bad line.
-func checkTagLines(cmd *cobra.Command, q store.Querier, lines []string, nums []int) ([]store.TagOp, map[string]string, error) {
-	ctx := cmd.Context()
-	var ops []store.TagOp
-	var problems []problem
-	aliases := map[string]string{}
-	bad := func(n int, err error) {
-		problems = append(problems, newProblem(contract.LineLocation("", n, ""), err))
-	}
-	for i, line := range lines {
-		var tl tagLine
-		dec := json.NewDecoder(strings.NewReader(line))
-		dec.DisallowUnknownFields()
-		err := dec.Decode(&tl)
-		if err == nil && dec.More() {
-			err = errors.New("more than one JSON value on the line")
-		}
-		if err != nil {
-			bad(nums[i], fmt.Errorf("not a JSON object with subject, add, remove and reason: %v", err))
-			continue
-		}
-		sub, err := parseSubject(cmd, q, tl.Subject)
-		if err != nil {
-			bad(nums[i], err)
-			continue
-		}
-		op := store.TagOp{Subject: sub, Reason: tl.Reason}
-		if op.Add, err = store.LookupTags(ctx, q, tl.Add); err != nil {
-			bad(nums[i], err)
-			continue
-		}
-		if op.Remove, err = store.LookupTags(ctx, q, tl.Remove); err != nil {
-			bad(nums[i], err)
-			continue
-		}
-		if err := store.CheckTagOp(op); err != nil {
-			bad(nums[i], err)
-			continue
-		}
-		for k, v := range tagAliases(append(slices.Clone(op.Add), op.Remove...)) {
-			aliases[k] = v
-		}
-		ops = append(ops, op)
-	}
-	if len(problems) > 0 {
-		return nil, nil, &batchError{msg: fmt.Sprintf("%d of %d lines have problems; nothing was recorded", len(problems), len(lines)),
-			problems: problems, fix: "spindle tag apply --help", note: "fix those lines and rerun; subjects resolve as in spindle show, tags as in spindle vocab ls"}
-	}
-	return ops, aliases, nil
-}
-
-// printTagChanges reports tag add, rm or apply: an alias line per alias, a
-// summary, and (in tables) at most defaultLimit subjects.
-func (a *app) printTagChanges(op, reason string, aliases map[string]string, changes []store.TagChange) error {
-	judgments, unchanged := 0, 0
-	for _, c := range changes {
-		judgments += len(c.Added) + len(c.Removed) + len(c.Replaced)
-		unchanged += len(c.Unchanged)
-	}
-	const hint = "Pass --json to see every subject."
-	if a.jsonOut {
-		return a.writeJSON(struct {
-			Op             string            `json:"op"`
-			Reason         string            `json:"reason,omitempty"`
-			Aliases        map[string]string `json:"aliases"`
-			JudgmentsAdded int               `json:"judgments_added"`
-			store.List[store.TagChange]
-		}{op, reason, aliases, judgments, store.NewList(changes, len(changes), "")})
-	}
-	for _, given := range slices.Sorted(maps.Keys(aliases)) {
-		fmt.Fprintf(a.stdout, "%s is an alias of %s\n", given, aliases[given])
-	}
-	fmt.Fprintf(a.stdout, "Recorded %d judgments on %d subjects (%d tags already as asked).\n", judgments, len(changes), unchanged)
-	shown := changes
-	if len(shown) > defaultLimit {
-		shown = shown[:defaultLimit]
-	}
-	rows := make([][]string, len(shown))
-	for i, c := range shown {
-		row := []string{c.Subject.Type, c.Subject.ID, c.Subject.Name}
-		switch op {
-		case "add":
-			row = append(row, strings.Join(c.Added, ", "), strings.Join(c.Unchanged, ", "), strings.Join(c.Replaced, ", "))
-		case "remove":
-			row = append(row, strings.Join(c.Removed, ", "), strings.Join(c.Unchanged, ", "))
-		default:
-			row = append(row, strings.Join(c.Added, ", "), strings.Join(c.Removed, ", "), strings.Join(c.Unchanged, ", "), strings.Join(c.Replaced, ", "))
-		}
-		rows[i] = row
-	}
-	cols := map[string][]string{
-		"add":    {"TYPE", "ID", "NAME", "ADDED", "ALREADY_TAGGED", "REPLACED"},
-		"remove": {"TYPE", "ID", "NAME", "REMOVED", "NOT_TAGGED"},
-		"apply":  {"TYPE", "ID", "NAME", "ADDED", "REMOVED", "UNCHANGED", "REPLACED"},
-	}[op]
-	a.printRows(cols, rows, len(changes), hint)
-	return nil
 }
 
 // parseEnergy reads --energy: a level ("high") or a range of levels

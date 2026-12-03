@@ -32,29 +32,60 @@ type ResolvedTag struct {
 	Name  string
 	Kind  string
 	Given string
+	// MatchType is how Given reached the tag: exact, alias, or renamed
+	// (through a rename chain).
+	MatchType string
+}
+
+// Ref is the tag as a contract TagRef.
+func (t ResolvedTag) Ref() contract.TagRef { return contract.TagRef{Tag: t.Name, Kind: t.Kind} }
+
+// VocabMatch is the unique match of a vocabulary lookup: given resolved to
+// the tag through matchType.
+func VocabMatch(ctx context.Context, q Querier, given, tag, matchType string) (*contract.MatchResult, error) {
+	e := contract.TagEntity{Type: "tag", Tag: tag}
+	var desc sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT kind, description FROM tag_vocab WHERE name = ?`, tag).Scan(&e.Kind, &desc); err != nil {
+		return nil, err
+	}
+	if desc.Valid {
+		e.Description = &desc.String
+	}
+	top := contract.Candidate{Rank: 1, Score: 1, MatchType: matchType, MatchedFields: []string{"tag"}, Source: "vocab", Entity: e}
+	m := EmptyMatch("tag", given, false)
+	m.Status, m.Top = "unique", &top
+	m.Candidates = contract.Complete([]contract.Candidate{top}, candidateOrder)
+	return m, nil
 }
 
 // resolveTag follows aliases and renames from a normalized name to a live
 // tag.
 func resolveTag(ctx context.Context, q Querier, n string) (ResolvedTag, bool, error) {
+	how := "exact"
 	for range 8 {
 		var r ResolvedTag
 		var retired bool
-		var next string
-		err := q.QueryRowContext(ctx, `SELECT v.name, v.kind, v.retired_at IS NOT NULL, coalesce(v.replaced_by, '') FROM tag_vocab v WHERE v.name = ?1
-			UNION ALL SELECT v.name, v.kind, v.retired_at IS NOT NULL, coalesce(v.replaced_by, '') FROM tag_alias a JOIN tag_vocab v ON v.name = a.tag WHERE a.alias = ?1
-			LIMIT 1`, n).Scan(&r.Name, &r.Kind, &retired, &next)
+		var next, src string
+		err := q.QueryRowContext(ctx, `SELECT v.name, v.kind, v.retired_at IS NOT NULL, coalesce(v.replaced_by, ''), 'tag' FROM tag_vocab v WHERE v.name = ?1
+			UNION ALL SELECT v.name, v.kind, v.retired_at IS NOT NULL, coalesce(v.replaced_by, ''), 'alias' FROM tag_alias a JOIN tag_vocab v ON v.name = a.tag WHERE a.alias = ?1
+			LIMIT 1`, n).Scan(&r.Name, &r.Kind, &retired, &next, &src)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			return ResolvedTag{}, false, nil
 		case err != nil:
 			return ResolvedTag{}, false, err
+		}
+		if src == "alias" && how == "exact" {
+			how = "alias"
+		}
+		switch {
 		case !retired:
+			r.MatchType = how
 			return r, true, nil
 		case next == "":
 			return ResolvedTag{}, false, nil
 		}
-		n = next
+		how, n = "renamed", next
 	}
 	return ResolvedTag{}, false, nil
 }

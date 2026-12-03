@@ -3,48 +3,71 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"slices"
 	"strings"
 )
 
-// AddNotes records the same free-text note on each subject that prepare
-// resolves, in one transaction with the resolution, returning the subjects
-// and the judgment IDs. If prepare fails, nothing is recorded and its error
-// is returned as is.
-func AddNotes(ctx context.Context, db *DB, text string, prepare func(q Querier) ([]Subject, error)) ([]Subject, []int64, error) {
+// NoteResult is what AddNotes did for one subject: recorded a note, or
+// found the same text as the subject's latest note (already_noted) and
+// recorded nothing. Note is the recorded or the existing note.
+type NoteResult struct {
+	Subject Subject
+	Status  string
+	Note    contract.NoteEntry
+}
+
+// AddNotes records the same note on every subject prepare resolves, in one
+// transaction with the resolution. A subject whose latest note has the same
+// text gets no new note (G8: replaying a batch records nothing). If prepare
+// fails, nothing is recorded and its error is returned as is. recordedAt is
+// the time on the notes recorded, or "" when none was.
+func AddNotes(ctx context.Context, db *DB, text string, prepare func(q Querier) ([]Subject, error)) (recordedAt string, out []NoteResult, err error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return nil, nil, &InvalidError{Msg: "the note is empty"}
+		return "", nil, &InvalidError{Msg: "the note is empty"}
 	}
-	var subjects []Subject
-	var ids []int64
-	err := db.Tx(ctx, func(tx *sql.Tx) error {
+	err = db.Tx(ctx, func(tx *sql.Tx) error {
 		subs, err := prepare(tx)
 		if err != nil {
 			return err
 		}
 		now := Now()
-		written := make([]int64, 0, len(subs))
+		results := make([]NoteResult, 0, len(subs))
 		for _, s := range subs {
+			var id int64
+			var latest, at string
+			err := tx.QueryRowContext(ctx, `SELECT id, note, created_at FROM judgments WHERE subject_type = ? AND subject_id = ? AND op = 'note' ORDER BY id DESC LIMIT 1`,
+				s.Type, s.ID).Scan(&id, &latest, &at)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil && latest == text {
+				results = append(results, NoteResult{Subject: s, Status: "already_noted",
+					Note: contract.NoteEntry{JudgmentID: id, Text: latest, CreatedAt: contract.StoredTime(at)}})
+				continue
+			}
 			res, err := tx.ExecContext(ctx, `INSERT INTO judgments (subject_type, subject_id, op, note, created_at) VALUES (?, ?, 'note', ?, ?)`,
 				s.Type, s.ID, text, now)
 			if err != nil {
 				return err
 			}
-			id, err := res.LastInsertId()
-			if err != nil {
+			if id, err = res.LastInsertId(); err != nil {
 				return err
 			}
-			written = append(written, id)
+			recordedAt = now
+			results = append(results, NoteResult{Subject: s, Status: "recorded",
+				Note: contract.NoteEntry{JudgmentID: id, Text: text, CreatedAt: contract.StoredTime(now)}})
 		}
-		subjects, ids = subs, written
+		out = results
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return "", nil, err
 	}
-	return subjects, ids, nil
+	return recordedAt, out, nil
 }
 
 type CurrentTag struct {

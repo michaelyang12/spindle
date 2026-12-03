@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
+	"slices"
 	"strings"
 )
 
@@ -19,26 +21,23 @@ func (s Subject) URI() string { return "spotify:" + s.Type + ":" + s.ID }
 // ResolveSubject finds a library item of the given type by ID, URI, URL or
 // name, as the show commands do.
 func ResolveSubject(ctx context.Context, q Querier, typ, ref string) (Subject, error) {
-	var id string
-	var err error
-	switch typ {
-	case "track":
-		id, err = ResolveTrack(ctx, q, ref)
-	case "artist":
-		id, err = ResolveArtist(ctx, q, ref)
-	case "album":
-		id, err = ResolveAlbum(ctx, q, ref)
-	case "playlist":
-		id, err = ResolvePlaylist(ctx, q, ref)
-	default:
-		return Subject{}, &InvalidError{Msg: fmt.Sprintf("unknown subject type %q (types: %s)", typ, strings.Join(SubjectTypes, ", "))}
+	s, _, err := LookupSubject(ctx, q, typ, ref)
+	return s, err
+}
+
+// LookupSubject is ResolveSubject, also returning the match that chose the
+// subject (status unique).
+func LookupSubject(ctx context.Context, q Querier, typ, ref string) (Subject, *contract.MatchResult, error) {
+	if !slices.Contains(SubjectTypes, typ) {
+		return Subject{}, nil, &InvalidError{Msg: fmt.Sprintf("unknown subject type %q (types: %s)", typ, strings.Join(SubjectTypes, ", "))}
 	}
+	id, m, err := Lookup(ctx, q, typ, ref, "")
 	if err != nil {
-		return Subject{}, err
+		return Subject{}, m, err
 	}
 	s := Subject{Type: typ, ID: id}
 	s.Name, err = subjectName(ctx, q, typ, id)
-	return s, err
+	return s, m, err
 }
 
 const albumArtistsSQL = `(SELECT group_concat(a.name, ', ' ORDER BY x.position) FROM album_artists x JOIN artists a ON a.id = x.artist_id WHERE x.album_id = al.id)`

@@ -92,6 +92,9 @@ type problem struct {
 	loc  *contract.Location
 	err  error
 	code contract.Code // "" classifies err
+	// ready is a problem built in full, reported as is (loc, err and code
+	// are unused).
+	ready *contract.Problem
 }
 
 func newProblem(loc *contract.Location, err error) problem { return problem{loc: loc, err: err} }
@@ -133,6 +136,10 @@ func (e *batchError) Error() string {
 	var b strings.Builder
 	b.WriteString(e.msg)
 	for _, p := range e.problems {
+		if p.ready != nil {
+			b.WriteString("\n  " + locationText(p.ready.Location) + ": " + p.ready.Message)
+			continue
+		}
 		b.WriteString("\n  " + locationText(p.loc) + ": " + p.err.Error())
 	}
 	return b.String()
@@ -316,7 +323,11 @@ func (a *app) classifyKnown(err error, out contract.Error) contract.Error {
 		}
 		set(code, fix, "")
 	case errors.As(err, &inv):
-		set(contract.InvalidValue, a.cmdPath()+" --help", "")
+		code := contract.InvalidValue
+		if inv.Code != "" {
+			code = inv.Code
+		}
+		set(code, a.cmdPath()+" --help", "")
 	case errors.As(err, &km):
 		details["expected"], details["got"] = km.Expected, km.Got
 		out.Match = store.EmptyMatch(km.Expected, km.Query, true)
@@ -403,6 +414,9 @@ func planProblem(path string, p plan.Problem) contract.Problem {
 
 // problemOf reports one batch item.
 func (a *app) problemOf(p problem) contract.Problem {
+	if p.ready != nil {
+		return *p.ready
+	}
 	inner := a.classify(p.err)
 	code := p.code
 	if code == "" {

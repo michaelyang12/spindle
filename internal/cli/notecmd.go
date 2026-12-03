@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -32,31 +33,80 @@ func (a *app) noteCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			refs, where, err := readSubjectRefs(cmd, args[:len(args)-1])
+			inputs, err := readSubjectInputs(cmd, args[:len(args)-1])
 			if err != nil {
 				return err
 			}
-			subs, ids, err := store.AddNotes(cmd.Context(), db, text, func(q store.Querier) ([]store.Subject, error) {
-				return resolveSubjects(cmd, q, refs, where)
+			var subs []resolvedSubject
+			at, results, err := store.AddNotes(cmd.Context(), db, text, func(q store.Querier) ([]store.Subject, error) {
+				if subs, err = resolveSubjects(cmd, q, inputs); err != nil {
+					return nil, err
+				}
+				out := make([]store.Subject, len(subs))
+				for i, r := range subs {
+					out[i] = r.subject
+				}
+				return out, nil
 			})
 			if err != nil {
 				return err
 			}
-			if a.jsonOut {
-				type noted struct {
-					Subject    store.Subject `json:"subject"`
-					JudgmentID int64         `json:"judgment_id"`
-				}
-				items := make([]noted, len(subs))
-				for i, s := range subs {
-					items[i] = noted{s, ids[i]}
-				}
-				return a.writeJSON(store.NewList(items, len(items), ""))
+			data, err := noteWriteResult(cmd, db, strings.TrimSpace(text), at, subs, results)
+			if err != nil {
+				return err
 			}
-			for _, s := range subs {
-				fmt.Fprintf(a.stdout, "Noted on %s %s (%s).\n", s.Type, s.Name, s.ID)
+			if a.jsonOut {
+				return a.writeDoc("note.write", data, nil)
+			}
+			for _, r := range data.Results {
+				typ, id, name := subjectCells(r.Subject)
+				verb := "Noted on"
+				if r.Status == "already_noted" {
+					verb = "Already noted on"
+				}
+				fmt.Fprintf(a.stdout, "%s %s %s (%s).\n", verb, typ, name, id)
 			}
 			return nil
 		},
 	}
+}
+
+// noteWriteData is the data of urn:spindle:note.write:2.
+type noteWriteData struct {
+	Text       string             `json:"text"`
+	RecordedAt *string            `json:"recorded_at"`
+	Results    []noteResult       `json:"results"`
+	Counts     noteWriteCounts    `json:"counts"`
+	Warnings   []contract.Problem `json:"warnings"`
+}
+
+type noteResult struct {
+	writeItem
+	Status string             `json:"status"`
+	Note   contract.NoteEntry `json:"note"`
+}
+
+type noteWriteCounts struct {
+	SubjectCount      int `json:"subject_count"`
+	RecordedCount     int `json:"recorded_count"`
+	AlreadyNotedCount int `json:"already_noted_count"`
+}
+
+func noteWriteResult(cmd *cobra.Command, q store.Querier, text, at string, subs []resolvedSubject, results []store.NoteResult) (*noteWriteData, error) {
+	out := &noteWriteData{Text: text, RecordedAt: contract.StoredTimeOrNull(at), Results: make([]noteResult, len(subs)), Warnings: editionWarnings(subs)}
+	for i, r := range subs {
+		ref, err := subjectRef(cmd, q, r.subject)
+		if err != nil {
+			return nil, err
+		}
+		res := results[i]
+		out.Results[i] = noteResult{writeItem: writeItem{Index: r.index, Location: r.loc, Subject: ref, Match: r.match}, Status: res.Status, Note: res.Note}
+		if res.Status == "recorded" {
+			out.Counts.RecordedCount++
+		} else {
+			out.Counts.AlreadyNotedCount++
+		}
+	}
+	out.Counts.SubjectCount = len(out.Results)
+	return out, nil
 }

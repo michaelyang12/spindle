@@ -1,10 +1,8 @@
 package cli
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"slices"
 	"strings"
@@ -19,8 +17,9 @@ import (
 const subjectHelp = `A subject is a Spotify URI or URL, or <type>:<ref> where type is track,
 artist, album or playlist and ref is an ID or a name as for spindle show
 (for tracks and albums, "artist - title"). Pass - to read subjects from
-stdin, one per line (blank lines and lines starting with # are skipped),
-for example from spindle sql --raw "SELECT 'track:' || id FROM ...".`
+stdin as JSON Lines (docs/contract/inputs.md): one JSON string in that
+grammar, {"uri": "..."} or {"type": "track", "id": "..."} per line, for
+example from jq '.data.items[].uri' (without -r).`
 
 const vocabHelp = `Kinds: mood is the feeling (warm, dark), energy the intensity on one
 scale (low < mid < high < peak; one per subject, so adding one replaces the
@@ -49,8 +48,9 @@ func spotifyRef(s string) (kind, id string, ok bool) {
 	return parts[0], parts[1], true
 }
 
-// parseSubject turns a subject argument into a library item.
-func parseSubject(cmd *cobra.Command, q store.Querier, s string) (store.Subject, error) {
+// parseSubject resolves one subject reference through q, returning the
+// subject and the match that chose it.
+func parseSubject(cmd *cobra.Command, q store.Querier, s string) (store.Subject, *contract.MatchResult, error) {
 	s = strings.TrimSpace(s)
 	typ, ref := "", s
 	if t, r, ok := strings.Cut(s, ":"); ok && slices.Contains(store.SubjectTypes, t) {
@@ -59,94 +59,115 @@ func parseSubject(cmd *cobra.Command, q store.Querier, s string) (store.Subject,
 	if kind, id, ok := spotifyRef(ref); ok {
 		switch {
 		case !slices.Contains(store.SubjectTypes, kind):
-			return store.Subject{}, usageError(cmd, fmt.Errorf("%q is a %s; only a %s can be judged", s, kind, strings.Join(store.SubjectTypes, ", ")))
+			return store.Subject{}, nil, usageError(cmd, fmt.Errorf("%q is a %s; only a %s can be judged", s, kind, strings.Join(store.SubjectTypes, ", ")))
 		case typ != "" && kind != typ:
-			return store.Subject{}, usageError(cmd, fmt.Errorf("%q is a %s, not a %s", s, kind, typ))
+			return store.Subject{}, nil, usageError(cmd, fmt.Errorf("%q is a %s, not a %s", s, kind, typ))
 		}
-		return store.ResolveSubject(cmd.Context(), q, kind, "spotify:"+kind+":"+id)
+		return store.LookupSubject(cmd.Context(), q, kind, "spotify:"+kind+":"+id)
 	}
 	if typ == "" || ref == "" {
-		return store.Subject{}, usageError(cmd, fmt.Errorf("subject %q is not a Spotify URI or URL, or <type>:<ref> such as track:\"Khruangbin - Maria También\"", s))
+		return store.Subject{}, nil, usageError(cmd, fmt.Errorf("subject %q is not a Spotify URI or URL, or <type>:<ref> such as track:\"Khruangbin - Maria También\"", s))
 	}
-	return store.ResolveSubject(cmd.Context(), q, typ, ref)
+	return store.LookupSubject(cmd.Context(), q, typ, ref)
 }
 
-// readLines returns stdin's non-blank lines that are not # comments, with
-// their line numbers.
-func readLines(r io.Reader) ([]string, []int, error) {
-	var lines []string
-	var nums []int
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 1<<20)
-	for n := 1; sc.Scan(); n++ {
-		if line := strings.TrimSpace(sc.Text()); line != "" && !strings.HasPrefix(line, "#") {
-			lines, nums = append(lines, line), append(nums, n)
-		}
-	}
-	return lines, nums, sc.Err()
+// subjectInput is one subject reference given to tag add, tag rm or note:
+// an argument, or a line of stdin.
+type subjectInput struct {
+	ref string
+	loc *contract.Location
 }
 
-// readSubjectRefs gathers subject arguments, reading stdin's lines for "-",
-// with where each came from (argument n, stdin line n). It runs before the
-// write transaction, so the lock is never held while stdin is read.
-func readSubjectRefs(cmd *cobra.Command, args []string) (refs []string, where []*contract.Location, err error) {
-	return readInputs(cmd, args, "subjects")
-}
-
-// readInputs reads arguments, with - standing for stdin's non-blank lines,
-// and where each came from. what names the inputs in the error for empty
-// stdin.
-func readInputs(cmd *cobra.Command, args []string, what string) (refs []string, where []*contract.Location, err error) {
+// readSubjectInputs gathers subject arguments, reading stdin as subject
+// lines (urn:spindle:subject-line:1) for "-". A bad line refuses the batch.
+func readSubjectInputs(cmd *cobra.Command, args []string) ([]subjectInput, error) {
 	if stdins := len(slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s != "-" })); stdins > 1 {
-		return nil, nil, usageError(cmd, errors.New("- (stdin) may be given once"))
+		return nil, usageError(cmd, errors.New("- (stdin) may be given once"))
 	}
+	var out []subjectInput
 	for i, arg := range args {
 		if arg != "-" {
-			refs, where = append(refs, arg), append(where, contract.ArgLocation(i))
+			out = append(out, subjectInput{arg, contract.ArgLocation(i)})
 			continue
 		}
-		lines, nums, err := readLines(cmd.InOrStdin())
+		in, err := readJSONLines(cmd.InOrStdin(), "")
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if len(lines) == 0 {
-			return nil, nil, usageError(cmd, fmt.Errorf("no %s given (stdin was empty)", what))
+		var refs []subjectInput
+		for _, l := range in.lines {
+			if ref, ok := in.subjectRef(l.num, l.node, ""); ok {
+				refs = append(refs, subjectInput{ref, contract.LineLocation("", l.num, "")})
+			}
 		}
-		for j, l := range lines {
-			refs, where = append(refs, l), append(where, contract.LineLocation("", nums[j], ""))
+		if len(in.probs) > 0 {
+			return nil, &batchError{msg: fmt.Sprintf("stdin has %s; nothing was recorded", plural(len(in.probs), "problem", "problems")),
+				problems: sortProblems(in.probs), fix: cmd.CommandPath() + " --help", note: "stdin holds one JSON value per line: a string such as \"artist:Khruangbin\", {\"uri\": ...} or {\"type\": ..., \"id\": ...}"}
 		}
+		if len(refs) == 0 {
+			return nil, usageError(cmd, errors.New("no subjects given (stdin was empty)"))
+		}
+		out = append(out, refs...)
 	}
-	return refs, where, nil
+	return out, nil
 }
 
-// resolveSubjects resolves subject refs from readSubjectRefs through q
-// (the write transaction, so what is resolved is what gets written). Every
-// bad subject is reported, with its argument or stdin line.
-func resolveSubjects(cmd *cobra.Command, q store.Querier, refs []string, where []*contract.Location) ([]store.Subject, error) {
-	var out []store.Subject
+// resolvedSubject is a subject input resolved: index is its position among
+// the inputs (the first, for a subject given twice).
+type resolvedSubject struct {
+	index   int
+	loc     *contract.Location
+	subject store.Subject
+	match   *contract.MatchResult
+}
+
+// resolveSubjects resolves subject inputs through q, once per distinct
+// subject, or returns an error listing every input that could not be used.
+func resolveSubjects(cmd *cobra.Command, q store.Querier, inputs []subjectInput) ([]resolvedSubject, error) {
+	var out []resolvedSubject
 	var problems []problem
 	var first error
-	for i, r := range refs {
-		s, err := parseSubject(cmd, q, r)
+	for i, in := range inputs {
+		s, m, err := parseSubject(cmd, q, in.ref)
 		if err != nil {
 			if first == nil {
 				first = err
 			}
-			problems = append(problems, newProblem(where[i], err))
+			problems = append(problems, newProblem(in.loc, err))
 			continue
 		}
-		if !slices.Contains(out, s) {
-			out = append(out, s)
+		if !slices.ContainsFunc(out, func(r resolvedSubject) bool { return r.subject.Type == s.Type && r.subject.ID == s.ID }) {
+			out = append(out, resolvedSubject{index: i, loc: in.loc, subject: s, match: m})
 		}
 	}
 	switch {
 	case len(problems) == 0:
 		return out, nil
-	case len(refs) == 1:
+	case len(inputs) == 1:
 		return nil, first
 	}
-	return nil, &batchError{msg: fmt.Sprintf("%d of %d subjects could not be used; nothing was recorded", len(problems), len(refs)),
+	return nil, &batchError{msg: fmt.Sprintf("%d of %d subjects could not be used; nothing was recorded", len(problems), len(inputs)),
 		problems: problems, fix: "spindle find <name>", note: "fix or drop those subjects, then rerun"}
+}
+
+// editionWarnings are the edition_match warnings of the subjects an edition
+// match decided (a stricter consumer may refuse them).
+func editionWarnings(subs []resolvedSubject) []contract.Problem {
+	out := []contract.Problem{}
+	for _, r := range subs {
+		if r.match == nil || r.match.Top == nil || r.match.Top.MatchType != "edition" {
+			continue
+		}
+		w := contract.NewWarning(contract.EditionMatch, fmt.Sprintf("%q matched %s by edition (another release of the same title)", r.match.Query.Raw, r.subject.Name))
+		w.Location = r.loc
+		out = append(out, w)
+	}
+	return out
+}
+
+// subjectRef is a subject's closed reference, for write results.
+func subjectRef(cmd *cobra.Command, q store.Querier, s store.Subject) (any, error) {
+	return store.SubjectRefOr(cmd.Context(), q, s.Type, s.ID)
 }
 
 // splitSubjects splits arguments into the leading subjects (anything with a

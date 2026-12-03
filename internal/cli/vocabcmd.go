@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ func (a *app) vocabCmd() *cobra.Command {
 	}
 	var kind string
 	var retired bool
+	var limit, offset int
 	ls := &cobra.Command{
 		Use:   "ls",
 		Short: "List vocabulary tags with their aliases and how many subjects carry them",
@@ -28,6 +30,9 @@ into them ("was: ..."), and how many subjects carry each. --retired also
 lists renamed and dropped tags; vocab add revives a retired name.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := checkPage(cmd, limit, offset); err != nil {
+				return err
+			}
 			if kind != "" && !slices.Contains(store.TagKinds, kind) {
 				return usageError(cmd, fmt.Errorf("unknown kind %q (kinds: %s)", kind, strings.Join(store.TagKinds, ", ")))
 			}
@@ -35,15 +40,16 @@ lists renamed and dropped tags; vocab add revives a retired name.`,
 			if err != nil {
 				return err
 			}
-			vocab, err := store.ListVocab(cmd.Context(), db, kind, retired)
+			all, err := store.ListVocab(cmd.Context(), db, kind, retired)
 			if err != nil {
 				return err
 			}
+			list := contract.Page(all, limit, offset, store.VocabOrder)
 			if a.jsonOut {
-				return a.writeJSON(store.NewList(vocab, len(vocab), ""))
+				return a.writeDoc("vocab.ls", list, nil)
 			}
-			rows := make([][]string, len(vocab))
-			for i, v := range vocab {
+			rows := make([][]string, len(list.Items))
+			for i, v := range list.Items {
 				rank := ""
 				if v.Rank != nil {
 					rank = strconv.Itoa(*v.Rank)
@@ -54,19 +60,20 @@ lists renamed and dropped tags; vocab add revives a retired name.`,
 				}
 				name := v.Name
 				switch {
-				case v.ReplacedBy != "":
-					name += " (retired, now " + v.ReplacedBy + ")"
-				case v.RetiredAt != "":
+				case v.ReplacedBy != nil:
+					name += " (retired, now " + *v.ReplacedBy + ")"
+				case v.RetiredAt != nil:
 					name += " (retired)"
 				}
-				rows[i] = []string{v.Kind, name, rank, strconv.Itoa(v.Uses), strings.Join(aliases, ", "), v.Description}
+				rows[i] = []string{v.Kind, name, rank, strconv.Itoa(v.UseCount), strings.Join(aliases, ", "), deref(v.Description)}
 			}
-			a.printTable([]string{"KIND", "TAG", "RANK", "USES", "ALIASES", "DESCRIPTION"}, rows)
+			a.printRows([]string{"KIND", "TAG", "RANK", "USES", "ALIASES", "DESCRIPTION"}, rows, list.Total, "Pass --limit 0 to see every tag.")
 			return nil
 		},
 	}
 	ls.Flags().StringVar(&kind, "kind", "", "only this kind ("+strings.Join(store.TagKinds, ", ")+")")
 	ls.Flags().BoolVar(&retired, "retired", false, "also list renamed and dropped tags")
+	addPageFlags(ls, &limit, &offset, 0)
 
 	var addKind, description string
 	var rank int
@@ -91,15 +98,11 @@ letters, digits, spaces, & and '. Adding a retired tag's name revives it
 			if err != nil {
 				return err
 			}
-			v, err := store.AddVocab(cmd.Context(), db, args[0], addKind, r, description)
+			ch, err := store.AddVocab(cmd.Context(), db, args[0], addKind, r, description)
 			if err != nil {
 				return err
 			}
-			if a.jsonOut {
-				return a.writeJSON(v)
-			}
-			fmt.Fprintf(a.stdout, "Added %s tag %q.\n", v.Kind, v.Name)
-			return nil
+			return a.reportVocabChange(cmd, db, "vocab add", "", ch)
 		},
 	}
 	add.Flags().StringVar(&addKind, "kind", "", "mood, energy, context or genre (required)")
@@ -116,16 +119,11 @@ letters, digits, spaces, & and '. Adding a retired tag's name revives it
 			if err != nil {
 				return err
 			}
-			tag, err := store.AddAlias(cmd.Context(), db, args[0], args[1])
+			ch, err := store.AddAlias(cmd.Context(), db, args[0], args[1])
 			if err != nil {
 				return err
 			}
-			al := store.NormalizeTag(args[0])
-			if a.jsonOut {
-				return a.writeJSON(map[string]string{"alias": al, "tag": tag})
-			}
-			fmt.Fprintf(a.stdout, "%q now means %q.\n", al, tag)
-			return nil
+			return a.reportVocabChange(cmd, db, "vocab alias", "", ch)
 		},
 	}
 	unalias := &cobra.Command{
@@ -137,39 +135,15 @@ letters, digits, spaces, & and '. Adding a retired tag's name revives it
 			if err != nil {
 				return err
 			}
-			tag, err := store.RemoveAlias(cmd.Context(), db, args[0])
+			ch, err := store.RemoveAlias(cmd.Context(), db, args[0])
 			if err != nil {
 				return err
 			}
-			al := store.NormalizeTag(args[0])
-			if a.jsonOut {
-				return a.writeJSON(map[string]string{"removed_alias": al, "tag": tag})
-			}
-			fmt.Fprintf(a.stdout, "%q no longer means %q.\n", al, tag)
-			return nil
+			return a.reportVocabChange(cmd, db, "vocab unalias", "", ch)
 		},
 	}
 
 	var reason string
-	printChange := func(ch store.VocabChange) error {
-		if a.jsonOut {
-			return a.writeJSON(ch)
-		}
-		switch ch.Action {
-		case "renamed", "merged":
-			fmt.Fprintf(a.stdout, "%s %q into %q; re-tagged %d subjects.\n", strings.ToUpper(ch.Action[:1])+ch.Action[1:], ch.Tag, ch.Into, ch.Subjects)
-			if ch.OldName == "alias" {
-				fmt.Fprintf(a.stdout, "%q is now an alias of %q (spindle vocab unalias %s frees the name).\n", ch.Tag, ch.Into, store.ShellQuote(ch.Tag))
-			} else {
-				fmt.Fprintf(a.stdout, "%q stays retired for its judgments and resolves to %q.\n", ch.Tag, ch.Into)
-			}
-		case "deleted":
-			fmt.Fprintf(a.stdout, "Deleted %q (it was never used).\n", ch.Tag)
-		default:
-			fmt.Fprintf(a.stdout, "Retired %q; removed it from %d subjects. Its history stays in spindle export.\n", ch.Tag, ch.Subjects)
-		}
-		return nil
-	}
 	rename := &cobra.Command{
 		Use:   "rename <tag> <new-name> --reason <why>",
 		Short: "Rename a tag, or merge it into an existing tag of the same kind",
@@ -194,7 +168,7 @@ tag of the same kind revives it.`,
 			if err != nil {
 				return err
 			}
-			return printChange(ch)
+			return a.reportVocabChange(cmd, db, "vocab rename", reason, ch)
 		},
 	}
 	rename.Flags().StringVar(&reason, "reason", "", "why (required; stored on re-tagging judgments)")
@@ -215,7 +189,7 @@ tag of the same kind revives it.`,
 			if err != nil {
 				return err
 			}
-			return printChange(ch)
+			return a.reportVocabChange(cmd, db, "vocab rm", rmReason, ch)
 		},
 	}
 	rm.Flags().StringVar(&rmReason, "reason", "", "why (required; stored on removal judgments)")

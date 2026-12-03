@@ -70,19 +70,19 @@ func TestJudgmentBatchesResolveInsideTheWriteTransaction(t *testing.T) {
 		}
 		return store.TagOpsFor([]store.Subject{s}, tags, "add", "why")
 	})
-	if err != nil || len(changes) != 1 || len(changes[0].Added) != 1 {
+	if err != nil || len(changes.Changes) != 1 || len(changes.Changes[0].Judgments) != 1 {
 		t.Fatalf("record = %+v, %v", changes, err)
 	}
 
-	subs, ids, err := store.AddNotes(ctx, db, "a note", func(q store.Querier) ([]store.Subject, error) {
+	at, notes, err := store.AddNotes(ctx, db, "a note", func(q store.Querier) ([]store.Subject, error) {
 		if !otherWriterBlocked(t, path) {
 			t.Error("note subjects resolved without holding the write lock")
 		}
 		s, err := store.ResolveSubject(ctx, q, "track", fakespotify.TrackMaria)
 		return []store.Subject{s}, err
 	})
-	if err != nil || len(subs) != 1 || len(ids) != 1 {
-		t.Fatalf("note = %+v %v, %v", subs, ids, err)
+	if err != nil || at == "" || len(notes) != 1 || notes[0].Status != "recorded" {
+		t.Fatalf("note = %+v %v, %v", at, notes, err)
 	}
 
 	var before int

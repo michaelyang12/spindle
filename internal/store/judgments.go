@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"regexp"
 	"strings"
 
@@ -18,25 +19,28 @@ var TagKinds = []string{"mood", "energy", "context", "genre"}
 var SubjectTypes = []string{"track", "artist", "album", "playlist"}
 
 type VocabTag struct {
-	Name string `json:"name" yaml:"name"`
-	Kind string `json:"kind" yaml:"kind"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
 	// Rank orders the energy scale; null for other kinds.
-	Rank        *int     `json:"rank" yaml:"rank,omitempty"`
-	Description string   `json:"description" yaml:"description,omitempty"`
-	Aliases     []string `json:"aliases" yaml:"aliases,omitempty"`
+	Rank        *int     `json:"rank"`
+	Description *string  `json:"description"`
+	Aliases     []string `json:"aliases"`
 	// Replaces lists renamed tags that now resolve to this one.
-	Replaces []string `json:"replaces" yaml:"replaces,omitempty"`
-	// Uses counts subjects that currently carry the tag.
-	Uses int `json:"uses" yaml:"-"`
-	// RetiredAt and ReplacedBy are set on renamed or dropped tags, which only
-	// export lists.
-	RetiredAt  string `json:"retired_at,omitempty" yaml:"retired_at,omitempty"`
-	ReplacedBy string `json:"replaced_by,omitempty" yaml:"replaced_by,omitempty"`
+	Replaces []string `json:"replaces"`
+	// UseCount counts subjects that currently carry the tag.
+	UseCount int `json:"use_count"`
+	// RetiredAt and ReplacedBy are set on renamed or dropped tags.
+	RetiredAt  *string `json:"retired_at"`
+	ReplacedBy *string `json:"replaced_by"`
 }
 
 // InvalidError is a malformed argument (an empty note, a tag name with
 // punctuation): the invocation is at fault, not the vocabulary.
-type InvalidError struct{ Msg string }
+type InvalidError struct {
+	Msg string
+	// Code is the problem code; empty means invalid_value.
+	Code contract.Code
+}
 
 func (e *InvalidError) Error() string { return e.Msg }
 

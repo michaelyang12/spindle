@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"slices"
 	"strings"
 )
@@ -17,25 +18,46 @@ type TagOp struct {
 	Reason  string
 }
 
-// TagChange is what a TagOp did to its subject.
-type TagChange struct {
-	Subject Subject  `json:"subject"`
-	Added   []string `json:"added"`
-	Removed []string `json:"removed"`
-	// Unchanged tags were already in the requested state.
-	Unchanged []string `json:"unchanged"`
-	// Replaced are energy tags removed because another energy tag was added.
-	Replaced []string `json:"replaced"`
+// TagWrite is what one RecordTagOps recorded: the time stored on every
+// judgment (empty when none was recorded), and one TagChange per op.
+type TagWrite struct {
+	RecordedAt string
+	Changes    []TagChange
 }
 
-// CheckTagOp rejects ops that cannot apply: no reason, more than one energy
-// level to add, or a tag both added and removed.
+// TagChange is what a TagOp did to its subject.
+type TagChange struct {
+	Subject Subject
+	// Tags has one result per requested tag: the op's Add, then its
+	// Remove, each in order.
+	Tags []TagResult
+	// Judgments are every judgment recorded for the subject, generated
+	// ones (energy_replaced) included, by ID.
+	Judgments []contract.JudgmentRecord
+}
+
+// TagResult is one requested tag change. Status is recorded,
+// already_tagged (an add the subject already carried) or not_tagged (a
+// remove it did not carry); JudgmentID is set when recorded.
+type TagResult struct {
+	Op         string
+	Index      int // in the op's Add or Remove
+	Tag        ResolvedTag
+	Status     string
+	JudgmentID *int64
+}
+
+// Recorded reports whether any judgment was recorded for the subject.
+func (c TagChange) Recorded() bool { return len(c.Judgments) > 0 }
+
+// CheckTagOp rejects ops that cannot apply: no reason, nothing to change,
+// more than one energy level to add, or a tag both added and removed.
 func CheckTagOp(op TagOp) error {
 	if strings.TrimSpace(op.Reason) == "" {
-		return &InvalidError{Msg: "a reason is required: say why, so the judgment can be reviewed later"}
+		return &InvalidError{Code: contract.ReasonRequired, Msg: "a reason is required: say why, so the judgment can be reviewed later"}
 	}
 	if len(op.Add) == 0 && len(op.Remove) == 0 {
-		return &InvalidError{Msg: "no tags to add or remove"}
+		return &InvalidError{Code: contract.NoChanges, Msg: "no tags to add or remove"}
 	}
 	var energy []string
 	for _, t := range op.Add {
@@ -43,19 +65,20 @@ func CheckTagOp(op TagOp) error {
 			energy = append(energy, t.Name)
 		}
 		if slices.ContainsFunc(op.Remove, func(r ResolvedTag) bool { return r.Name == t.Name }) {
-			return &InvalidError{Msg: fmt.Sprintf("%q is both added and removed", t.Name)}
+			return &InvalidError{Code: contract.AddRemoveOverlap, Msg: fmt.Sprintf("%q is both added and removed", t.Name)}
 		}
 	}
 	if len(energy) > 1 {
-		return &InvalidError{Msg: fmt.Sprintf("a subject has one energy level; got %s", strings.Join(energy, " and "))}
+		return &InvalidError{Code: contract.MultipleEnergy, Msg: fmt.Sprintf("a subject has one energy level; got %s", strings.Join(energy, " and "))}
 	}
 	return nil
 }
 
 // ApplyTagOps records the ops in one transaction, in order: for each,
 // removals, then additions. Adding an energy tag removes the subject's other
-// energy tag, since a subject sits at one point on the scale.
-func ApplyTagOps(ctx context.Context, db *DB, ops []TagOp) ([]TagChange, error) {
+// energy tag, since a subject sits at one point on the scale; that removal
+// is recorded with cause energy_replaced.
+func ApplyTagOps(ctx context.Context, db *DB, ops []TagOp) (TagWrite, error) {
 	return RecordTagOps(ctx, db, func(Querier) ([]TagOp, error) { return ops, nil })
 }
 
@@ -65,8 +88,8 @@ func ApplyTagOps(ctx context.Context, db *DB, ops []TagOp) ([]TagChange, error) 
 // rename or rm either commits first, and prepare sees it, or waits for this
 // transaction. If prepare or a check fails, nothing is recorded and its
 // error is returned as is.
-func RecordTagOps(ctx context.Context, db *DB, prepare func(q Querier) ([]TagOp, error)) ([]TagChange, error) {
-	var out []TagChange
+func RecordTagOps(ctx context.Context, db *DB, prepare func(q Querier) ([]TagOp, error)) (TagWrite, error) {
+	var out TagWrite
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
 		ops, err := prepare(tx)
 		if err != nil {
@@ -81,56 +104,68 @@ func RecordTagOps(ctx context.Context, db *DB, prepare func(q Querier) ([]TagOp,
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return TagWrite{}, err
 	}
 	return out, nil
 }
 
-func recordTagOps(ctx context.Context, tx *sql.Tx, ops []TagOp) ([]TagChange, error) {
-	out := make([]TagChange, 0, len(ops))
+func recordTagOps(ctx context.Context, tx *sql.Tx, ops []TagOp) (TagWrite, error) {
+	out := TagWrite{Changes: make([]TagChange, 0, len(ops))}
 	now := Now()
 	for _, op := range ops {
 		s, reason := op.Subject, strings.TrimSpace(op.Reason)
 		current, err := currentTagKinds(ctx, tx, s)
 		if err != nil {
-			return nil, err
+			return TagWrite{}, err
 		}
-		ch := TagChange{Subject: s, Added: []string{}, Removed: []string{}, Unchanged: []string{}, Replaced: []string{}}
-		for _, t := range op.Remove {
-			if _, has := current[t.Name]; !has {
-				ch.Unchanged = append(ch.Unchanged, t.Name)
-				continue
-			}
-			if err := insertJudgment(ctx, tx, s, "remove", t.Name, reason, now); err != nil {
+		ch := TagChange{Subject: s, Judgments: []contract.JudgmentRecord{}}
+		removed := make([]TagResult, 0, len(op.Remove))
+		record := func(op, tag, cause, ref string) (*int64, error) {
+			rec, err := insertJudgment(ctx, tx, s, op, tag, reason, now, cause, ref)
+			if err != nil {
 				return nil, err
 			}
-			delete(current, t.Name)
-			ch.Removed = append(ch.Removed, t.Name)
+			ch.Judgments = append(ch.Judgments, rec)
+			return &rec.ID, nil
 		}
-		for _, t := range op.Add {
+		for i, t := range op.Remove {
+			r := TagResult{Op: "remove", Index: i, Tag: t, Status: "not_tagged"}
 			if _, has := current[t.Name]; has {
-				ch.Unchanged = append(ch.Unchanged, t.Name)
-				continue
-			}
-			if t.Kind == "energy" {
-				for _, name := range sortedKeys(current) {
-					if current[name] != "energy" {
-						continue
-					}
-					if err := insertJudgment(ctx, tx, s, "remove", name, "replaced by "+t.Name+": "+reason, now); err != nil {
-						return nil, err
-					}
-					delete(current, name)
-					ch.Replaced = append(ch.Replaced, name)
+				if r.JudgmentID, err = record("remove", t.Name, "", ""); err != nil {
+					return TagWrite{}, err
 				}
+				r.Status = "recorded"
+				delete(current, t.Name)
 			}
-			if err := insertJudgment(ctx, tx, s, "add", t.Name, reason, now); err != nil {
-				return nil, err
-			}
-			current[t.Name] = t.Kind
-			ch.Added = append(ch.Added, t.Name)
+			removed = append(removed, r)
 		}
-		out = append(out, ch)
+		for i, t := range op.Add {
+			r := TagResult{Op: "add", Index: i, Tag: t, Status: "already_tagged"}
+			if _, has := current[t.Name]; !has {
+				if t.Kind == "energy" {
+					for _, name := range sortedKeys(current) {
+						if current[name] != "energy" {
+							continue
+						}
+						if _, err := record("remove", name, contract.CauseEnergyReplaced, t.Name); err != nil {
+							return TagWrite{}, err
+						}
+						delete(current, name)
+					}
+				}
+				if r.JudgmentID, err = record("add", t.Name, "", ""); err != nil {
+					return TagWrite{}, err
+				}
+				r.Status = "recorded"
+				current[t.Name] = t.Kind
+			}
+			ch.Tags = append(ch.Tags, r)
+		}
+		ch.Tags = append(ch.Tags, removed...)
+		if ch.Recorded() {
+			out.RecordedAt = now
+		}
+		out.Changes = append(out.Changes, ch)
 	}
 	return out, nil
 }
@@ -155,10 +190,10 @@ func TagOpsFor(subjects []Subject, tags []ResolvedTag, op, reason string) ([]Tag
 
 // ApplyTags adds (op "add") or removes (op "remove") the same tags on each
 // subject; see ApplyTagOps.
-func ApplyTags(ctx context.Context, db *DB, subjects []Subject, tags []ResolvedTag, op, reason string) ([]TagChange, error) {
+func ApplyTags(ctx context.Context, db *DB, subjects []Subject, tags []ResolvedTag, op, reason string) (TagWrite, error) {
 	ops, err := TagOpsFor(subjects, tags, op, reason)
 	if err != nil {
-		return nil, err
+		return TagWrite{}, err
 	}
 	return ApplyTagOps(ctx, db, ops)
 }

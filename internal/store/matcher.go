@@ -28,6 +28,10 @@ type MatchOptions struct {
 	// TieBreak "managed" lets the single managed playlist among
 	// candidates tied at the best rank win.
 	TieBreak string
+	// Interp, for a track or album lookup, is the one artist/title reading
+	// of the query (a structured resolve line); nil reads the raw query
+	// every way it can be read.
+	Interp *contract.Interpretation
 }
 
 // KindMismatchError is a URI or URL of another type than the lookup takes.
@@ -169,6 +173,9 @@ func Candidates(ctx context.Context, q Querier, raw string, opts MatchOptions) (
 	}
 	titled := slices.Contains(opts.Types, "track") || slices.Contains(opts.Types, "album")
 	parsed := match.ParseName(raw, titled)
+	if titled && opts.Interp != nil {
+		parsed.Interps = []match.Interpretation{{Artists: opts.Interp.Artists, Title: opts.Interp.Title}}
+	}
 	query := NewQuery(kind, raw, false)
 	if !titled {
 		query.Interpretations = nil

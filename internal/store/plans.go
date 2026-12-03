@@ -206,27 +206,40 @@ func ListPlaylists(ctx context.Context, q Querier, managedOnly bool, limit int, 
 	return NewList(out, total, hint), rows.Err()
 }
 
-// SetManaged opts a playlist in to (or out of) changes through plans. It
-// reports whether the flag changed. A playlist needs stored items first, so
-// plans have its contents to work from.
-func SetManaged(ctx context.Context, db *DB, id string, managed bool) (bool, error) {
-	var changed bool
-	err := db.Tx(ctx, func(tx *sql.Tx) error {
-		p, err := GetPlaylistInfo(ctx, tx, id)
+// SetManaged opts the playlists prepare resolves in to (managed) or out of
+// plan changes, in one transaction with the resolution: all or none.
+// changed[i] is false when the i-th playlist already was in that state. A
+// playlist needs stored items before it can be managed.
+func SetManaged(ctx context.Context, db *DB, managed bool, prepare func(q Querier) ([]string, error)) (changed []bool, err error) {
+	err = db.Tx(ctx, func(tx *sql.Tx) error {
+		ids, err := prepare(tx)
 		if err != nil {
 			return err
 		}
-		if managed && p.SnapshotID == "" {
-			return fmt.Errorf("playlist %s has no stored items yet; run spindle sync --only playlists first", p.Name)
+		out := make([]bool, len(ids))
+		for i, id := range ids {
+			p, err := GetPlaylistInfo(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if managed && p.SnapshotID == "" {
+				return fmt.Errorf("playlist %s has no stored items yet; run spindle sync --only playlists first", p.Name)
+			}
+			if p.Managed == managed {
+				continue
+			}
+			out[i] = true
+			if _, err := tx.ExecContext(ctx, `UPDATE playlists SET managed = ? WHERE id = ?`, boolInt(managed), id); err != nil {
+				return err
+			}
 		}
-		if p.Managed == managed {
-			return nil
-		}
-		changed = true
-		_, err = tx.ExecContext(ctx, `UPDATE playlists SET managed = ? WHERE id = ?`, boolInt(managed), id)
-		return err
+		changed = out
+		return nil
 	})
-	return changed, err
+	if err != nil {
+		return nil, err
+	}
+	return changed, nil
 }
 
 // MarkCreated flags a playlist spindle created; such playlists are managed.

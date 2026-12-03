@@ -3,72 +3,99 @@ package store
 import (
 	"context"
 	"database/sql"
+	"github.com/michaelyang12/spindle/internal/contract"
 )
 
-// Judgment is one row of the judgment history.
+// Judgment is one row of the judgment history, as export reports it.
+// Subject is the closed reference (store.SubjectRefOr).
 type Judgment struct {
-	ID        int64   `json:"id" yaml:"id"`
-	CreatedAt string  `json:"created_at" yaml:"created_at"`
-	Subject   Subject `json:"subject" yaml:"subject"`
-	Op        string  `json:"op" yaml:"op"`
-	Tag       string  `json:"tag,omitempty" yaml:"tag,omitempty"`
-	Note      string  `json:"note,omitempty" yaml:"note,omitempty"`
-	Reason    string  `json:"reason,omitempty" yaml:"reason,omitempty"`
+	ID        int64   `json:"id"`
+	CreatedAt string  `json:"created_at"`
+	Subject   any     `json:"subject"`
+	Op        string  `json:"op"`
+	Tag       *string `json:"tag"`
+	Text      *string `json:"text"`
+	Reason    *string `json:"reason"`
+	Cause     string  `json:"cause"`
+	CauseRef  *string `json:"cause_ref"`
 }
-
-// ExportVersion is the format version of Export.
-const ExportVersion = 1
 
 // Export is the vocabulary (retired tags included) and the full judgment
-// history.
+// history: the data of urn:spindle:export:2.
 type Export struct {
-	Version    int        `json:"version" yaml:"version"`
-	ExportedAt string     `json:"exported_at" yaml:"exported_at"`
-	Vocab      []VocabTag `json:"vocab" yaml:"vocab"`
-	Judgments  []Judgment `json:"judgments" yaml:"judgments"`
+	Vocab     contract.List[VocabTag] `json:"vocab"`
+	Judgments contract.List[Judgment] `json:"judgments"`
 }
 
+// VocabOrder and JudgmentOrder are the export lists' orders.
+var (
+	VocabOrder    = []string{"kind", "rank", "name"}
+	JudgmentOrder = []string{"id"}
+)
+
 // BuildExport reads the vocabulary and history in one transaction, so the
-// judgments only name tags the export lists.
+// judgments only name tags the export lists. Identical database state gives
+// identical data.
 func BuildExport(ctx context.Context, db *DB) (*Export, error) {
-	out := &Export{Version: ExportVersion, ExportedAt: Now()}
+	var out Export
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
-		var err error
-		if out.Vocab, err = ListVocab(ctx, tx, "", true); err != nil {
+		vocab, err := ListVocab(ctx, tx, "", true)
+		if err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT id, created_at, subject_type, subject_id, op, coalesce(tag, ''), coalesce(note, ''), coalesce(reason, '')
-			FROM judgments ORDER BY id`)
+		rows, err := tx.QueryContext(ctx, `SELECT j.id, j.created_at, j.subject_type, j.subject_id, j.op, j.tag, j.note, j.reason,
+				coalesce(c.cause, 'requested'), c.cause_ref
+			FROM judgments j LEFT JOIN judgment_causes c ON c.judgment_id = j.id ORDER BY j.id`)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
-		out.Judgments = []Judgment{}
+		type row struct {
+			j        Judgment
+			typ, id  string
+			tag, txt sql.NullString
+			why, ref sql.NullString
+		}
+		var all []row
 		for rows.Next() {
-			var j Judgment
-			if err := rows.Scan(&j.ID, &j.CreatedAt, &j.Subject.Type, &j.Subject.ID, &j.Op, &j.Tag, &j.Note, &j.Reason); err != nil {
+			var r row
+			if err := rows.Scan(&r.j.ID, &r.j.CreatedAt, &r.typ, &r.id, &r.j.Op, &r.tag, &r.txt, &r.why, &r.j.Cause, &r.ref); err != nil {
 				return err
 			}
-			out.Judgments = append(out.Judgments, j)
+			all = append(all, r)
 		}
 		if err := rows.Err(); err != nil {
 			return err
 		}
 		rows.Close()
-		names := map[string]string{}
-		for i := range out.Judgments {
-			s := &out.Judgments[i].Subject
-			key := s.Type + ":" + s.ID
-			name, ok := names[key]
+		refs := map[string]any{}
+		judgments := make([]Judgment, len(all))
+		for i, r := range all {
+			key := r.typ + ":" + r.id
+			ref, ok := refs[key]
 			if !ok {
-				if name, err = subjectName(ctx, tx, s.Type, s.ID); err != nil {
+				if ref, err = SubjectRefOr(ctx, tx, r.typ, r.id); err != nil {
 					return err
 				}
-				names[key] = name
+				refs[key] = ref
 			}
-			s.Name = name
+			j := r.j
+			j.CreatedAt, j.Subject = contract.StoredTime(j.CreatedAt), ref
+			j.Tag, j.Text, j.Reason, j.CauseRef = nullable(r.tag), nullable(r.txt), nullable(r.why), nullable(r.ref)
+			judgments[i] = j
 		}
+		out = Export{Vocab: contract.Complete(vocab, VocabOrder), Judgments: contract.Complete(judgments, JudgmentOrder)}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func nullable(s sql.NullString) *string {
+	if !s.Valid {
+		return nil
+	}
+	return &s.String
 }

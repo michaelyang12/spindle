@@ -190,8 +190,9 @@ spindle export -o judgments.yaml            # vocabulary and full history
 
 - Subjects are Spotify URIs or URLs, or `type:ref` (track, artist, album,
   playlist; ref is an ID or a name, "artist - title" for tracks and albums).
-  Subjects come first, then tags. `-` reads subjects from stdin, one per
-  line, for example `spindle sql --raw "SELECT 'track:' || id FROM ..." |
+  Subjects come first, then tags. `-` reads subjects from stdin as JSON
+  Lines (a JSON string, `{"uri": ...}` or `{"type": ..., "id": ...}` per
+  line), for example `spindle sql --raw "SELECT json_quote('track:' || id) FROM ..." |
   spindle tag add - focus --reason "..."`.
 - `tag apply` reads JSON lines such as
   `{"subject": "track:Bonobo - Kerala", "add": ["dreamy"], "remove": ["party"], "reason": "hazy"}`;

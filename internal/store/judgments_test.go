@@ -71,18 +71,25 @@ func TestCurrentTagsFollowHistory(t *testing.T) {
 		return tags
 	}
 	apply := func(op string, tags []store.ResolvedTag, subjects ...store.Subject) []store.TagChange {
-		ch, err := store.ApplyTags(ctx, db, subjects, tags, op, "r")
+		w, err := store.ApplyTags(ctx, db, subjects, tags, op, "r")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return ch
+		return w.Changes
 	}
 	apply("add", look("low", "focus"), subs...)
 	apply("remove", look("focus"), subs[0])
 	apply("add", look("focus"), subs[0])
 	ch := apply("add", look("peak"), subs...)
-	if len(ch) != 2 || ch[0].Replaced[0] != "low" || ch[1].Replaced[0] != "low" {
-		t.Fatalf("energy replacement = %+v", ch)
+	// Adding peak removes low, a generated judgment naming peak as its cause.
+	for _, c := range ch {
+		if len(c.Judgments) != 2 || *c.Judgments[0].Tag != "low" || c.Judgments[0].Cause != "energy_replaced" ||
+			*c.Judgments[0].CauseRef != "peak" || c.Judgments[1].Cause != "requested" || c.Tags[0].Status != "recorded" {
+			t.Fatalf("energy replacement = %+v", c)
+		}
+	}
+	if len(ch) != 2 {
+		t.Fatalf("changes = %+v", ch)
 	}
 	for _, s := range subs {
 		cur, _, err := store.SubjectJudgments(ctx, db, s.Type, s.ID)
@@ -98,7 +105,7 @@ func TestCurrentTagsFollowHistory(t *testing.T) {
 		t.Fatalf("type filter = %+v", list)
 	}
 	vocab, err := store.ListVocab(ctx, db, "energy", false)
-	if err != nil || len(vocab) != 4 || vocab[3].Name != "peak" || vocab[3].Uses != 2 || vocab[0].Uses != 0 {
+	if err != nil || len(vocab) != 4 || vocab[3].Name != "peak" || vocab[3].UseCount != 2 || vocab[0].UseCount != 0 {
 		t.Fatalf("vocab = %+v, %v", vocab, err)
 	}
 }
@@ -181,15 +188,16 @@ func TestRenameKeepsEnergyScale(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch, err := store.RenameTag(ctx, db, "peak", "max", "shorter")
-	if err != nil || ch.Action != "renamed" || ch.Subjects != 1 {
+	if err != nil || ch.Action != "renamed" || len(ch.Affected) != 1 || ch.JudgmentCount() != 2 || ch.Tag.Name != "max" ||
+		ch.Affected[0].Judgments[0].Cause != "vocab_renamed" || *ch.Affected[0].Judgments[1].CauseRef != "peak" {
 		t.Fatalf("rename = %+v, %v", ch, err)
 	}
 	vocab, _ := store.ListVocab(ctx, db, "energy", false)
-	if len(vocab) != 4 || vocab[3].Name != "max" || *vocab[3].Rank != 40 || vocab[3].Uses != 1 {
+	if len(vocab) != 4 || vocab[3].Name != "max" || *vocab[3].Rank != 40 || vocab[3].UseCount != 1 {
 		t.Fatalf("energy scale after rename = %+v", vocab)
 	}
 	cur, _, _ := store.SubjectJudgments(ctx, db, "track", fakespotify.TrackMaria)
-	if len(cur) != 1 || cur[0].Tag != "max" || !strings.HasPrefix(cur[0].Reason, "renamed to max: shorter") {
+	if len(cur) != 1 || cur[0].Tag != "max" || cur[0].Reason != "shorter" {
 		t.Fatalf("current = %+v", cur)
 	}
 	if _, err := db.Exec(`INSERT INTO judgments (subject_type, subject_id, op, tag, created_at) VALUES ('track', 'x', 'add', 'peak', 'now')`); err == nil {
@@ -209,11 +217,11 @@ func TestRenameKeepsEnergyScale(t *testing.T) {
 	}
 
 	ch, err = store.RenameTag(ctx, db, "low", "quiet", "softer word")
-	if err != nil || ch.OldName != "alias" {
+	if err != nil || ch.OldNameState != "alias" || ch.OldName != "low" {
 		t.Fatalf("unused rename = %+v, %v", ch, err)
 	}
-	if _, err := store.RenameTag(ctx, db, "quiet", "low", "undo"); err != nil {
-		t.Fatalf("rename to its own alias: %v", err)
+	if ch, err := store.RenameTag(ctx, db, "quiet", "low", "undo"); err != nil || ch.Action != "swapped" {
+		t.Fatalf("rename to its own alias: %+v, %v", ch, err)
 	}
 	vocab, _ = store.ListVocab(ctx, db, "energy", false)
 	if vocab[0].Name != "low" || *vocab[0].Rank != 10 || len(vocab[0].Aliases) != 1 || vocab[0].Aliases[0] != "quiet" {
@@ -232,7 +240,7 @@ func TestRenameKeepsEnergyScale(t *testing.T) {
 	}
 	all, _ := store.ListVocab(ctx, db, "energy", true)
 	for _, v := range all {
-		if v.Name == "max" && v.ReplacedBy != "" {
+		if v.Name == "max" && v.ReplacedBy != nil {
 			t.Fatalf("max still points at retired loudest: %+v", v)
 		}
 	}
@@ -244,10 +252,13 @@ func TestAddVocabReturnsStoredTag(t *testing.T) {
 	ctx := context.Background()
 	db := openTemp(t)
 	seed(t, db)
-	added, err := store.AddVocab(ctx, db, "  Bittersweet ", "mood", nil, "happy and sad")
-	if err != nil || added.Name != "bittersweet" || added.Description != "happy and sad" || added.Uses != 0 ||
-		added.Aliases == nil || added.Replaces == nil || added.RetiredAt != "" {
-		t.Fatalf("add = %+v, %v", added, err)
+	ch, err := store.AddVocab(ctx, db, "  Bittersweet ", "mood", nil, "happy and sad")
+	if err != nil || ch.Action != "added" {
+		t.Fatalf("add = %+v, %v", ch, err)
+	}
+	if added := ch.Tag; added.Name != "bittersweet" || *added.Description != "happy and sad" || added.UseCount != 0 ||
+		added.Aliases == nil || added.Replaces == nil || added.RetiredAt != nil {
+		t.Fatalf("add = %+v", added)
 	}
 	s, err := store.ResolveSubject(ctx, db, "track", fakespotify.TrackMaria)
 	if err != nil {
@@ -265,16 +276,17 @@ func TestAddVocabReturnsStoredTag(t *testing.T) {
 	}
 	// Reviving without a description keeps the stored one; the result must
 	// say so rather than echo the empty argument.
-	revived, err := store.AddVocab(ctx, db, "bittersweet", "mood", nil, "")
-	if err != nil {
-		t.Fatal(err)
+	rch, err := store.AddVocab(ctx, db, "bittersweet", "mood", nil, "")
+	if err != nil || rch.Action != "revived" {
+		t.Fatal(rch, err)
 	}
+	revived := *rch.Tag
 	live, err := store.ListVocab(ctx, db, "mood", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	i := slices.IndexFunc(live, func(v store.VocabTag) bool { return v.Name == "bittersweet" })
-	if i < 0 || revived.Description != "happy and sad" || !reflect.DeepEqual(revived, live[i]) {
+	if i < 0 || *revived.Description != "happy and sad" || !reflect.DeepEqual(revived, live[i]) {
 		t.Fatalf("revived = %+v, stored = %+v", revived, live)
 	}
 }

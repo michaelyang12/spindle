@@ -171,3 +171,41 @@ func SpotifyTrackRef(t spotify.Track) contract.TrackRef {
 	}
 	return ref
 }
+
+// SubjectRef is the closed reference of a judged subject (a TrackRef,
+// ArtistRef, AlbumRef or PlaylistRef), as urn:spindle:common:2#/$defs/Subject
+// describes it. ok is false when the subject is not in the library.
+func SubjectRef(ctx context.Context, q Querier, typ, id string) (ref any, ok bool, err error) {
+	e, ok, err := Entity(ctx, q, typ, id)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	switch x := e.(type) {
+	case contract.TrackEntity:
+		return x.TrackRef, true, nil
+	case contract.ArtistEntity:
+		return x.ArtistRef, true, nil
+	case contract.AlbumEntity:
+		return x.AlbumRef, true, nil
+	}
+	return e, true, nil
+}
+
+// SubjectRefOr is SubjectRef, falling back to a bare reference for a
+// subject no longer in the library (judgments outlive library items).
+func SubjectRefOr(ctx context.Context, q Querier, typ, id string) (any, error) {
+	ref, ok, err := SubjectRef(ctx, q, typ, id)
+	if err != nil || ok {
+		return ref, err
+	}
+	uri := "spotify:" + typ + ":" + id
+	switch typ {
+	case "track":
+		return contract.TrackRef{Type: typ, ID: id, URI: uri, Name: "", Artists: []contract.ArtistRef{}}, nil
+	case "artist":
+		return contract.NewArtistRef(id, ""), nil
+	case "album":
+		return contract.AlbumRef{AlbumBrief: contract.NewAlbumBrief(id, "", 0), Artists: []contract.ArtistRef{}}, nil
+	}
+	return contract.PlaylistRef{Type: typ, ID: id, URI: uri}, nil
+}

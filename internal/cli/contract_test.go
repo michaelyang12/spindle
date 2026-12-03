@@ -259,7 +259,8 @@ func TestBareGroupIsUsage(t *testing.T) {
 type matchDoc struct {
 	Status string `json:"status"`
 	Query  struct {
-		Raw string `json:"raw"`
+		Raw             string                    `json:"raw"`
+		Interpretations []contract.Interpretation `json:"interpretations"`
 	} `json:"query"`
 	Top *struct {
 		MatchType string    `json:"match_type"`
@@ -297,6 +298,7 @@ type resolveDoc struct {
 	Results []struct {
 		Index          int     `json:"index"`
 		Line           *int    `json:"line"`
+		Why            *string `json:"why"`
 		Status         string  `json:"status"`
 		DeferredReason *string `json:"deferred_reason"`
 		Retry          *struct {

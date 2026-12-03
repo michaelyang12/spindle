@@ -70,7 +70,10 @@ func (a *app) resolveCmd() *cobra.Command {
 The library is looked up first, with no request. Only a query the library
 has no match for (status none) is searched on Spotify: one or two catalog
 requests, not cached, so resolve only what you will use. At most 50 queries
-are searched per run. Pass - to read queries from stdin, one per line.
+are searched per run. Pass - to read queries from stdin as JSON Lines
+(urn:spindle:resolve-line:1): a JSON string, {"query": "...", "why": "..."}
+or {"artists": ["..."], "title": "...", "why": "..."}, matched as that one
+reading; why is echoed on the result.
 
 Each result has status unique (the match is top), ambiguous, none, or
 deferred when its Spotify search could not run: a back-off, a rate limit
@@ -84,13 +87,13 @@ Like sync, resolve does not call Spotify while a back-off is recorded for
 the catalog quota (override with --force), records one when it is
 rate-limited, and ends one when Spotify answers a search in its scope.`,
 		Example: `  spindle resolve "Men I Trust - Show Me How"
-  printf 'Tycho - Awake\nFour Tet - Baby\n' | spindle resolve - --json`,
+  printf '%s\n' '"Tycho - Awake"' '{"artists":["Four Tet"],"title":"Baby","why":"for the focus mix"}' | spindle resolve - --json`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkPage(cmd, limit, offset); err != nil {
 				return err
 			}
-			queries, where, err := readInputs(cmd, args, "queries")
+			queries, err := readResolveInputs(cmd, args)
 			if err != nil {
 				return err
 			}
@@ -100,7 +103,7 @@ rate-limited, and ends one when Spotify answers a search in its scope.`,
 			}
 			r := &resolveRun{a: a, cmd: cmd, db: db, force: force,
 				opts: store.MatchOptions{Types: []string{"track"}, Limit: limit, Offset: offset}}
-			data, runErr := r.run(queries, where)
+			data, runErr := r.run(queries)
 			if data == nil {
 				return runErr
 			}
@@ -137,7 +140,7 @@ type resolveRun struct {
 
 // run matches every query: the library pass for all, then the Spotify
 // searches. data is nil when the run failed before matching.
-func (r *resolveRun) run(queries []string, where []*contract.Location) (*resolveData, error) {
+func (r *resolveRun) run(queries []resolveInput) (*resolveData, error) {
 	ctx := r.cmd.Context()
 	type pass struct {
 		query contract.Query
@@ -146,17 +149,19 @@ func (r *resolveRun) run(queries []string, where []*contract.Location) (*resolve
 	}
 	passes := make([]pass, len(queries))
 	var problems []problem
-	for i, q := range queries {
-		query, cands, err := store.Candidates(ctx, r.db, q, r.opts)
+	for i, in := range queries {
+		opts := r.opts
+		opts.Interp = in.interp
+		query, cands, err := store.Candidates(ctx, r.db, in.raw, opts)
 		var km *store.KindMismatchError
 		if errors.As(err, &km) {
-			problems = append(problems, newProblem(where[i], err))
+			problems = append(problems, newProblem(in.loc, err))
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		m, err := store.Finish(ctx, r.db, query, cands, r.opts)
+		m, err := store.Finish(ctx, r.db, query, cands, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -171,11 +176,11 @@ func (r *resolveRun) run(queries []string, where []*contract.Location) (*resolve
 	}
 	data := &resolveData{Outcome: "complete", Results: make([]resolveResult, len(queries))}
 	var first *deferral
-	for i, q := range queries {
+	for i, in := range queries {
 		p := passes[i]
-		res := resolveResult{Index: i, Line: where[i].Line, Status: p.match.Status, Match: p.match}
-		if p.match.Status == "none" && !store.IsReference(q) {
-			m, d, err := r.search(q, p.query, p.cands)
+		res := resolveResult{Index: i, Line: in.loc.Line, Why: in.why, Status: p.match.Status, Match: p.match}
+		if p.match.Status == "none" && !store.IsReference(in.raw) {
+			m, d, err := r.search(in.raw, p.query, p.cands)
 			if err != nil {
 				return nil, errors.Join(err, r.endBackoffs())
 			}
@@ -294,7 +299,7 @@ func (r *resolveRun) endBackoffs() error {
 }
 
 // printResolve shows one row per query: its status and best candidate.
-func (a *app) printResolve(queries []string, data *resolveData) {
+func (a *app) printResolve(queries []resolveInput, data *resolveData) {
 	rows := make([][]string, len(data.Results))
 	for i, res := range data.Results {
 		status, uri, name, album, source := res.Status, "", "", "", ""
@@ -313,7 +318,7 @@ func (a *app) printResolve(queries []string, data *resolveData) {
 			_, _, _, album, uri = entityCells(c.Entity)
 			name, source = matchLabel(c.Entity), c.Source
 		}
-		rows[i] = []string{strconv.Itoa(res.Index + 1), queries[i], status, name, album, uri, source}
+		rows[i] = []string{strconv.Itoa(res.Index + 1), queries[i].raw, status, name, album, uri, source}
 	}
 	a.printTable([]string{"#", "QUERY", "STATUS", "MATCH", "ALBUM", "URI", "SOURCE"}, rows)
 	c := data.Counts

@@ -118,3 +118,22 @@ func NewList[T any](items []T, total, limit, offset int, order []string) List[T]
 func Complete[T any](items []T, order []string) List[T] {
 	return NewList(items, len(items), 0, 0, order)
 }
+
+// StoredTime converts a timestamp as the database stores it (RFC 3339) to
+// the contract's form; a value that does not parse is returned unchanged.
+func StoredTime(s string) string {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return s
+	}
+	return Time(t)
+}
+
+// StoredTimeOrNull is StoredTime, or nil for "".
+func StoredTimeOrNull(s string) *string {
+	if s == "" {
+		return nil
+	}
+	t := StoredTime(s)
+	return &t
+}

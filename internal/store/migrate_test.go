@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"github.com/michaelyang12/spindle/internal/planfile"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -143,5 +144,69 @@ func TestPlanHashMigration(t *testing.T) {
 	want := planfile.HashJSON([]byte(`{"version": 1, "ops": [{"op": "add", "playlist": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", "position": 0, "tracks": ["spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"]}]}`))
 	if len(hashes) != 2 || hashes[0] != want || hashes[1] != "oldhash" {
 		t.Fatalf("hashes = %q, want [%s oldhash]", hashes, want)
+	}
+}
+
+// Migration 0014 backfills causes only from the exact prefixes earlier
+// versions generated (decision D11); everything else reads requested.
+func TestJudgmentCauseBackfill(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", dsn(filepath.Join(t.TempDir(), "spindle.db"), "_pragma=foreign_keys(1)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ms, err := migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(ms, func(m migration) bool { return strings.Contains(m.name, "judgment_causes") })
+	if i < 0 {
+		t.Fatal("no judgment_causes migration")
+	}
+	if err := migrateWith(ctx, db, ms[:i]); err != nil {
+		t.Fatal(err)
+	}
+	rows := []struct{ op, tag, reason, at string }{
+		{"remove", "low", "replaced by peak: loud", "t1"},         // 1 energy_replaced, peak
+		{"add", "peak", "loud", "t1"},                             // 2 requested
+		{"remove", "dark", "renamed to moody: clearer", "t2"},     // 3 vocab_renamed, moody
+		{"add", "warm", "renamed to warm: clearer", "t2"},         // 4 vocab_renamed, dark
+		{"remove", "calm", "merged into warm: same", "t3"},        // 5 vocab_merged, warm
+		{"remove", "focus", "tag retired: unused", "t4"},          // 6 vocab_retired
+		{"remove", "dinner", "replaced by the user's call", "t5"}, // 7 requested: no ': '
+		{"add", "party", "Renamed to party: by hand", "t6"},       // 8 requested: case differs
+	}
+	for _, r := range rows {
+		if _, err := db.Exec(`INSERT INTO judgments (subject_type, subject_id, op, tag, reason, created_at) VALUES ('track', 'x', ?, ?, ?, ?)`,
+			r.op, r.tag, r.reason, r.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO judgments (subject_type, subject_id, op, tag, reason, created_at) VALUES ('track', 'x', 'remove', 'dark', 'renamed to warm: clearer', 't2')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateWith(ctx, db, ms); err != nil {
+		t.Fatal(err)
+	}
+	got := map[int64]string{}
+	cr, err := db.Query(`SELECT judgment_id, cause, coalesce(cause_ref, '-') FROM judgment_causes`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cr.Next() {
+		var id int64
+		var cause, ref string
+		cr.Scan(&id, &cause, &ref)
+		got[id] = cause + " " + ref
+	}
+	cr.Close()
+	want := map[int64]string{1: "energy_replaced peak", 3: "vocab_renamed moody", 4: "vocab_renamed dark", 5: "vocab_merged warm",
+		6: "vocab_retired -", 9: "vocab_renamed warm"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("causes = %v, want %v", got, want)
+	}
+	if _, err := db.Exec(`UPDATE judgment_causes SET cause = 'vocab_merged' WHERE judgment_id = 1`); err == nil {
+		t.Fatal("a cause was updated")
 	}
 }
