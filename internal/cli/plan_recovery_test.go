@@ -136,19 +136,31 @@ func TestUndoPlanListsLaterApplies(t *testing.T) {
 
 	out := filepath.Join(t.TempDir(), "undo-first.json")
 	var undone undoJSON
-	e.jsonOK(&undone, "undo", "--plan", strconv.FormatInt(first, 10), "-o", out)
+	e.docOK("undo", &undone, "undo", "--apply", strconv.FormatInt(first, 10), "-o", out)
 	u := undone.Playlists[0]
-	if u.FromPlan != first || !slices.Equal(u.Later, []int64{second}) || u.Removes != 2 ||
+	if u.ApplyID != first || !slices.Equal(u.LaterApplies, []int64{second}) || u.RemoveCount != 2 ||
 		!slices.Equal(undone.Plan.Ops[0].Tracks, start) {
-		t.Fatalf("undo --plan %d = %+v, ops %+v", first, u, undone.Plan.Ops)
+		t.Fatalf("undo --apply %d = %+v, ops %+v", first, u, undone.Plan.Ops)
 	}
-	if text := e.ok("undo", "--plan", strconv.FormatInt(first, 10), "-o", out); !strings.Contains(text, "also undoes what later applies changed: "+strconv.FormatInt(second, 10)) {
+	// The written plan links back to the apply it undoes, and checks with
+	// the hash undo reported.
+	if ud := undone.Plan.Undoes; ud == nil || ud.ApplyID != first || !slices.Equal(ud.Playlists, []string{sundayID}) ||
+		!slices.Equal(ud.LaterApplies, []int64{second}) || undone.ApplyID != first || !slices.Equal(undone.LaterApplies, []int64{second}) ||
+		!filepath.IsAbs(undone.Path) || undone.Plan.VersionMissing {
+		t.Fatalf("undo = %+v, undoes %+v", undone, undone.Plan.Undoes)
+	}
+	var chk plan.CheckResult
+	e.docOK("plan.check", &chk, "plan", "check", out)
+	if chk.PlanHash != undone.PlanHash || chk.Undoes == nil || chk.Undoes.ApplyID != first || len(chk.Warnings) != 0 {
+		t.Fatalf("check of the undo plan: hash %s (undo said %s), undoes %+v, warnings %+v", chk.PlanHash, undone.PlanHash, chk.Undoes, chk.Warnings)
+	}
+	if text := e.ok("undo", "--apply", strconv.FormatInt(first, 10), "-o", out); !strings.Contains(text, "also undoes what later applies changed: "+strconv.FormatInt(second, 10)) {
 		t.Fatalf("undo output does not list the later apply:\n%s", text)
 	}
 
 	// Undoing the playlist picks its latest apply, which nothing came after.
-	e.jsonOK(&undone, "undo", sundayID, "-o", out)
-	if u := undone.Playlists[0]; u.FromPlan != second || len(u.Later) != 0 || u.Removes != 1 {
+	e.docOK("undo", &undone, "undo", sundayID, "-o", out)
+	if u := undone.Playlists[0]; u.ApplyID != second || len(u.LaterApplies) != 0 || u.RemoveCount != 1 {
 		t.Fatalf("undo %s = %+v", sundayID, u)
 	}
 }

@@ -7,40 +7,44 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/michaelyang12/spindle/internal/planfile"
 	"github.com/michaelyang12/spindle/internal/store"
 )
 
 // UndoInfo describes what an undo plan restores for one playlist.
 type UndoInfo struct {
-	PlaylistID string `json:"playlist_id"`
-	Playlist   string `json:"playlist"`
-	// ToSnapshot is the Spotify snapshot the playlist had before the apply
-	// being undone; empty when undoing a playlist that apply created, which
-	// is deleted.
-	ToSnapshot string `json:"to_snapshot"`
-	// FromPlan is the apply being undone.
-	FromPlan int64 `json:"from_plan"`
-	Removes  int   `json:"removes"`
-	Adds     int   `json:"adds"`
-	Reorder  bool  `json:"reorder"`
-	Rename   bool  `json:"rename"`
+	// Key is the playlist's key in plan output: its ID, since every
+	// playlist an undo plan names exists.
+	Key  string `json:"key"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// ApplyID is the apply the playlist is restored to before.
+	ApplyID int64 `json:"apply_id"`
+	// RestoreSnapshotID is the snapshot the playlist had before that
+	// apply; nil when the apply created it, which the undo deletes.
+	RestoreSnapshotID *string `json:"restore_snapshot_id"`
+	RemoveCount       int     `json:"remove_count"`
+	AddCount          int     `json:"add_count"`
+	Reorder           bool    `json:"reorder"`
+	Rename            bool    `json:"rename"`
 	// Restore brings back a playlist the apply deleted; Delete deletes one
 	// it created or restored.
 	Restore bool `json:"restore"`
 	Delete  bool `json:"delete"`
-	// Later lists applies after FromPlan that changed this playlist too:
-	// restoring it to before FromPlan discards their changes to it as well.
-	Later []int64 `json:"later_applies"`
-	// Skipped lists local files the playlist lost; they cannot be re-added.
-	Skipped []string `json:"skipped"`
-	// KeptCopies lists local files the playlist has more copies of than it
-	// had before: Spotify removes every copy of a URI, and they cannot be
-	// re-added, so the extra copies stay.
-	KeptCopies []string `json:"kept_copies"`
+	// LaterApplies lists applies after ApplyID that changed this playlist
+	// too: restoring it to before ApplyID discards their changes as well.
+	LaterApplies []int64 `json:"later_applies"`
+	// SkippedLocalURIs lists local files the playlist lost; they cannot be
+	// re-added.
+	SkippedLocalURIs []string `json:"skipped_local_uris"`
+	// KeptLocalCopyURIs lists local files the playlist has more copies of
+	// than it had before: Spotify removes every copy of a URI, and they
+	// cannot be re-added, so the extra copies stay.
+	KeptLocalCopyURIs []string `json:"kept_local_copy_uris"`
 }
 
 func (u UndoInfo) changes() bool {
-	return u.Removes+u.Adds > 0 || u.Reorder || u.Rename || u.Restore || u.Delete
+	return u.RemoveCount+u.AddCount > 0 || u.Reorder || u.Rename || u.Restore || u.Delete
 }
 
 // Changed lists the playlists an apply made requests to, in request order.
@@ -99,14 +103,17 @@ func Undo(ctx context.Context, db *store.DB, playlistID string) (*Plan, []UndoIn
 			return nil, nil, err
 		}
 		if !u.changes() {
-			return nil, nil, &StateError{Code: "nothing_to_undo", Msg: fmt.Sprintf("%s already matches how it was before plan %d; nothing to undo, so no plan was written", info.Name, l.ID),
+			return nil, nil, &StateError{Code: "nothing_to_undo", Msg: fmt.Sprintf("%s already matches how it was before apply %d; nothing to undo, so no plan was written", info.Name, l.ID),
 				Fix: "spindle plan log --applies"}
 		}
-		desc := fmt.Sprintf("undo: restore %s (%s) to before plan %d", info.Name, info.ID, l.ID)
-		if u.ToSnapshot == "" {
-			desc = fmt.Sprintf("undo: delete %s (%s), which plan %d created", info.Name, info.ID, l.ID)
+		desc := fmt.Sprintf("undo: restore %s (%s) to before apply %d", info.Name, info.ID, l.ID)
+		if u.RestoreSnapshotID == nil {
+			desc = fmt.Sprintf("undo: delete %s (%s), which apply %d created", info.Name, info.ID, l.ID)
 		}
-		return &Plan{Description: &desc, Ops: ops}, []UndoInfo{u}, nil
+		p := &Plan{Description: &desc, Ops: ops}
+		var infos []UndoInfo
+		p.Undoes, infos = undoes(l.ID, p, []UndoInfo{u})
+		return p, infos, nil
 	}
 	return nil, nil, &StateError{Code: "no_apply_changed_playlist", Msg: fmt.Sprintf("no plan apply changed %s, so there is nothing to undo", info.Name),
 		Fix: "spindle plan log --applies"}
@@ -117,10 +124,10 @@ func Undo(ctx context.Context, db *store.DB, playlistID string) (*Plan, []UndoIn
 func AppliedPlaylists(ctx context.Context, db *store.DB, planID int64) ([]string, error) {
 	l, err := store.GetPlanLog(ctx, db, planID)
 	if err != nil {
-		return nil, &StateError{Code: "not_found", Msg: fmt.Sprintf("there is no plan %d", planID), Fix: "spindle plan log", Err: err}
+		return nil, &StateError{Code: "not_found", Msg: fmt.Sprintf("there is no apply %d", planID), Fix: "spindle plan log", Err: err}
 	}
 	if l.Action != "apply" {
-		return nil, &StateError{Code: "usage", Msg: fmt.Sprintf("plan %d is a check, not an apply", planID), Fix: "spindle plan log --applies"}
+		return nil, &StateError{Code: "usage", Msg: fmt.Sprintf("%d is a check, not an apply", planID), Fix: "spindle plan log --applies"}
 	}
 	st, err := loadState(l)
 	if err != nil {
@@ -128,7 +135,7 @@ func AppliedPlaylists(ctx context.Context, db *store.DB, planID int64) ([]string
 	}
 	ids := Changed(st, l.Done, l.Status)
 	if len(ids) == 0 {
-		return nil, &StateError{Code: "nothing_to_undo", Msg: fmt.Sprintf("plan %d changed no playlist", planID), Fix: "spindle plan log --applies"}
+		return nil, &StateError{Code: "nothing_to_undo", Msg: fmt.Sprintf("apply %d changed no playlist", planID), Fix: "spindle plan log --applies"}
 	}
 	return ids, nil
 }
@@ -166,28 +173,29 @@ func UndoApply(ctx context.Context, db *store.DB, planID int64) (*Plan, []UndoIn
 		if err != nil {
 			return nil, nil, err
 		}
-		if u.Later, err = laterApplies(applies, planID, id); err != nil {
+		if u.LaterApplies, err = laterApplies(applies, planID, id); err != nil {
 			return nil, nil, err
 		}
-		if len(u.Later) > 0 {
-			later[info.Name] = u.Later
+		if len(u.LaterApplies) > 0 {
+			later[info.Name] = u.LaterApplies
 		}
 		if u.changes() {
 			p.Ops = append(p.Ops, ops...)
 			names = append(names, info.Name)
+			infos = append(infos, u)
 		}
-		infos = append(infos, u)
 	}
 	if err := laterPolicy(planID, later); err != nil {
 		return nil, nil, err
 	}
 	if len(p.Ops) == 0 {
-		return nil, nil, &StateError{Code: "nothing_to_undo", Msg: fmt.Sprintf("the playlists plan %d changed already match how they were before it; nothing to undo, so no plan was written", planID),
+		return nil, nil, &StateError{Code: "nothing_to_undo", Msg: fmt.Sprintf("the playlists apply %d changed already match how they were before it; nothing to undo, so no plan was written", planID),
 			Fix: "spindle plan log --applies"}
 	}
 	p.Ops = joinDeletes(p.Ops)
-	desc := fmt.Sprintf("undo plan %d: restore %s to before it", planID, strings.Join(names, ", "))
+	desc := fmt.Sprintf("undo apply %d: restore %s to before it", planID, strings.Join(names, ", "))
 	p.Description = &desc
+	p.Undoes, infos = undoes(planID, p, infos)
 	return p, infos, nil
 }
 
@@ -225,7 +233,7 @@ func laterApplies(applies []store.PlanLog, planID int64, playlistID string) ([]i
 	return later, nil
 }
 
-// laterPolicy decides what undo --plan does when later applies also changed
+// laterPolicy decides what undo --apply does when later applies also changed
 // playlists it restores. later maps each such playlist's name to those
 // applies' IDs (oldest first); it is empty when nothing came after. Restoring
 // to before planID loses the later applies' changes to these playlists (and
@@ -247,19 +255,19 @@ func restoreFrom(ctx context.Context, db *store.DB, info store.PlaylistInfo, pla
 	b, existed := st.Before[info.ID]
 	inLibrary := info.RemovedAt == ""
 	if !existed || b.Removed {
-		u := UndoInfo{PlaylistID: info.ID, Playlist: info.Name, FromPlan: planID, Later: []int64{}, Skipped: []string{}, KeptCopies: []string{},
-			ToSnapshot: b.Snapshot, Delete: inLibrary}
+		u := newUndoInfo(info)
+		u.ApplyID, u.RestoreSnapshotID, u.Delete = planID, nonEmpty(b.Snapshot), inLibrary
 		if !inLibrary {
 			return nil, u, nil
 		}
 		return []Op{{Op: "delete", Playlist: info.ID}}, u, nil
 	}
 	if b.Items == nil {
-		return nil, UndoInfo{}, &StateError{Code: "conflict", Msg: fmt.Sprintf("plan %d recorded no track list for %s (it predates spindle keeping one), so it cannot be undone", planID, info.Name),
+		return nil, UndoInfo{}, &StateError{Code: "conflict", Msg: fmt.Sprintf("apply %d recorded no track list for %s (it predates spindle keeping one), so it cannot be undone", planID, info.Name),
 			Fix: "spindle plan log --applies"}
 	}
 	ops, u, err := restore(ctx, db, info, b.Items, &b)
-	u.FromPlan, u.Later, u.ToSnapshot = planID, []int64{}, b.Snapshot
+	u.ApplyID, u.RestoreSnapshotID = planID, nonEmpty(b.Snapshot)
 	if err == nil && !inLibrary {
 		// Restored first: check refuses other ops on a deleted playlist.
 		// A delete leaves visibility alone, so the restore does too.
@@ -271,7 +279,7 @@ func restoreFrom(ctx context.Context, db *store.DB, info store.PlaylistInfo, pla
 // restore returns the ops that turn the playlist's stored current items
 // into target, and its name and description into before's.
 func restore(ctx context.Context, db *store.DB, info store.PlaylistInfo, target []string, before *Before) ([]Op, UndoInfo, error) {
-	u := UndoInfo{PlaylistID: info.ID, Playlist: info.Name, Skipped: []string{}, KeptCopies: []string{}}
+	u := newUndoInfo(info)
 	current, err := store.PlaylistItems(ctx, db, info.ID)
 	if err != nil {
 		return nil, u, err
@@ -294,7 +302,7 @@ func restore(ctx context.Context, db *store.DB, info store.PlaylistInfo, target 
 		}
 		localN[x]++
 		if localN[x] > curN[x] {
-			u.Skipped = append(u.Skipped, x)
+			u.SkippedLocalURIs = append(u.SkippedLocalURIs, x)
 			continue
 		}
 		want = append(want, x)
@@ -302,11 +310,11 @@ func restore(ctx context.Context, db *store.DB, info store.PlaylistInfo, target 
 			for range curN[x] - targetN[x] {
 				want = append(want, x)
 			}
-			u.KeptCopies = append(u.KeptCopies, x)
+			u.KeptLocalCopyURIs = append(u.KeptLocalCopyURIs, x)
 		}
 	}
 	drop, add := SetDiff(cur, want)
-	u.Removes, u.Adds = len(drop), len(add)
+	u.RemoveCount, u.AddCount = len(drop), len(add)
 	gone := map[string]bool{}
 	for _, d := range drop {
 		gone[d] = true
@@ -314,7 +322,7 @@ func restore(ctx context.Context, db *store.DB, info store.PlaylistInfo, target 
 	after := slices.DeleteFunc(slices.Clone(cur), func(x string) bool { return gone[x] })
 	u.Reorder = !slices.Equal(append(after, add...), want)
 	var ops []Op
-	if u.Removes+u.Adds > 0 || u.Reorder {
+	if u.RemoveCount+u.AddCount > 0 || u.Reorder {
 		ops = append(ops, Op{Op: "set", Playlist: info.ID, Tracks: want})
 	}
 	if before != nil && (before.Name != info.Name || before.Description != info.Description) {
@@ -329,4 +337,41 @@ func restore(ctx context.Context, db *store.DB, info store.PlaylistInfo, target 
 		u.Rename = true
 	}
 	return ops, u, nil
+}
+
+func newUndoInfo(info store.PlaylistInfo) UndoInfo {
+	return UndoInfo{Key: info.ID, ID: info.ID, Name: info.Name, LaterApplies: []int64{}, SkippedLocalURIs: []string{}, KeptLocalCopyURIs: []string{}}
+}
+
+func nonEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// undoes links an undo plan to the apply it undoes: the playlists in the
+// order the plan first names them, and every later apply whose changes to
+// them go too, ascending. It also returns infos in that playlist order.
+func undoes(applyID int64, p *Plan, infos []UndoInfo) (*planfile.Undoes, []UndoInfo) {
+	var order []string
+	for _, o := range p.Ops {
+		for _, r := range o.Refs() {
+			if !slices.Contains(order, r) {
+				order = append(order, r)
+			}
+		}
+	}
+	sorted := slices.Clone(infos)
+	slices.SortStableFunc(sorted, func(a, b UndoInfo) int { return slices.Index(order, a.ID) - slices.Index(order, b.ID) })
+	u := &planfile.Undoes{ApplyID: applyID, Playlists: order, LaterApplies: []int64{}}
+	for _, in := range infos {
+		for _, id := range in.LaterApplies {
+			if !slices.Contains(u.LaterApplies, id) {
+				u.LaterApplies = append(u.LaterApplies, id)
+			}
+		}
+	}
+	slices.Sort(u.LaterApplies)
+	return u, sorted
 }

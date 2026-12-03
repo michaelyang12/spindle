@@ -223,7 +223,7 @@ func (a *app) classifyKnown(err error, out contract.Error) contract.Error {
 		out.Message = err.Error()
 		// Progress, the playlists and unsure are in error.partial.
 		details["apply_id"] = ape.PlanID
-		out.Actions = append(out.Actions, a.fixActions(fmt.Sprintf("spindle undo --plan %d -o <undo.json>", ape.PlanID),
+		out.Actions = append(out.Actions, a.fixActions(fmt.Sprintf("spindle undo --apply %d -o <undo.json>", ape.PlanID),
 			"roll the playlists back instead of resuming")...)
 	case errors.As(err, &ip):
 		out.Message = fmt.Sprintf("the plan has %s; nothing was changed", plural(len(ip.Problems), "problem", "problems"))

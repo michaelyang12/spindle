@@ -175,9 +175,9 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	// Undo writes a plan that restores the playlist; applying it does.
 	undoPath := filepath.Join(t.TempDir(), "undo.json")
 	var undone undoJSON
-	e.jsonOK(&undone, "undo", "Sunday Morning", "-o", undoPath)
+	e.docOK("undo", &undone, "undo", "Sunday Morning", "-o", undoPath)
 	un := undone.Playlists[0]
-	if len(undone.Playlists) != 1 || un.ToSnapshot != "snapA" || un.FromPlan != app.ApplyID || un.Removes != 1 || un.Adds != 1 || !un.Reorder || !un.Rename ||
+	if len(undone.Playlists) != 1 || *un.RestoreSnapshotID != "snapA" || un.ApplyID != app.ApplyID || un.RemoveCount != 1 || un.AddCount != 1 || !un.Reorder || !un.Rename ||
 		undone.Plan.Ops[0].Op != "set" || undone.Path != undoPath {
 		t.Fatalf("undo = %+v", undone)
 	}
@@ -190,8 +190,8 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	}
 	// Undoing a create deletes the playlist.
 	undone = undoJSON{}
-	e.jsonOK(&undone, "undo", newID, "-o", undoPath)
-	if un := undone.Playlists[0]; un.ToSnapshot != "" || !un.Delete || len(undone.Plan.Ops) != 1 || undone.Plan.Ops[0].Op != "delete" {
+	e.docOK("undo", &undone, "undo", newID, "-o", undoPath)
+	if un := undone.Playlists[0]; un.RestoreSnapshotID != nil || !un.Delete || len(undone.Plan.Ops) != 1 || undone.Plan.Ops[0].Op != "delete" {
 		t.Fatalf("undo created = %+v", undone)
 	}
 	for _, args := range [][]string{{"undo", sundayID}, {"undo", sundayID, "-o", "-"}, {"undo", sundayID, "--plan", "1", "-o", "u.json"}, {"undo", "-o", "u.json"}} {
@@ -209,14 +209,14 @@ func TestUndoNamesItsTwoForms(t *testing.T) {
 	e.seedLibrary()
 	e.ok("sync")
 	out := filepath.Join(t.TempDir(), "u.json")
-	forms := "spindle undo <playlist> -o <plan.json>, or spindle undo --plan <apply id> -o <plan.json>"
+	forms := "spindle undo <playlist> -o <plan.json>, or spindle undo --apply <apply id> -o <plan.json>"
 	cases := []struct {
 		args []string
 		want string
 	}{
 		{[]string{"undo", "-o", out}, "name what to undo: " + forms},
-		{[]string{"undo", sundayID, "--plan", "1", "-o", out}, "give a playlist or --plan <apply id>, not both: " + forms},
-		{[]string{"undo", sundayID, "--plan", "0", "-o", out}, "not both"},
+		{[]string{"undo", sundayID, "--apply", "1", "-o", out}, "give a playlist or --apply <apply id>, not both: " + forms},
+		{[]string{"undo", sundayID, "--apply", "0", "-o", out}, "not both"},
 	}
 	for _, c := range cases {
 		r, ej := e.failJSON(c.args...)
@@ -224,15 +224,18 @@ func TestUndoNamesItsTwoForms(t *testing.T) {
 			t.Errorf("%v: exit %d %s", c.args, r.code, r.stderr)
 		}
 	}
-	if r := e.fail("undo", "--plan", "0", "-o", out); r.code == exitUsage || !strings.Contains(r.stderr, "there is no plan 0") {
-		t.Errorf("undo --plan 0: exit %d %s", r.code, r.stderr)
+	if r := e.fail("undo", "--apply", "0", "-o", out); r.code == exitUsage || !strings.Contains(r.stderr, "there is no apply 0") {
+		t.Errorf("undo --apply 0: exit %d %s", r.code, r.stderr)
 	}
 }
 
 type undoJSON struct {
-	Path      string          `json:"path"`
-	Plan      plan.Plan       `json:"plan"`
-	Playlists []plan.UndoInfo `json:"playlists"`
+	Path         string          `json:"path"`
+	PlanHash     string          `json:"plan_hash"`
+	Plan         plan.Plan       `json:"plan"`
+	ApplyID      int64           `json:"apply_id"`
+	LaterApplies []int64         `json:"later_applies"`
+	Playlists    []plan.UndoInfo `json:"playlists"`
 }
 
 func TestPlanApplyGuardsAndResume(t *testing.T) {
@@ -519,7 +522,7 @@ func TestPlanSetCreateTracksAndProblems(t *testing.T) {
 	// undo --plan restores every playlist the apply changed.
 	undoPath := filepath.Join(t.TempDir(), "undo.json")
 	var undone undoJSON
-	e.jsonOK(&undone, "undo", "--plan", strconv.FormatInt(app.ApplyID, 10), "-o", undoPath)
+	e.docOK("undo", &undone, "undo", "--apply", strconv.FormatInt(app.ApplyID, 10), "-o", undoPath)
 	if len(undone.Playlists) != 2 || len(undone.Plan.Ops) != 2 {
 		t.Fatalf("undo --plan = %+v", undone)
 	}
@@ -537,7 +540,7 @@ func TestPlanSetCreateTracksAndProblems(t *testing.T) {
 	var log contract.List[plan.LogEntry]
 	e.docOK("plan.log", &log, "plan", "log", "--applies")
 	if log.Total != 2 || log.Items[0].Status != "ok" || log.Items[1].ID != app.ApplyID || log.Items[0].Description == nil || *log.Items[0].Description == "" ||
-		log.Items[0].Undoes != nil || log.Items[0].FinishedAt == nil {
+		log.Items[0].Undoes == nil || log.Items[0].Undoes.ApplyID != app.ApplyID || log.Items[0].FinishedAt == nil {
 		t.Fatalf("plan log = %+v", log)
 	}
 	if r := e.fail("playlist", "manage", "sun"); r.code != exitNotFound || !strings.Contains(r.stderr, "no playlist named exactly") {
@@ -649,8 +652,8 @@ func TestPlanApplyRecovers(t *testing.T) {
 	e.ok("plan", "check", same)
 	e.ok("plan", "apply", same)
 	var undone undoJSON
-	e.jsonOK(&undone, "undo", sundayID, "-o", filepath.Join(t.TempDir(), "u.json"))
-	if un := undone.Playlists[0]; un.ToSnapshot != "snapA" || un.Adds != 1 || un.Removes != 1 {
+	e.docOK("undo", &undone, "undo", sundayID, "-o", filepath.Join(t.TempDir(), "u.json"))
+	if un := undone.Playlists[0]; *un.RestoreSnapshotID != "snapA" || un.AddCount != 1 || un.RemoveCount != 1 {
 		t.Fatalf("undo after a no-op apply = %+v", undone)
 	}
 
@@ -733,8 +736,8 @@ func TestPlanApplyEdgeCases(t *testing.T) {
 	set(uri(fakespotify.TrackKerala), fakespotify.LocalURI, uri(fakespotify.TrackMaria), fakespotify.LocalURI)
 	undo := filepath.Join(t.TempDir(), "u.json")
 	var undone undoJSON
-	e.jsonOK(&undone, "undo", sundayID, "-o", undo)
-	if u := undone.Playlists[0]; !slices.Equal(u.KeptCopies, []string{fakespotify.LocalURI}) || u.Removes != 1 {
+	e.docOK("undo", &undone, "undo", sundayID, "-o", undo)
+	if u := undone.Playlists[0]; !slices.Equal(u.KeptLocalCopyURIs, []string{fakespotify.LocalURI}) || u.RemoveCount != 1 {
 		t.Fatalf("undo with extra local copies = %+v", u)
 	}
 	e.ok("plan", "check", undo)

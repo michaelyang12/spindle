@@ -243,7 +243,7 @@ spindle plan check plans/sunday.json        # validate, refresh, show the diff
 spindle plan apply plans/sunday.json        # run exactly what check showed
 spindle plan log                            # checks and applies, with their status
 spindle undo "Sunday Slow" -o undo.json     # a plan restoring it to before the latest apply
-spindle undo --plan 7 -o undo.json          # ... every playlist apply 7 changed
+spindle undo --apply 7 -o undo.json         # ... every playlist apply 7 changed
 spindle audit                               # duplicates, unplaylisted likes, stale playlists
 ```
 
@@ -289,7 +289,7 @@ A plan is JSON with ops run in order:
 - `undo` writes a plan; check and apply it like any other. By default it
   restores the playlist (and its name and description) to before the latest
   plan apply that changed it, from the track list that apply recorded;
-  `--plan <apply ID>` restores every playlist an apply changed, and lists
+  `--apply <apply ID>` restores every playlist an apply changed, and lists
   later applies whose changes to them are undone too. Undoing an undo
   redoes. `plan_log` keeps every apply; a check is deleted once its plan is
   applied, or after 30 days. Re-added tracks get a new added date;

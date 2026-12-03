@@ -447,7 +447,7 @@ func (a *app) planLogCmd() *cobra.Command {
 	var limit, offset int
 	cmd := &cobra.Command{
 		Use:   "log",
-		Short: "List plan checks and applies, newest first (find a stopped apply, or an apply ID for undo --plan)",
+		Short: "List plan checks and applies, newest first (find a stopped apply, or an apply ID for undo --apply)",
 		Long: `Lists recorded plan checks and applies, newest first, with their status.
 An apply is running, interrupted (recorded as running, but no spindle
 process holds the lock), stopped (an error stopped it), superseded (a newer
@@ -511,17 +511,18 @@ func (a *app) syncLockHeld() bool {
 
 func (a *app) undoCmd() *cobra.Command {
 	var output string
-	var planID int64
+	var applyID int64
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "undo [<playlist>] -o <plan.json>",
 		Short: "Write a plan that restores a playlist, or every playlist a plan apply changed",
 		Long: `Writes a plan file that restores a playlist to how it was before the
 latest plan apply that changed it (name and description too), from the
-track list that apply recorded. With --plan <id> (spindle plan log
+track list that apply recorded. With --apply <id> (spindle plan log
 --applies) it restores every playlist that apply changed to how it was
 before it; changes later applies made to those playlists are undone too,
-and listed. Review and apply it like any plan:
+and listed. The plan's undoes object names the apply, the playlists and
+the later applies. Review and apply it like any plan:
 
   spindle undo "Sunday Slow" -o undo.json
   spindle plan check undo.json      (review the diff)
@@ -534,26 +535,30 @@ to your library first.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			// --plan 0 is a plan ID like any other (there is none), not "absent".
-			byPlan := cmd.Flags().Changed("plan")
+			// --apply 0 is an apply ID like any other (there is none), not "absent".
+			byApply := cmd.Flags().Changed("apply")
 			switch {
 			case output == "":
 				return usageError(cmd, errors.New("--output is required: undo writes a plan file to review and apply"))
 			case output == "-":
 				return usageError(cmd, errors.New("-o - is not supported: undo writes a plan file to check and then apply"))
-			case len(args) == 0 && !byPlan:
-				return usageError(cmd, errors.New("name what to undo: spindle undo <playlist> -o <plan.json>, or spindle undo --plan <apply id> -o <plan.json>"))
-			case len(args) == 1 && byPlan:
-				return usageError(cmd, errors.New("give a playlist or --plan <apply id>, not both: spindle undo <playlist> -o <plan.json>, or spindle undo --plan <apply id> -o <plan.json>"))
+			case len(args) == 0 && !byApply:
+				return usageError(cmd, errors.New("name what to undo: spindle undo <playlist> -o <plan.json>, or spindle undo --apply <apply id> -o <plan.json>"))
+			case len(args) == 1 && byApply:
+				return usageError(cmd, errors.New("give a playlist or --apply <apply id>, not both: spindle undo <playlist> -o <plan.json>, or spindle undo --apply <apply id> -o <plan.json>"))
+			}
+			path, err := filepath.Abs(output)
+			if err != nil {
+				return err
 			}
 			db, err := a.existingDB()
 			if err != nil {
 				return err
 			}
 			var ids []string
-			retry := "spindle undo --force --plan " + strconv.FormatInt(planID, 10) + " -o " + store.ShellQuote(output)
-			if byPlan {
-				if ids, err = plan.AppliedPlaylists(ctx, db, planID); err != nil {
+			retry := "spindle undo --force --apply " + strconv.FormatInt(applyID, 10) + " -o " + store.ShellQuote(output)
+			if byApply {
+				if ids, err = plan.AppliedPlaylists(ctx, db, applyID); err != nil {
 					return planError(contract.PlanSource{}, err)
 				}
 			} else {
@@ -571,14 +576,15 @@ to your library first.`,
 			if err != nil {
 				return err
 			}
+			sentBefore, bucketsBefore := api.Sent()
 			_, err = syncer.RefreshPlaylists(ctx, db, api, ids)
 			if err := noteRateLimit(ctx, db, api, err); err != nil {
 				return err
 			}
 			var p *plan.Plan
 			var infos []plan.UndoInfo
-			if byPlan {
-				p, infos, err = plan.UndoApply(ctx, db, planID)
+			if byApply {
+				p, infos, err = plan.UndoApply(ctx, db, applyID)
 			} else {
 				p, infos, err = plan.Undo(ctx, db, ids[0])
 			}
@@ -592,60 +598,31 @@ to your library first.`,
 			if err := fsutil.WriteFileAtomic(output, append(data, '\n'), 0o644); err != nil {
 				return withFix(err, "spindle undo -o <path in a writable directory>", "")
 			}
+			sentAfter, bucketsAfter := api.Sent()
+			res := undoData{Path: path, PlanHash: p.Hash(), Plan: p, ApplyID: p.Undoes.ApplyID, LaterApplies: p.Undoes.LaterApplies, Playlists: infos,
+				Requests: contract.RequestCounts{Sent: sentAfter, ByBucket: bucketsAfter}.Sub(contract.RequestCounts{Sent: sentBefore, ByBucket: bucketsBefore})}
 			if a.jsonOut {
-				return a.writeJSON(struct {
-					Path      string          `json:"path"`
-					Plan      *plan.Plan      `json:"plan"`
-					Playlists []plan.UndoInfo `json:"playlists"`
-				}{output, p, infos})
+				return a.writeDoc("undo", res, nil)
 			}
-			fmt.Fprintf(a.stdout, "Wrote %s: %s.\n", a.color.bold(output), *p.Description)
-			for _, u := range infos {
-				var parts []string
-				if u.Removes > 0 {
-					parts = append(parts, "removes "+plural(u.Removes, "track", "tracks"))
-				}
-				if u.Adds > 0 {
-					parts = append(parts, "adds "+plural(u.Adds, "track", "tracks"))
-				}
-				if u.Reorder {
-					parts = append(parts, "reorders")
-				}
-				if u.Restore {
-					parts = append([]string{"restores it to your library"}, parts...)
-				}
-				if u.Rename {
-					parts = append(parts, "restores the name and description")
-				}
-				if u.Delete {
-					parts = append(parts, "deletes it")
-				}
-				if len(parts) == 0 {
-					parts = append(parts, "already as it was")
-				}
-				fmt.Fprintf(a.stdout, "  %s: %s\n", a.color.bold(u.Playlist), strings.Join(parts, ", "))
-				if len(u.Later) > 0 {
-					later := make([]string, len(u.Later))
-					for i, id := range u.Later {
-						later[i] = strconv.FormatInt(id, 10)
-					}
-					fmt.Fprintf(a.stdout, "    %s %s\n", a.color.yellow("also undoes what later applies changed:"), strings.Join(later, ", "))
-				}
-				for _, s := range u.Skipped {
-					fmt.Fprintf(a.stdout, "    %s %s\n", a.color.yellow("cannot restore local file"), s)
-				}
-				for _, s := range u.KeptCopies {
-					fmt.Fprintf(a.stdout, "    %s %s (removing one would remove them all)\n", a.color.yellow("keeps extra copies of local file"), s)
-				}
-			}
-			fmt.Fprintf(a.stdout, "Review it with: %s\n", a.color.command("spindle plan check "+store.ShellQuote(output)))
+			a.printUndo(output, res)
 			return nil
 		},
 	}
-	cmd.Flags().Int64Var(&planID, "plan", 0, "restore every playlist this plan apply changed (IDs from spindle plan log)")
+	cmd.Flags().Int64Var(&applyID, "apply", 0, "restore every playlist this plan apply changed (apply IDs from spindle plan log --applies)")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "where to write the plan (required)")
 	cmd.Flags().BoolVar(&force, "force", false, "call Spotify even if it recently asked spindle to back off")
 	return cmd
+}
+
+// undoData is the data of urn:spindle:undo:2.
+type undoData struct {
+	Path         string                 `json:"path"`
+	PlanHash     string                 `json:"plan_hash"`
+	Plan         *plan.Plan             `json:"plan"`
+	ApplyID      int64                  `json:"apply_id"`
+	LaterApplies []int64                `json:"later_applies"`
+	Playlists    []plan.UndoInfo        `json:"playlists"`
+	Requests     contract.RequestCounts `json:"requests"`
 }
 
 func (a *app) auditCmd() *cobra.Command {

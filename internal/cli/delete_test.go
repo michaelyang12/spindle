@@ -86,7 +86,7 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 
 	undoPath := t.TempDir() + "/undo.json"
 	var undone undoJSON
-	e.jsonOK(&undone, "undo", sundayID, "-o", undoPath)
+	e.docOK("undo", &undone, "undo", sundayID, "-o", undoPath)
 	ops := undone.Plan.Ops
 	if u := undone.Playlists[0]; !u.Restore || u.Delete || len(ops) != 1 || ops[0].Op != "restore" || ops[0].Public != nil {
 		t.Fatalf("undo delete = %+v", undone)
@@ -103,8 +103,8 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 
 	// Undoing the restore deletes it again.
 	undone = undoJSON{}
-	e.jsonOK(&undone, "undo", sundayID, "-o", undoPath)
-	if u := undone.Playlists[0]; !u.Delete || undone.Plan.Ops[0].Op != "delete" || u.FromPlan != restored.ApplyID {
+	e.docOK("undo", &undone, "undo", sundayID, "-o", undoPath)
+	if u := undone.Playlists[0]; !u.Delete || undone.Plan.Ops[0].Op != "delete" || u.ApplyID != restored.ApplyID {
 		t.Fatalf("undo restore = %+v", undone)
 	}
 }
@@ -197,7 +197,7 @@ func TestPlanDeleteManyIsBatched(t *testing.T) {
 	undoPath := t.TempDir() + "/undo.json"
 	before = len(e.fake.RequestLog())
 	var undone undoJSON
-	e.jsonOK(&undone, "undo", "--plan", strconv.FormatInt(app.ApplyID, 10), "-o", undoPath)
+	e.docOK("undo", &undone, "undo", "--apply", strconv.FormatInt(app.ApplyID, 10), "-o", undoPath)
 	if len(undone.Plan.Ops) != 45 {
 		t.Fatalf("undo ops = %+v", undone.Plan.Ops)
 	}

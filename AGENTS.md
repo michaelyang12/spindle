@@ -228,7 +228,7 @@ Its matches carry `artists` and `album` in the same shape as `find`.
 
 `spindle undo <playlist> -o <file>` writes a plan restoring the playlist as
 it was before the latest apply that changed it, from the track list that
-apply recorded. `spindle undo --plan <apply ID> -o <file>` restores every
+apply recorded. `spindle undo --apply <apply ID> -o <file>` restores every
 playlist one apply changed; apply IDs come from `spindle plan log --applies`.
 When later applies changed the same playlists, their changes are undone too
 and the output lists them (`later_applies`): tell the user. Only spindle's

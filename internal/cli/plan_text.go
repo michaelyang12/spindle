@@ -157,7 +157,7 @@ func (a *app) printApply(res *plan.ApplyResult) {
 		a.warn("%s", w.Message)
 	}
 	if requests > 0 {
-		fmt.Fprintf(a.stdout, "Undo with: %s\n", a.color.command(fmt.Sprintf("spindle undo --plan %d -o undo.json", res.ApplyID)))
+		fmt.Fprintf(a.stdout, "Undo with: %s\n", a.color.command(fmt.Sprintf("spindle undo --apply %d -o undo.json", res.ApplyID)))
 	}
 }
 
@@ -187,4 +187,45 @@ func (a *app) printPlanLog(res contract.List[plan.LogEntry]) {
 		}
 		fmt.Fprintf(a.stdout, "%s (%s); resume with: %s\n", a.color.yellow(fmt.Sprintf("Apply %d %s", e.ID, e.Status)), why, a.color.command(actionText(*e.Resume)))
 	}
+}
+
+// printUndo shows a written undo plan for people.
+func (a *app) printUndo(output string, res undoData) {
+	fmt.Fprintf(a.stdout, "Wrote %s: %s.\n", a.color.bold(output), *res.Plan.Description)
+	for _, u := range res.Playlists {
+		var parts []string
+		if u.RemoveCount > 0 {
+			parts = append(parts, "removes "+plural(u.RemoveCount, "track", "tracks"))
+		}
+		if u.AddCount > 0 {
+			parts = append(parts, "adds "+plural(u.AddCount, "track", "tracks"))
+		}
+		if u.Reorder {
+			parts = append(parts, "reorders")
+		}
+		if u.Restore {
+			parts = append([]string{"restores it to your library"}, parts...)
+		}
+		if u.Rename {
+			parts = append(parts, "restores the name and description")
+		}
+		if u.Delete {
+			parts = append(parts, "deletes it")
+		}
+		fmt.Fprintf(a.stdout, "  %s: %s\n", a.color.bold(u.Name), strings.Join(parts, ", "))
+		if len(u.LaterApplies) > 0 {
+			later := make([]string, len(u.LaterApplies))
+			for i, id := range u.LaterApplies {
+				later[i] = strconv.FormatInt(id, 10)
+			}
+			fmt.Fprintf(a.stdout, "    %s %s\n", a.color.yellow("also undoes what later applies changed:"), strings.Join(later, ", "))
+		}
+		for _, s := range u.SkippedLocalURIs {
+			fmt.Fprintf(a.stdout, "    %s %s\n", a.color.yellow("cannot restore local file"), s)
+		}
+		for _, s := range u.KeptLocalCopyURIs {
+			fmt.Fprintf(a.stdout, "    %s %s (removing one would remove them all)\n", a.color.yellow("keeps extra copies of local file"), s)
+		}
+	}
+	fmt.Fprintf(a.stdout, "Review it with: %s\n", a.color.command("spindle plan check "+store.ShellQuote(output)))
 }
