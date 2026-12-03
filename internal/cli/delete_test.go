@@ -103,7 +103,7 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 
 	// Undoing the restore deletes it again.
 	undone = undoJSON{}
-	e.docOK("undo", &undone, "undo", sundayID, "-o", undoPath)
+	e.docOK("undo", &undone, "undo", sundayID, "-o", undoPath, "--overwrite")
 	if u := undone.Playlists[0]; !u.Delete || undone.Plan.Ops[0].Op != "delete" || u.ApplyID != restored.ApplyID {
 		t.Fatalf("undo restore = %+v", undone)
 	}

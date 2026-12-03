@@ -154,12 +154,12 @@ func TestUndoPlanListsLaterApplies(t *testing.T) {
 	if chk.PlanHash != undone.PlanHash || chk.Undoes == nil || chk.Undoes.ApplyID != first || len(chk.Warnings) != 0 {
 		t.Fatalf("check of the undo plan: hash %s (undo said %s), undoes %+v, warnings %+v", chk.PlanHash, undone.PlanHash, chk.Undoes, chk.Warnings)
 	}
-	if text := e.ok("undo", "--apply", strconv.FormatInt(first, 10), "-o", out); !strings.Contains(text, "also undoes what later applies changed: "+strconv.FormatInt(second, 10)) {
+	if text := e.ok("undo", "--apply", strconv.FormatInt(first, 10), "-o", out, "--overwrite"); !strings.Contains(text, "also undoes what later applies changed: "+strconv.FormatInt(second, 10)) {
 		t.Fatalf("undo output does not list the later apply:\n%s", text)
 	}
 
 	// Undoing the playlist picks its latest apply, which nothing came after.
-	e.docOK("undo", &undone, "undo", sundayID, "-o", out)
+	e.docOK("undo", &undone, "undo", sundayID, "-o", out, "--overwrite")
 	if u := undone.Playlists[0]; u.ApplyID != second || len(u.LaterApplies) != 0 || u.RemoveCount != 1 {
 		t.Fatalf("undo %s = %+v", sundayID, u)
 	}

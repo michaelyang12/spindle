@@ -120,7 +120,7 @@ func ShowArtist(ctx context.Context, q Querier, id string, limit, offset int) (*
 		LEFT JOIN saved_tracks s ON s.track_id = t.id
 		WHERE t.id IN (SELECT track_id FROM track_artists WHERE artist_id = ?)
 		ORDER BY s.added_at IS NULL, s.added_at DESC, fold(t.name), t.id`, id)
-	all, err := scanAll(rows, err, func(rows *sql.Rows) (row, error) {
+	all, err := scanRows(rows, err, func(rows *sql.Rows) (row, error) {
 		var r row
 		err := rows.Scan(&r.id, &r.saved)
 		return r, err
@@ -177,7 +177,7 @@ func ShowAlbum(ctx context.Context, q Querier, id string, limit, offset int) (*c
 	}
 	rows, err := q.QueryContext(ctx, `SELECT id, disc_number, track_number FROM tracks WHERE album_id = ?
 		ORDER BY disc_number, track_number, fold(name), id`, id)
-	all, err := scanAll(rows, err, func(rows *sql.Rows) (row, error) {
+	all, err := scanRows(rows, err, func(rows *sql.Rows) (row, error) {
 		var r row
 		err := rows.Scan(&r.id, &r.disc, &r.trackNo)
 		return r, err
@@ -242,8 +242,8 @@ func subjectJudgmentEntries(ctx context.Context, q Querier, typ, id string) ([]c
 	return tags, contract.Complete(notes, contract.NotesOrder), err
 }
 
-// scanAll reads every row with scan.
-func scanAll[T any](rows *sql.Rows, err error, scan func(*sql.Rows) (T, error)) ([]T, error) {
+// scanRows reads every row with scan.
+func scanRows[T any](rows *sql.Rows, err error, scan func(*sql.Rows) (T, error)) ([]T, error) {
 	if err != nil {
 		return nil, err
 	}

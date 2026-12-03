@@ -238,14 +238,6 @@ func moreNote[T any](l contract.List[T]) string {
 	return fmt.Sprintf("%d more (--offset %d)", l.Total-*l.NextOffset, *l.NextOffset)
 }
 
-func artistNames(refs []contract.ArtistRef) string {
-	names := make([]string, len(refs))
-	for i, r := range refs {
-		names[i] = r.Name
-	}
-	return strings.Join(names, ", ")
-}
-
 func plays(t *contract.TrackDetail) string {
 	if t.PlayCount == 0 {
 		return ""
