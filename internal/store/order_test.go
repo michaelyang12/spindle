@@ -64,16 +64,16 @@ func TestListsBreakTiesByID(t *testing.T) {
 	// tz sits in two playlists; tx and ty tie on score and name.
 	wantIDs(t, "top_affinity", idsOf(p.TopAffinity.Items, func(a store.AffinityTrack) string { return a.Track.ID }), []string{"tz", "tx", "ty"})
 
-	a, err := store.BuildAudit(ctx, db, 30, 0, "")
+	a, err := store.BuildAudit(ctx, db, store.AuditOptions{StaleDays: 30, AsOf: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var orphans, stale []string
 	for _, u := range a.Unplaylisted.Items {
-		orphans = append(orphans, u.TrackID)
+		orphans = append(orphans, u.Track.ID)
 	}
 	for _, s := range a.Stale.Items {
-		stale = append(stale, s.ID)
+		stale = append(stale, s.Playlist.ID)
 	}
 	wantIDs(t, "audit unplaylisted", orphans, []string{"tx", "ty"})
 	wantIDs(t, "audit stale", stale, []string{"pa", "pz"})

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -86,22 +85,25 @@ were before it, so its changes can be undone (spindle undo).`,
 
 func (a *app) playlistLsCmd() *cobra.Command {
 	var managed bool
-	var limit int
+	var limit, offset int
 	cmd := &cobra.Command{
 		Use:   "ls",
 		Short: "List your own playlists (managed ones first)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := checkPage(cmd, limit, offset); err != nil {
+				return err
+			}
 			db, err := a.existingDB()
 			if err != nil {
 				return err
 			}
-			res, err := store.ListPlaylists(cmd.Context(), db, managed, limit, narrowHint)
+			res, err := store.ListPlaylists(cmd.Context(), db, managed, limit, offset)
 			if err != nil {
 				return err
 			}
 			if a.jsonOut {
-				return a.writeJSON(res)
+				return a.writeDoc("playlist.ls", res, nil)
 			}
 			rows := make([][]string, len(res.Items))
 			for i, p := range res.Items {
@@ -109,14 +111,14 @@ func (a *app) playlistLsCmd() *cobra.Command {
 				if p.Public != nil {
 					public = yesNo(*p.Public)
 				}
-				rows[i] = []string{p.ID, p.Name, strconv.Itoa(p.Tracks), yesNo(p.Managed), public, day(p.LastAdded)}
+				rows[i] = []string{p.ID, p.Name, strconv.Itoa(p.TrackCount), yesNo(p.Managed), public, day(deref(p.LastAddedAt))}
 			}
 			a.printRows([]string{"ID", "NAME", "TRACKS", "MANAGED", "PUBLIC", "LAST_ADDED"}, rows, res.Total, narrowHint)
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&managed, "managed", false, "only managed playlists")
-	addLimitFlag(cmd, &limit)
+	addPageFlags(cmd, &limit, &offset, defaultLimit)
 	return cmd
 }
 
@@ -571,66 +573,4 @@ type undoData struct {
 	LaterApplies []int64                `json:"later_applies"`
 	Playlists    []plan.UndoInfo        `json:"playlists"`
 	Requests     contract.RequestCounts `json:"requests"`
-}
-
-func (a *app) auditCmd() *cobra.Command {
-	var staleDays, limit int
-	cmd := &cobra.Command{
-		Use:   "audit",
-		Short: "Find duplicate tracks in playlists, liked songs in no playlist, and stale playlists",
-		Long: `Reads the local database only. Duplicates are the same track twice in one
-playlist, or the same song from different releases ("Song" and "Song -
-Remastered"). Stale playlists are empty, or had nothing added in
---stale-days. Fix what you find with a plan (spindle plan check --help):
-a set op listing a playlist's entries with each track once removes its
-duplicates.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if staleDays < 1 {
-				return usageError(cmd, errors.New("--stale-days must be at least 1"))
-			}
-			db, err := a.existingDB()
-			if err != nil {
-				return err
-			}
-			res, err := store.BuildAudit(cmd.Context(), db, staleDays, limit, "Pass --limit N (0 for all).")
-			if err != nil {
-				return err
-			}
-			if a.jsonOut {
-				return a.writeJSON(res)
-			}
-			fmt.Fprintln(a.stdout, a.sectionTitle("Duplicates in playlists", res.Duplicates.Total, ""))
-			rows := make([][]string, len(res.Duplicates.Items))
-			for i, d := range res.Duplicates.Items {
-				pos := make([]string, len(d.Positions))
-				for j, p := range d.Positions {
-					pos[j] = strconv.Itoa(p + 1)
-				}
-				rows[i] = []string{d.Playlist, d.Kind, d.Artists + " - " + d.Name, strings.Join(pos, ", ")}
-			}
-			a.printRows([]string{"PLAYLIST", "KIND", "TRACK", "POSITIONS"}, rows, res.Duplicates.Total, res.Duplicates.Hint)
-			if res.Duplicates.Total > 0 {
-				fmt.Fprintln(a.stdout, a.color.dim("To keep one copy, a plan's set op lists the playlist's entries with each track once (spindle plan check --help)."))
-			}
-
-			fmt.Fprintln(a.stdout, "\n"+a.sectionTitle("Liked songs in no playlist", res.Unplaylisted.Total, ""))
-			rows = make([][]string, len(res.Unplaylisted.Items))
-			for i, u := range res.Unplaylisted.Items {
-				rows[i] = []string{u.URI, u.Artists + " - " + u.Name, day(u.SavedAt)}
-			}
-			a.printRows([]string{"URI", "TRACK", "SAVED"}, rows, res.Unplaylisted.Total, res.Unplaylisted.Hint)
-
-			fmt.Fprintln(a.stdout, "\n"+a.sectionTitle("Stale playlists", res.Stale.Total, fmt.Sprintf("empty, or nothing added in %d days", staleDays)))
-			rows = make([][]string, len(res.Stale.Items))
-			for i, s := range res.Stale.Items {
-				rows[i] = []string{s.ID, s.Name, strconv.Itoa(s.Tracks), day(s.LastAdded), yesNo(s.Managed)}
-			}
-			a.printRows([]string{"ID", "NAME", "TRACKS", "LAST_ADDED", "MANAGED"}, rows, res.Stale.Total, res.Stale.Hint)
-			return nil
-		},
-	}
-	cmd.Flags().IntVar(&staleDays, "stale-days", 365, "a playlist is stale when nothing was added for this many days")
-	addLimitFlag(cmd, &limit)
-	return cmd
 }

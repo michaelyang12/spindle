@@ -69,9 +69,9 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	e.seedLibrary()
 	e.ok("sync")
 
-	var pls store.List[store.PlaylistInfo]
-	e.jsonOK(&pls, "playlist", "ls")
-	if pls.Total != 1 || pls.Items[0].Name != "Sunday Slow" || pls.Items[0].Managed || pls.Items[0].Tracks != 3 {
+	var pls contract.List[store.PlaylistListing]
+	e.docOK("playlist.ls", &pls, "playlist", "ls")
+	if pls.Total != 1 || pls.Items[0].Name != "Sunday Slow" || pls.Items[0].Managed || pls.Items[0].TrackCount != 3 {
 		t.Fatalf("playlist ls = %+v", pls)
 	}
 
@@ -150,7 +150,7 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	if uris, _, _ := e.fakeItems(newID); !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), uri(fakespotify.TrackComing)}) {
 		t.Fatalf("new playlist = %v", uris)
 	}
-	e.jsonOK(&pls, "playlist", "ls", "--managed")
+	e.docOK("playlist.ls", &pls, "playlist", "ls", "--managed")
 	if pls.Total != 2 || !pls.Items[0].CreatedBySpindle && !pls.Items[1].CreatedBySpindle {
 		t.Fatalf("managed after apply = %+v", pls)
 	}
@@ -351,33 +351,6 @@ func TestPlanApplyGuardsAndResume(t *testing.T) {
 	}
 	if r := e.fail("plan", "check", path); !strings.Contains(r.stderr, `unknown key "uris"`) {
 		t.Fatalf("unknown field: %s", r.stderr)
-	}
-}
-
-func TestAudit(t *testing.T) {
-	e := newCLI(t)
-	e.login()
-	e.seedLibrary()
-	e.fake.Lock()
-	p := e.fake.Playlist(sundayID)
-	p.Items = append(p.Items, fakespotify.Item{URI: uri(fakespotify.TrackMaria), AddedAt: "2026-10-04T00:00:00Z", AddedBy: fakespotify.MeID})
-	e.fake.Playlists = append(e.fake.Playlists, &fakespotify.Playlist{ID: "0EmptyPlaylist00000000", Name: "Empty", OwnerID: fakespotify.MeID, Snapshot: "snapE"})
-	e.fake.Unlock()
-	e.ok("sync")
-	var au store.Audit
-	e.jsonOK(&au, "audit", "--stale-days", "30")
-	if au.Duplicates.Total != 1 || au.Duplicates.Items[0].Kind != "same track" || !slices.Equal(au.Duplicates.Items[0].Positions, []int{0, 3}) {
-		t.Fatalf("duplicates = %+v", au.Duplicates)
-	}
-	if au.Unplaylisted.Total != 2 || au.Unplaylisted.Items[0].TrackID != fakespotify.TrackTexasSun {
-		t.Fatalf("unplaylisted = %+v", au.Unplaylisted)
-	}
-	if au.Stale.Total != 2 || au.Stale.Items[0].Reason != "empty" {
-		t.Fatalf("stale = %+v", au.Stale)
-	}
-	out := e.ok("audit")
-	if !strings.Contains(out, "Duplicates in playlists (1)") || !strings.Contains(out, "Liked songs in no playlist (2)") {
-		t.Fatalf("audit table:\n%s", out)
 	}
 }
 

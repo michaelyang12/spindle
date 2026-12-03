@@ -285,7 +285,7 @@ func tagNames(tags []store.ResolvedTag) []string {
 func (a *app) tagLsCmd() *cobra.Command {
 	var types, anyOf, noneOf []string
 	var energy, sortBy string
-	var limit int
+	var limit, offset int
 	cmd := &cobra.Command{
 		Use:   "ls [tags...]",
 		Short: "List subjects by their current tags (all of the given tags, plus --any, --not, --energy)",
@@ -299,6 +299,9 @@ see spindle schema track_affinity) first.`,
   spindle tag ls workout --energy high..peak --not sleep --sort affinity --json
   spindle tag ls --any dinner --any "late night" --type track,album`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := checkPage(cmd, limit, offset); err != nil {
+				return err
+			}
 			for _, t := range types {
 				if !slices.Contains(store.SubjectTypes, t) {
 					return usageError(cmd, fmt.Errorf("unknown type %q (types: %s)", t, strings.Join(store.SubjectTypes, ", ")))
@@ -326,21 +329,25 @@ see spindle schema track_affinity) first.`,
 			if q.MinRank, q.MaxRank, err = parseEnergy(cmd, db, energy); err != nil {
 				return err
 			}
-			const hint = "Add tags, --type or --not to narrow, or pass --limit N (0 for all)."
-			res, err := store.TaggedWith(ctx, db, q, limit, hint)
+			const hint = "Add tags, --type or --not to narrow, or pass --limit N (0 for all) or --offset N."
+			res, err := store.TaggedWith(ctx, db, q, limit, offset)
 			if err != nil {
 				return err
 			}
 			if a.jsonOut {
-				return a.writeJSON(res)
+				return a.writeDoc("tag.ls", res, nil)
 			}
 			rows := make([][]string, len(res.Items))
 			for i, s := range res.Items {
 				aff := ""
 				if s.Affinity != nil {
-					aff = strconv.FormatFloat(*s.Affinity, 'f', 2, 64)
+					aff = strconv.FormatFloat(s.Affinity.Score, 'f', 2, 64)
 				}
-				rows[i] = []string{s.Type, s.ID, s.Name, strings.Join(s.Tags, ", "), aff}
+				tags := make([]string, len(s.Tags))
+				for j, t := range s.Tags {
+					tags[j] = t.Tag
+				}
+				rows[i] = []string{s.Type, s.ID, s.Name, strings.Join(tags, ", "), aff}
 			}
 			a.printRows([]string{"TYPE", "ID", "NAME", "TAGS", "AFFINITY"}, rows, res.Total, hint)
 			return nil
@@ -351,6 +358,6 @@ see spindle schema track_affinity) first.`,
 	cmd.Flags().StringSliceVar(&noneOf, "not", nil, "exclude subjects with any of these tags (comma-separated or repeated)")
 	cmd.Flags().StringVar(&energy, "energy", "", "energy level or range, such as high or mid..peak")
 	cmd.Flags().StringVar(&sortBy, "sort", "recent", "recent (latest tagging first) or affinity (tracks you play and like most first)")
-	addLimitFlag(cmd, &limit)
+	addPageFlags(cmd, &limit, &offset, defaultLimit)
 	return cmd
 }

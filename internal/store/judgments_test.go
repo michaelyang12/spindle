@@ -97,11 +97,11 @@ func TestCurrentTagsFollowHistory(t *testing.T) {
 			t.Fatalf("%s current = %+v, %v", s.Name, cur, err)
 		}
 	}
-	list, err := store.TaggedWith(ctx, db, store.TagQuery{All: []string{"focus", "peak", "peak"}, Types: []string{"track"}}, 1, "narrow")
-	if err != nil || list.Total != 2 || len(list.Items) != 1 || list.Hint != "narrow" || list.Items[0].Name == "" {
+	list, err := store.TaggedWith(ctx, db, store.TagQuery{All: []string{"focus", "peak", "peak"}, Types: []string{"track"}}, 1, 0)
+	if err != nil || list.Total != 2 || len(list.Items) != 1 || list.NextOffset == nil || list.Items[0].Name == "" || len(list.Items[0].Tags) != 2 {
 		t.Fatalf("tagged with = %+v, %v", list, err)
 	}
-	if list, _ := store.TaggedWith(ctx, db, store.TagQuery{All: []string{"focus"}, Types: []string{"artist"}}, 0, ""); list.Total != 0 {
+	if list, _ := store.TaggedWith(ctx, db, store.TagQuery{All: []string{"focus"}, Types: []string{"artist"}}, 0, 0); list.Total != 0 {
 		t.Fatalf("type filter = %+v", list)
 	}
 	vocab, err := store.ListVocab(ctx, db, "energy", false)
