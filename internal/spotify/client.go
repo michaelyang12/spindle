@@ -237,12 +237,24 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 	}
 }
 
-// retryAfter parses a Retry-After header in seconds; zero means absent.
+// retryAfter parses a Retry-After header, which RFC 9110 allows as
+// delta-seconds or an HTTP-date. Zero means absent, unparseable or not in
+// the future, so the caller's default applies.
 func retryAfter(h string) time.Duration {
-	if secs, err := strconv.Atoi(strings.TrimSpace(h)); err == nil && secs > 0 {
-		return time.Duration(secs) * time.Second
+	h = strings.TrimSpace(h)
+	if secs, err := strconv.Atoi(h); err == nil {
+		return max(time.Duration(secs)*time.Second, 0)
 	}
-	return 0
+	t, err := http.ParseTime(h)
+	if err != nil {
+		return 0
+	}
+	d := time.Until(t)
+	if d <= 0 {
+		return 0
+	}
+	// The date has whole seconds; round the wait up to one too.
+	return (d + time.Second - 1).Truncate(time.Second)
 }
 
 func errorMessage(body []byte) string {

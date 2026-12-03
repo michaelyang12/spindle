@@ -119,6 +119,40 @@ func TestRetriesRateLimitWithRetryAfter(t *testing.T) {
 	}
 }
 
+// RFC 9110 allows Retry-After as an HTTP-date as well as delta-seconds.
+func TestRetryAfterAsHTTPDate(t *testing.T) {
+	h := newHarness(t)
+	at := func(d time.Duration) map[string]string {
+		return map[string]string{"Retry-After": time.Now().Add(d).UTC().Format(http.TimeFormat)}
+	}
+	h.fake.Queue("GET", "/v1/me", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429.json")), Header: at(10 * time.Second)})
+	if _, err := h.client.Me(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.sleeps) != 1 || h.sleeps[0] < 9*time.Second || h.sleeps[0] > 10*time.Second {
+		t.Fatalf("sleeps = %v", h.sleeps)
+	}
+	h.fake.Queue("GET", "/v1/me", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: at(2 * time.Hour)})
+	_, err := h.client.Me(context.Background())
+	var rl *spotify.RateLimitError
+	if !errors.As(err, &rl) || !rl.Quota || rl.RetryAfter < 2*time.Hour-2*time.Second || rl.RetryAfter > 2*time.Hour {
+		t.Fatalf("quota with an HTTP-date: %#v", err)
+	}
+}
+
+// An unparseable or past Retry-After counts as absent: the default applies.
+func TestUnusableRetryAfterIsIgnored(t *testing.T) {
+	for _, v := range []string{"soon", time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat), "-5"} {
+		h := newHarness(t)
+		h.fake.Queue("GET", "/v1/me", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: map[string]string{"Retry-After": v}})
+		_, err := h.client.Me(context.Background())
+		var rl *spotify.RateLimitError
+		if !errors.As(err, &rl) || rl.RetryAfter != 0 {
+			t.Fatalf("Retry-After %q: %#v", v, err)
+		}
+	}
+}
+
 func TestLongRetryAfterIsReturned(t *testing.T) {
 	h := newHarness(t)
 	h.fake.Queue("GET", "/v1/me", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429.json")), Header: map[string]string{"Retry-After": "3600"}})
