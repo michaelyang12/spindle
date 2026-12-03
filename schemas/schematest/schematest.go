@@ -67,5 +67,10 @@ func Validate(nameOrURN string, doc []byte) error {
 	if err != nil {
 		return fmt.Errorf("not JSON: %w", err)
 	}
-	return compiled[info.URN].Validate(v)
+	if err := compiled[info.URN].Validate(v); err != nil {
+		// %#v lists every failing keyword with its location, not just the
+		// top-level summary.
+		return fmt.Errorf("%#v", err)
+	}
+	return nil
 }

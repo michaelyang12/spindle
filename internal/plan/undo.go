@@ -99,7 +99,7 @@ func Undo(ctx context.Context, db *store.DB, playlistID string) (*Plan, []UndoIn
 			return nil, nil, err
 		}
 		if !u.changes() {
-			return nil, nil, &StateError{Msg: fmt.Sprintf("%s already matches how it was before plan %d; nothing to undo, so no plan was written", info.Name, l.ID),
+			return nil, nil, &StateError{Code: "nothing_to_undo", Msg: fmt.Sprintf("%s already matches how it was before plan %d; nothing to undo, so no plan was written", info.Name, l.ID),
 				Fix: "spindle plan log --applies"}
 		}
 		desc := fmt.Sprintf("undo: restore %s (%s) to before plan %d", info.Name, info.ID, l.ID)
@@ -108,7 +108,7 @@ func Undo(ctx context.Context, db *store.DB, playlistID string) (*Plan, []UndoIn
 		}
 		return &Plan{Description: desc, Ops: ops}, []UndoInfo{u}, nil
 	}
-	return nil, nil, &StateError{Msg: fmt.Sprintf("no plan apply changed %s, so there is nothing to undo", info.Name),
+	return nil, nil, &StateError{Code: "no_apply_changed_playlist", Msg: fmt.Sprintf("no plan apply changed %s, so there is nothing to undo", info.Name),
 		Fix: "spindle plan log --applies"}
 }
 
@@ -117,10 +117,10 @@ func Undo(ctx context.Context, db *store.DB, playlistID string) (*Plan, []UndoIn
 func AppliedPlaylists(ctx context.Context, db *store.DB, planID int64) ([]string, error) {
 	l, err := store.GetPlanLog(ctx, db, planID)
 	if err != nil {
-		return nil, &StateError{Msg: fmt.Sprintf("there is no plan %d", planID), Fix: "spindle plan log", Err: err}
+		return nil, &StateError{Code: "not_found", Msg: fmt.Sprintf("there is no plan %d", planID), Fix: "spindle plan log", Err: err}
 	}
 	if l.Action != "apply" {
-		return nil, &StateError{Msg: fmt.Sprintf("plan %d is a check, not an apply", planID), Fix: "spindle plan log --applies"}
+		return nil, &StateError{Code: "usage", Msg: fmt.Sprintf("plan %d is a check, not an apply", planID), Fix: "spindle plan log --applies"}
 	}
 	st, err := loadState(l)
 	if err != nil {
@@ -128,7 +128,7 @@ func AppliedPlaylists(ctx context.Context, db *store.DB, planID int64) ([]string
 	}
 	ids := Changed(st, l.Done, l.Status)
 	if len(ids) == 0 {
-		return nil, &StateError{Msg: fmt.Sprintf("plan %d changed no playlist", planID), Fix: "spindle plan log --applies"}
+		return nil, &StateError{Code: "nothing_to_undo", Msg: fmt.Sprintf("plan %d changed no playlist", planID), Fix: "spindle plan log --applies"}
 	}
 	return ids, nil
 }
@@ -182,7 +182,7 @@ func UndoApply(ctx context.Context, db *store.DB, planID int64) (*Plan, []UndoIn
 		return nil, nil, err
 	}
 	if len(p.Ops) == 0 {
-		return nil, nil, &StateError{Msg: fmt.Sprintf("the playlists plan %d changed already match how they were before it; nothing to undo, so no plan was written", planID),
+		return nil, nil, &StateError{Code: "nothing_to_undo", Msg: fmt.Sprintf("the playlists plan %d changed already match how they were before it; nothing to undo, so no plan was written", planID),
 			Fix: "spindle plan log --applies"}
 	}
 	p.Ops = joinDeletes(p.Ops)
@@ -254,7 +254,7 @@ func restoreFrom(ctx context.Context, db *store.DB, info store.PlaylistInfo, pla
 		return []Op{{Op: "delete", Playlist: info.ID}}, u, nil
 	}
 	if b.Items == nil {
-		return nil, UndoInfo{}, &StateError{Msg: fmt.Sprintf("plan %d recorded no track list for %s (it predates spindle keeping one), so it cannot be undone", planID, info.Name),
+		return nil, UndoInfo{}, &StateError{Code: "conflict", Msg: fmt.Sprintf("plan %d recorded no track list for %s (it predates spindle keeping one), so it cannot be undone", planID, info.Name),
 			Fix: "spindle plan log --applies"}
 	}
 	ops, u, err := restore(ctx, db, info, b.Items, &b)

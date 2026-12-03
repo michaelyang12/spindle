@@ -80,12 +80,12 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 	row, resumed := check, false
 	switch {
 	case last != nil && (check == nil || last.ID > check.ID) && last.Status == "ok":
-		return nil, &StateError{Msg: fmt.Sprintf("this plan was already applied (plan %d, %s)", last.ID, last.FinishedAt),
+		return nil, &StateError{Code: "conflict", Msg: fmt.Sprintf("this plan was already applied (plan %d, %s)", last.ID, last.FinishedAt),
 			Fix: "spindle plan check " + store.ShellQuote(file), Note: "a new check shows what applying it again would change"}
 	case last != nil && (check == nil || last.ID > check.ID):
 		row, resumed = last, true
 	case check == nil:
-		return nil, &StateError{Msg: "this plan has not been checked (or it changed since its check)", Fix: "spindle plan check " + store.ShellQuote(file),
+		return nil, &StateError{Code: "not_checked", Msg: "this plan has not been checked (or it changed since its check)", Fix: "spindle plan check " + store.ShellQuote(file),
 			Note: "plan apply runs exactly what plan check showed"}
 	}
 	st, err := loadState(row)
@@ -218,7 +218,7 @@ func (a *applier) replay(id string, upto int) ([]string, error) {
 	items := []string{}
 	if b, ok := a.st.Before[id]; ok {
 		if b.Items == nil {
-			return nil, &StateError{Msg: fmt.Sprintf("this plan's check recorded no track list for %s (it predates spindle keeping one)", b.Name),
+			return nil, &StateError{Code: "conflict", Msg: fmt.Sprintf("this plan's check recorded no track list for %s (it predates spindle keeping one)", b.Name),
 				Fix: "spindle plan check " + store.ShellQuote(a.file), Note: "check the plan again"}
 		}
 		items = append(items, b.Items...)
@@ -263,10 +263,10 @@ func (a *applier) verify(ctx context.Context) error {
 		}
 		switch {
 		case !info.Managed:
-			return &StateError{Msg: fmt.Sprintf("%s (%s) is no longer managed", info.Name, id), Fix: "spindle playlist manage " + id,
+			return &StateError{Code: "not_managed", Msg: fmt.Sprintf("%s (%s) is no longer managed", info.Name, id), Fix: "spindle playlist manage " + id,
 				Note: "opting it back in is the user's decision"}
 		case info.RemovedAt != "" && !a.changesLibrary(id):
-			return &StateError{Msg: fmt.Sprintf("%s (%s) is no longer in your library", info.Name, id), Fix: "spindle plan check " + store.ShellQuote(a.file)}
+			return &StateError{Code: "playlist_not_in_library", Msg: fmt.Sprintf("%s (%s) is no longer in your library", info.Name, id), Fix: "spindle plan check " + store.ShellQuote(a.file)}
 		}
 		if metas[id].SnapshotID == a.snapshot(id) {
 			continue
@@ -329,11 +329,11 @@ func (a *applier) reconcile(ctx context.Context, id, name string) error {
 		}
 	}
 	if a.resumed {
-		return &StateError{Msg: fmt.Sprintf("%s changed since the stopped apply, so it cannot resume safely", name),
+		return &StateError{Code: "resume_conflict", Msg: fmt.Sprintf("%s changed since the stopped apply, so it cannot resume safely", name),
 			Fix:  "spindle undo " + id + " -o undo.json",
 			Note: "undo writes a plan restoring the playlist as it was before the apply; or check the plan again"}
 	}
-	return &StateError{Msg: fmt.Sprintf("%s changed since plan check (in Spotify, or by another plan)", name),
+	return &StateError{Code: "playlist_changed_since_check", Msg: fmt.Sprintf("%s changed since plan check (in Spotify, or by another plan)", name),
 		Fix: "spindle plan check " + store.ShellQuote(a.file), Note: "check again to see the plan against the playlist as it is now"}
 }
 
@@ -421,14 +421,14 @@ func (a *applier) pendingCreate(ctx context.Context) error {
 	}
 	resend := "spindle plan apply --resend-create " + store.ShellQuote(a.file)
 	if len(fits) == 0 {
-		return &StateError{Msg: fmt.Sprintf("the stopped apply may have created %q, but Spotify lists no new, empty playlist of yours by that name (it can take a moment to show)", *r.Name),
+		return &StateError{Code: "create_pending", Msg: fmt.Sprintf("the stopped apply may have created %q, but Spotify lists no new, empty playlist of yours by that name (it can take a moment to show)", *r.Name),
 			Fix: "spindle plan apply " + store.ShellQuote(a.file), Note: "rerun in a minute; if the playlist was surely not created, " + resend + " sends the create again"}
 	}
 	ids = ids[:0]
 	for _, f := range fits {
 		ids = append(ids, f.ID)
 	}
-	return &StateError{Msg: fmt.Sprintf("the stopped apply may have created %q, and %d new, empty playlists of yours have that name (%s)", *r.Name, len(fits), strings.Join(ids, ", ")),
+	return &StateError{Code: "conflict", Msg: fmt.Sprintf("the stopped apply may have created %q, and %d new, empty playlists of yours have that name (%s)", *r.Name, len(fits), strings.Join(ids, ", ")),
 		Fix: "spindle sync --only playlists", Note: "check in Spotify which one to keep, then write a new plan"}
 }
 
@@ -455,7 +455,7 @@ func (a *applier) checkCreates(ctx context.Context) error {
 			}
 		}
 		if len(ids) > 0 {
-			return &StateError{Msg: fmt.Sprintf("you have a playlist named %q by now (%s), so the plan would make a second one", name, strings.Join(ids, ", ")),
+			return &StateError{Code: "create_name_taken", Msg: fmt.Sprintf("you have a playlist named %q by now (%s), so the plan would make a second one", name, strings.Join(ids, ", ")),
 				Fix: "spindle plan check " + store.ShellQuote(a.file), Note: "sync and check again, or rename the playlist the plan creates"}
 		}
 	}

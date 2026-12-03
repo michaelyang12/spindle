@@ -184,6 +184,13 @@ func migrations() ([]migration, error) {
 	return out, nil
 }
 
+// SchemaNewerError means a newer spindle migrated the database.
+type SchemaNewerError struct{ DB, Supported int }
+
+func (e *SchemaNewerError) Error() string {
+	return fmt.Sprintf("database schema version %d is newer than this spindle (%d); upgrade spindle", e.DB, e.Supported)
+}
+
 // SchemaVersion is the newest schema version this binary knows: its number
 // of migrations.
 func SchemaVersion() int {
@@ -221,7 +228,7 @@ func migrateWith(ctx context.Context, db *sql.DB, ms []migration) error {
 		return err
 	}
 	if current > len(ms) {
-		return fmt.Errorf("database schema version %d is newer than this spindle (%d); upgrade spindle", current, len(ms))
+		return &SchemaNewerError{DB: current, Supported: len(ms)}
 	}
 	for _, m := range ms[current:] {
 		if err := applyMigration(ctx, db, m); err != nil {

@@ -90,10 +90,28 @@ func LoadFile(p Paths) (Config, error) {
 		return c, err
 	}
 	if err := json.Unmarshal(data, &c); err != nil {
-		return c, fmt.Errorf("reading %s: %w", p.ConfigFile(), err)
+		return c, &InvalidError{Source: "file", Name: p.ConfigFile(), Err: err}
 	}
 	return c, nil
 }
+
+// InvalidError is a config file that cannot be read as JSON, or an
+// environment override with a bad value.
+type InvalidError struct {
+	Source string // file or env
+	Name   string // the file's path or the variable's name
+	Value  string // the variable's value; "" for a file
+	Err    error
+}
+
+func (e *InvalidError) Error() string {
+	if e.Source == "file" {
+		return fmt.Sprintf("reading %s: %v", e.Name, e.Err)
+	}
+	return fmt.Sprintf("%s: %v", e.Name, e.Err)
+}
+
+func (e *InvalidError) Unwrap() error { return e.Err }
 
 // Load reads config.json and applies SPINDLE_* environment overrides.
 func Load(p Paths) (Config, error) {
@@ -104,7 +122,7 @@ func Load(p Paths) (Config, error) {
 	for _, k := range Keys {
 		if v, ok := os.LookupEnv(k.Env); ok && v != "" {
 			if err := c.Set(k.Name, v); err != nil {
-				return c, fmt.Errorf("%s: %w", k.Env, err)
+				return c, &InvalidError{Source: "env", Name: k.Env, Value: v, Err: err}
 			}
 		}
 	}

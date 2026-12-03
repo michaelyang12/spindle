@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -50,6 +52,8 @@ func (e *InvalidError) Error() string { return e.Msg }
 type VocabError struct {
 	Msg string
 	Fix string
+	// Unknown is set when the name is not in the vocabulary at all.
+	Unknown bool
 }
 
 func (e *VocabError) Error() string { return e.Msg }
@@ -316,7 +320,7 @@ func AddAlias(ctx context.Context, db *DB, alias, tag string) (string, error) {
 			} else if len(sug) > 0 {
 				msg += "; did you mean " + strings.Join(sug, ", ") + "?"
 			}
-			return &VocabError{Msg: msg, Fix: "spindle vocab ls"}
+			return &VocabError{Msg: msg, Fix: "spindle vocab ls", Unknown: true}
 		}
 		target = r.Name
 		_, err = tx.ExecContext(ctx, `INSERT INTO tag_alias (alias, tag, created_at) VALUES (?, ?, ?)`, alias, target, Now())
@@ -366,7 +370,7 @@ func RemoveAlias(ctx context.Context, db *DB, alias string) (string, error) {
 				}
 				return &VocabError{Msg: fmt.Sprintf("%q is not an alias but a tag renamed to %q, kept for its judgments; reviving it frees it from %q", alias, into, into), Fix: fix}
 			}
-			return &VocabError{Msg: fmt.Sprintf("%q is not an alias", alias), Fix: "spindle vocab ls"}
+			return &VocabError{Msg: fmt.Sprintf("%q is not an alias", alias), Fix: "spindle vocab ls", Unknown: true}
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM tag_alias WHERE alias = ?`, alias)
 		return err
@@ -399,7 +403,7 @@ func liveTag(ctx context.Context, q Querier, name string) (kind string, rank sql
 		if of != "" {
 			return "", rank, desc, &VocabError{Msg: fmt.Sprintf("%q is an alias of %q, not a tag", name, of), Fix: "spindle vocab rename " + ShellQuote(of) + " " + ShellQuote(name) + " --reason <why>"}
 		}
-		return "", rank, desc, &VocabError{Msg: fmt.Sprintf("%q is not a tag in the vocabulary", name), Fix: "spindle vocab ls"}
+		return "", rank, desc, &VocabError{Msg: fmt.Sprintf("%q is not a tag in the vocabulary", name), Fix: "spindle vocab ls", Unknown: true}
 	}
 	return kind, rank, desc, err
 }
@@ -596,6 +600,8 @@ func RetireTag(ctx context.Context, db *DB, tag, reason string) (VocabChange, er
 type UnknownTagError struct {
 	Tags        []string
 	Suggestions map[string][]string
+	// Matches holds each tag's match result, its suggestions as candidates.
+	Matches map[string]*contract.MatchResult
 }
 
 func (e *UnknownTagError) Error() string {
@@ -667,13 +673,16 @@ func LookupTags(ctx context.Context, q Querier, names []string) ([]ResolvedTag, 
 		}
 	}
 	if len(unknown) > 0 {
-		ue := &UnknownTagError{Tags: unknown, Suggestions: map[string][]string{}}
+		ue := &UnknownTagError{Tags: unknown, Suggestions: map[string][]string{}, Matches: map[string]*contract.MatchResult{}}
 		for _, u := range unknown {
 			sug, err := suggest(ctx, q, u)
 			if err != nil {
 				return nil, err
 			}
 			ue.Suggestions[u] = sug
+			if ue.Matches[u], err = tagMatch(ctx, q, u); err != nil {
+				return nil, err
+			}
 		}
 		return nil, ue
 	}
@@ -684,6 +693,27 @@ func LookupTags(ctx context.Context, q Querier, names []string) ([]ResolvedTag, 
 // alias (equal, a whole word of it, a stem such as funky/funk, or a likely
 // typo), then by a phrase of a tag's description ("upbeat" for high).
 func suggest(ctx context.Context, q Querier, u string) ([]string, error) {
+	cands, err := suggestions(ctx, q, u)
+	if err != nil {
+		return nil, err
+	}
+	sug := []string{}
+	for _, c := range cands {
+		sug = append(sug, c.tag)
+	}
+	return sug, nil
+}
+
+// suggestion is a live tag close to an unknown word; how is the match type
+// (word, stem, typo or description) and dist its distance.
+type suggestion struct {
+	tag  string
+	how  string
+	dist int
+}
+
+// suggestions are the (at most three) suggestions for u, nearest first.
+func suggestions(ctx context.Context, q Querier, u string) ([]suggestion, error) {
 	rows, err := q.QueryContext(ctx, `SELECT name, name, 0 FROM tag_vocab WHERE retired_at IS NULL
 		UNION ALL SELECT a.alias, a.tag, 0 FROM tag_alias a JOIN tag_vocab v ON v.name = a.tag WHERE v.retired_at IS NULL
 		UNION ALL SELECT description, name, 1 FROM tag_vocab WHERE retired_at IS NULL AND description IS NOT NULL`)
@@ -691,11 +721,7 @@ func suggest(ctx context.Context, q Querier, u string) ([]string, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	type scored struct {
-		tag  string
-		dist int
-	}
-	var cands []scored
+	var cands []suggestion
 	for rows.Next() {
 		var word, tag string
 		var isDesc bool
@@ -705,26 +731,68 @@ func suggest(ctx context.Context, q Querier, u string) ([]string, error) {
 		if isDesc {
 			for _, phrase := range strings.Split(word, ",") {
 				if NormalizeTag(phrase) == u {
-					cands = append(cands, scored{tag, 3})
+					cands = append(cands, suggestion{tag, "description", 3})
 				}
 			}
 			continue
 		}
 		if d, ok := closeness(u, word); ok {
-			cands = append(cands, scored{tag, d})
+			cands = append(cands, suggestion{tag, suggestionKind(u, word), d})
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	slices.SortStableFunc(cands, func(a, b scored) int { return cmp.Or(a.dist-b.dist, strings.Compare(a.tag, b.tag)) })
-	sug := []string{}
+	slices.SortStableFunc(cands, func(a, b suggestion) int { return cmp.Or(a.dist-b.dist, strings.Compare(a.tag, b.tag)) })
+	out := []suggestion{}
 	for _, c := range cands {
-		if !slices.Contains(sug, c.tag) && len(sug) < 3 {
-			sug = append(sug, c.tag)
+		if !slices.ContainsFunc(out, func(x suggestion) bool { return x.tag == c.tag }) && len(out) < 3 {
+			out = append(out, c)
 		}
 	}
-	return sug, nil
+	return out, nil
+}
+
+// suggestionKind names how closeness matched u to w.
+func suggestionKind(u, w string) string {
+	uw, ww := strings.Fields(u), strings.Fields(w)
+	switch {
+	case u == w || strings.ReplaceAll(u, " ", "") == strings.ReplaceAll(w, " ", ""), containsWords(uw, ww) || containsWords(ww, uw):
+		return "word"
+	case strings.Contains(w, u) || strings.Contains(u, w):
+		return "stem"
+	}
+	return "typo"
+}
+
+// tagMatch is the match result of an unknown tag name: its suggestions as
+// candidates (docs/contract/matching.md, tag names).
+func tagMatch(ctx context.Context, q Querier, u string) (*contract.MatchResult, error) {
+	cands, err := suggestions(ctx, q, u)
+	if err != nil {
+		return nil, err
+	}
+	m := EmptyMatch("tag", u, false)
+	items := []contract.Candidate{}
+	for _, c := range cands {
+		e := contract.TagEntity{Type: "tag", Tag: c.tag}
+		var desc sql.NullString
+		if err := q.QueryRowContext(ctx, `SELECT kind, description FROM tag_vocab WHERE name = ?`, c.tag).Scan(&e.Kind, &desc); err != nil {
+			return nil, err
+		}
+		if desc.Valid {
+			e.Description = &desc.String
+		}
+		field := "tag"
+		if c.how == "description" {
+			field = "description"
+		}
+		score := math.Round((0.4-0.05*float64(min(c.dist, 3)))*1000) / 1000
+		items = append(items, contract.Candidate{Rank: len(items) + 1, Score: score, MatchType: c.how,
+			MatchedFields: []string{field}, Source: "vocab", Entity: e})
+	}
+	m.Candidates = contract.NewList(items, len(items), 3, 0, candidateOrder)
+	return m, nil
 }
 
 // closeness scores how near an unknown word u is to a known word w (lower is

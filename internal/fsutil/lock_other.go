@@ -2,13 +2,10 @@
 
 package fsutil
 
-import (
-	"errors"
-	"os"
-)
+import "os"
 
 func tryLock(*os.File) error {
-	return errors.New("file locking is not supported on this platform")
+	return ErrUnsupported
 }
 
 func unlockFile(*os.File) {}

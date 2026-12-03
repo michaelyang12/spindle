@@ -42,6 +42,9 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 
 var ErrLocked = errors.New("lock is held by another process")
 
+// ErrUnsupported means file locking is not available on this platform.
+var ErrUnsupported = errors.New("file locking is not supported on this platform")
+
 // Lock takes an exclusive advisory lock on path, retrying until timeout or
 // ctx is done. A zero timeout tries once and returns ErrLocked if the lock is
 // busy.

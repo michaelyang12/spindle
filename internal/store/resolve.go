@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"net/url"
 	"regexp"
 	"strings"
@@ -28,6 +29,8 @@ type NotFoundError struct {
 	Query string
 	// ByID is set when Query was an ID or URI rather than a name.
 	ByID bool
+	// Match is the lookup's match result, when it was a subject lookup.
+	Match *contract.MatchResult
 }
 
 func (e *NotFoundError) Error() string {
@@ -38,6 +41,8 @@ type AmbiguousError struct {
 	Kind       string
 	Query      string
 	Candidates []Candidate
+	// Match is the lookup's match result.
+	Match *contract.MatchResult
 }
 
 func (e *AmbiguousError) Error() string {
@@ -88,7 +93,7 @@ func resolve(ctx context.Context, q Querier, kind, table, ref string, search fun
 		if found {
 			return id, nil
 		}
-		return "", &NotFoundError{Kind: kind, Query: ref, ByID: true}
+		return "", &NotFoundError{Kind: kind, Query: ref, ByID: true, Match: EmptyMatch(kind, ref, true)}
 	}
 	for _, exact := range []bool{true, false} {
 		rows, err := search(exact)
@@ -112,10 +117,14 @@ func resolve(ctx context.Context, q Querier, kind, table, ref string, search fun
 		case len(cands) == 1:
 			return cands[0].ID, nil
 		case len(cands) > 1:
-			return "", &AmbiguousError{Kind: kind, Query: ref, Candidates: cands}
+			m, err := matchOf(ctx, q, kind, ref, cands, exact)
+			if err != nil {
+				return "", err
+			}
+			return "", &AmbiguousError{Kind: kind, Query: ref, Candidates: cands, Match: m}
 		}
 	}
-	return "", &NotFoundError{Kind: kind, Query: ref}
+	return "", &NotFoundError{Kind: kind, Query: ref, Match: EmptyMatch(kind, ref, false)}
 }
 
 func likePattern(s string) string {
