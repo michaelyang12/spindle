@@ -10,13 +10,18 @@ rules, and playbooks for setting up, describing their taste, building and
 reorganising playlists, undoing, tagging tracks and discovering music.
 
 Start with `spindle sync status` and `spindle profile`. Write flags after
-the command (`spindle profile --json`).
+the command (`spindle profile --json`). With `--json`, output follows a
+versioned contract: `spindle contract --json` lists every command, its
+effects, error codes and whether it needs the user's OK; schemas and
+guarantees are in `docs/contract/` of the spindle repository.
 
 Never without the user's OK: `spindle plan apply` (only after they have seen
-the `spindle plan check` diff), `spindle playlist manage`, `spindle vocab add`,
-`vocab rename` or `vocab rm`, anything with `--force`, and `spindle auth`,
-`spindle config` or `spindle schedule` changes. On exit 4 or 75, tell the
-user what the error says rather than running its fix.
+the `spindle plan check` diff; pass its `--check-id`), `spindle playlist
+manage`, `spindle vocab add`, `vocab rename` or `vocab rm`, anything with
+`--force` or `--overwrite`, `spindle migrate`, and `spindle auth`, `spindle
+config` or `spindle schedule` changes. On exit 4, 6 or 75, tell the user what
+the error says rather than running its action; on 75 wait until
+`error.retry.not_before`.
 
 If `spindle` is not installed, tell the user:
 `brew install --cask michaelyang12/tap/spindle`.

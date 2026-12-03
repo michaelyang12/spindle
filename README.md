@@ -16,6 +16,11 @@ spindle is one static binary with no C dependencies; the GitHub release
 also has plain archives for macOS and Linux (amd64 and arm64). The binary
 is not notarized, so the cask removes the macOS quarantine flag on install.
 
+After an upgrade that changes the database schema, the next `spindle sync`
+(the hourly job runs one) or `spindle migrate` upgrades the database; until
+then other commands exit 6 with `db_migration_required`. An older spindle
+cannot open an upgraded database.
+
 To uninstall, stop the hourly job first (`spindle schedule uninstall`; on
 Linux it prints the crontab command that removes the cron line), then
 `brew uninstall --cask spindle`; `brew uninstall --zap --cask spindle` also
@@ -132,13 +137,13 @@ spindle sql "SELECT track_id, score FROM track_affinity ORDER BY score DESC LIMI
 spindle sync status                    # when each sync step last ran
 ```
 
-`find --json` gives track rows `artists` (`[{id, name}]` in credit order)
-and `album` (`{id, name}`), and album rows `artists`; the table shows them
-as ARTIST and ALBUM columns. `detail` still joins the names as text for
-older readers. `exact` marks rows that are exactly the query (the name, or
+`find --json` gives a match result (docs/contract/matching.md): ranked
+candidates, each with its `match_type` (`exact` when it is the name, or
 for tracks and albums an artist and the title in either order, ignoring
-case, accents, punctuation and "- Remastered" style suffixes, but not
-version words such as live); exact rows come first.
+case, accents and punctuation; `edition` when only a "- Remastered" style
+suffix differs; `version` for live, remix and other versions) and its
+entity, with `artists` in credit order and a track's `album`. `status` is
+`unique`, `ambiguous` or `none`, and `top` is the accepted candidate.
 
 `track_affinity` scores how much each track is yours from likes, playlists,
 top-item ranks and recent plays; `spindle schema track_affinity` shows the
@@ -155,15 +160,16 @@ into a Spotify track for a plan:
 spindle resolve "Men I Trust - Show Me How" # library first, then Spotify search, with match quality
 ```
 
-- `resolve` quality: `exact` means the title, an artist and version words
-  (live, remix, acoustic, ...) all match; `close` means the same title in
-  another version, or a query without an artist; `weak` means only Spotify's
-  ranking. Library tracks need no request; anything else costs one or two
-  Spotify searches per query, uncached, at most 50 queries per run.
-  Like `sync`, it respects a recorded rate-limit back-off (`--force` to
-  override).
-- `resolve --json` matches carry `artists` (`[{id, name}]`) and `album`
-  (`{id, name}`), the same shape as `find`.
+- Each query gets a `status`: `unique` (one candidate is the title by one
+  of its artists, version words such as live or remix included), `ambiguous`,
+  `none` (only other versions or weaker matches), or `deferred` (not
+  searched yet: a back-off or quota, with `retry`). Library tracks need no
+  request; anything else costs one or two Spotify searches per query,
+  uncached, at most 50 queries per run. Like `sync`, it respects a
+  recorded back-off (`--force` to override).
+- Several queries go on stdin as JSON Lines: a string, `{"query": ...}`, or
+  `{"artists": [...], "title": ..., "why": ...}`; `why` is echoed.
+- `resolve --json` candidates have the same shape as `find`'s.
 
 ## Judgments
 
@@ -197,8 +203,8 @@ spindle export -o judgments.yaml            # vocabulary and full history
 - `tag apply` reads JSON lines such as
   `{"subject": "track:Bonobo - Kerala", "add": ["dreamy"], "remove": ["party"], "reason": "hazy"}`;
   if any line is bad, every problem is reported and nothing is recorded.
-- Unknown tags are refused with suggestions (`suggestions` in `--json`
-  errors); the error names `vocab alias` and `vocab add`. Add tags only when
+- Unknown tags are refused with the closest vocabulary tags (the error's
+  `match` in `--json`); its actions name `vocab alias` and `vocab add`. Add tags only when
   the vocabulary really lacks one.
 - Tags are not inherited: an artist tagged `funk` does not make its tracks
   `funk`. `spindle schema current_tags` shows the SQL for that.
@@ -212,8 +218,8 @@ spindle export -o judgments.yaml            # vocabulary and full history
   revives a retired name (same kind); `vocab ls --retired` lists them.
   History is never rewritten.
 - Batches (several subjects, stdin, `tag apply`) are all or nothing; with
-  `--json` a refused batch lists every bad item under `problems`, with its
-  candidates and tag suggestions.
+  `--json` a refused batch lists every bad item under `problems`, located by
+  line (or argument) and JSON Pointer, with its candidates.
 
 The seed vocabulary is a starting proposal:
 
@@ -278,9 +284,13 @@ A plan is JSON with ops run in order:
   once deduplicates it, and the copy it re-adds gets a new added date.
 - `plan check` refreshes each playlist from Spotify, looks up tracks not
   stored locally (at most 100 per check), reports every problem at once
-  (`problems` in `--json`), and records the check. `plan apply` refuses a
-  plan that was not checked, was already applied, or whose playlists changed
-  since the check. If it stops part way (quota, an error, Ctrl-C), rerunning
+  (`problems` in `--json`), and records the check with a `check_id`.
+  `plan apply --check-id <id>` runs exactly that check: it refuses a plan
+  that changed since (`check_mismatch`), a check replaced by a newer one or
+  more than 30 days old, and playlists that changed in Spotify since the
+  check. Without `--check-id` it runs the plan's newest check. Applying an
+  applied check again changes nothing and reports `already_applied`. If it
+  stops part way (quota, an error, Ctrl-C), rerunning
   `plan apply` resumes: it works out from the playlists whether the last
   request went through. A create it did not hear back about is matched to
   a new, empty playlist of yours with that name and description; if none
@@ -292,8 +302,9 @@ A plan is JSON with ops run in order:
   plan apply that changed it, from the track list that apply recorded;
   `--apply <apply ID>` restores every playlist an apply changed, and lists
   later applies whose changes to them are undone too. Undoing an undo
-  redoes. `plan_log` keeps every apply; a check is deleted once its plan is
-  applied, or after 30 days. Re-added tracks get a new added date;
+  redoes. `plan_log` keeps every apply and the check it ran; other checks
+  are deleted after 30 days. `undo -o` refuses an existing file unless
+  `--overwrite`. Re-added tracks get a new added date;
   local files cannot be re-added. Undoing a create deletes the playlist;
   undoing a delete restores it.
 - `delete` removes playlists from your library, as the Spotify app does:
@@ -309,10 +320,15 @@ A plan is JSON with ops run in order:
 ## Output and exit codes
 
 Every command prints a compact table, or JSON with `--json`; flags go after
-the command name (`spindle top artists --json`). Lists show 20
-rows by default (`--limit 0` for all); in JSON they are
-`{"items": [...], "total": N, "shown": N, "hint": "..."}`, where `hint`
-says how to narrow the list when it was cut.
+the command name (`spindle top artists --json`). The JSON is a versioned
+contract, documented in [docs/contract](docs/contract/README.md) and
+described by JSON Schemas in [schemas](schemas): every result is one
+document `{"schema", "contract", "meta", "data"}`, and `spindle contract
+--json` lists every command with its flags, effects, error codes and
+schemas. Lists show 20 items by default (`--limit 0` for all, `--offset`
+to page); in JSON they are `{"items", "total", "limit", "offset",
+"next_offset", "order"}`. Commands whose results depend on the time take
+`--as-of <timestamp>`.
 
 In a terminal, output is coloured and tables fit the window: long text is
 cut short with an ellipsis, and the last column wraps. Piped or redirected
@@ -328,21 +344,26 @@ note: only your library, your own playlists, plays and top items are stored; run
 fix: spindle find 'Sunday Slwo'
 ```
 
-With `--json` an error is
-`{"error", "fix", "note", "candidates", "suggestions", "problems", "exit_code"}`:
-`candidates` are the matches of an ambiguous name, `suggestions` the closest
-vocabulary tags for each unknown tag, and `problems` every bad item of a
-refused batch or plan (each with `where`, `error` and its own `fix`).
+With `--json` an error is one document, `{"error": {"code", "exit_code",
+"message", "details", "retry", "match", "problems", "actions",
+"partial"}}`: a stable `code` ([errors.md](docs/contract/errors.md)),
+`retry` with a `not_before` time when it is worth retrying, `match` for an
+ambiguous or unknown name, `problems` for every bad item of a refused batch
+or plan, `actions` (argv to run, each marked when it needs your OK), and
+`partial`, the work done before the failure.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | success |
-| 1 | any other error |
-| 2 | usage: bad arguments or flags, an invalid plan or batch |
+| 1 | internal error |
+| 2 | usage or invalid input: bad arguments or flags, an invalid plan or batch, a refused SQL query |
 | 3 | not found, or a name matched more than one thing, or no database yet (`spindle sync`) |
 | 4 | configuration or login needed, or the account is not allowed |
+| 5 | conflict with the current state: the plan changed since its check, a playlist changed in Spotify, an output file exists |
+| 6 | the database was made by another spindle version: `spindle migrate` (older database) or upgrade spindle (newer) |
 | 69 | not available on this platform (`schedule install` on Linux) |
 | 75 | try again later: Spotify asked spindle to back off (the error says until when), another sync or apply is running, or `plan check` found Spotify still showing a playlist as it was before the last apply |
+| 130 | interrupted (Ctrl-C) |
 
 After a 429 from Spotify, spindle records the back-off until the time
 Spotify gave. A rate limit pauses every command that would call Spotify

@@ -5,6 +5,14 @@ records your judgments about the music, and changes playlists only through plan 
 data and safe actions; you supply the judgment. `spindle help agents` prints
 this file.
 
+Its machine interface is a versioned contract (2.0): JSON Schemas for every
+output, input and error, a manifest of every command, and stated
+guarantees. `spindle contract --json` prints the manifest (commands, flags,
+effects, which commands need the user's OK, error codes, exit codes);
+`spindle contract schema <name>` prints one schema. The prose is in
+`docs/contract/` (README.md first). Code against those, not against this
+file's examples.
+
 ## Ask the user first
 
 - `spindle plan apply`: only after the user has seen the `plan check` diff
@@ -15,8 +23,10 @@ this file.
 - `spindle vocab add`, `vocab rename`, `vocab rm`: they change the tags
   every judgment uses. Aliases (`vocab alias`) are yours to add; mention
   them.
-- Anything that passes `--force`, logs in or out (`auth`), sets keys
-  (`config`), or installs the hourly job (`schedule`). Only the user can run
+- Anything that passes `--force` or `--overwrite`, logs in or out
+  (`auth`), sets keys (`config`), installs the hourly job (`schedule`), or
+  migrates the database (`migrate`: older spindles then refuse it). The
+  manifest marks these `requires_confirmation`. Only the user can run
   `spindle auth login` and add keys; tell them the command (in Claude Code
   they can type `! spindle auth login`).
 
@@ -33,29 +43,41 @@ Never edit spindle's database or config files directly.
 - Write the command first and its flags after it:
   `spindle plan check plans/x.json --json`. spindle refuses flags placed
   before the command name.
-- Pass `--json` when you parse output; show the user tables. Lists return
-  `{items, total, shown, hint}` with 20 rows by default: when `shown` is less
-  than `total`, narrow the query as `hint` says before reaching for
+- Pass `--json` when you parse output; show the user tables. Every result
+  is one document on stdout: `{schema, contract, meta, data}`, where
+  `schema` names its JSON Schema and `meta` holds `as_of` and, for synced
+  data, `freshness`. Lists are `{items, total, limit, offset, next_offset,
+  order}` with 20 items by default: when `next_offset` is not null there is
+  more; narrow the query, or page with `--offset`, before reaching for
   `--limit 0`. A `spindle sql` query that ends in its own `LIMIT` gets every
-  row it asks for.
-- Errors go to stderr. With `--json` they are
-  `{error, fix, note, candidates, suggestions, problems, exit_code}`.
-  `candidates` lists what an ambiguous name matched (pick by ID);
-  `suggestions` maps unknown tags to close vocabulary tags; `problems` lists
-  every bad item of a refused batch or plan. `fix` is the command that
-  resolves the error: run it or adapt it rather than guessing, unless it
-  needs the user's OK (see above). Then relay the error, note and fix to the
-  user and ask.
-- Exit codes: 1 error; 2 usage (bad arguments, an invalid plan or batch);
-  3 not found or ambiguous, or no database yet (`spindle sync`); 4 login or
-  configuration needed, or the account is not allowed (the note says which);
-  69 unsupported on this platform; 75 try again later: Spotify asked spindle
-  to back off (the error says until when; a rate limit pauses every Spotify
-  command, a used-up quota only what uses that quota bucket: playlists,
-  library, plays, top or catalog), another sync or apply is running, or `plan check` found Spotify still
-  showing a playlist as it was before the last apply (check again in a
-  minute). On 75, do not retry at once and do not pass `--force`; tell the
-  user what to wait for.
+  row it asks for (`limit` is null).
+- Errors are one document on stderr (`urn:spindle:error:2`): `{error: {code,
+  exit_code, message, details, retry, match, problems, actions, partial}}`.
+  Branch on `code` (docs/contract/errors.md lists them), never on the
+  message. `match` lists what an ambiguous or unknown name matched (pick by
+  ID); `problems` lists every bad item of a refused batch or plan, each
+  located by line or argument and JSON Pointer. `actions` are what resolves
+  the error, as argv: run or adapt one rather than guessing, unless its
+  `requires_confirmation` is true or its kind is `user_only` (see above).
+  Then relay the message and the action to the user and ask. `partial` is
+  the work done before a failure, in the command's own result schema.
+- Exit codes come from `code` alone: 1 internal; 2 usage or invalid input
+  (bad arguments, an invalid plan or batch); 3 not found or ambiguous, or no
+  database yet (`spindle sync`); 4 login or configuration needed, or the
+  account is not allowed; 5 conflict with state (the plan changed since its
+  check, an output file exists, a playlist is not managed); 6 version skew
+  (`db_migration_required`: ask the user before `spindle migrate`;
+  `db_schema_newer`: upgrade spindle); 69 unsupported on this platform;
+  75 try again later; 130 interrupted. On 75, `error.retry` says when
+  (`not_before`) and why: Spotify asked spindle to back off (a rate limit
+  pauses every Spotify command, a used-up quota only what uses that quota
+  bucket: playlists, library, plays, top or catalog), another sync or apply
+  holds the lock (`details.holder` says which), or Spotify still shows a
+  playlist as it was before the last apply. Do not retry before
+  `not_before` and do not pass `--force`; tell the user what to wait for.
+- Time-dependent results (affinity decay, 7- and 30-day windows, stale and
+  due times) take `--as-of <RFC 3339 time>`; pass the same value to every
+  page of one listing.
 - Spotify's quota is small (per developer account, over a rolling 24 hours,
   in buckets: playlists, library, plays, top, catalog) and shared by every
   command. Read what the database already holds (`sql`, `show`) before
@@ -72,7 +94,8 @@ Never edit spindle's database or config files directly.
   recording ("trip-hop from Mezzanine; known for its brushed drums"). Never claim to have listened. With no source, skip the subject.
 - Keep plan files in one folder outside the user's projects, such as
   `~/.local/share/spindle/plans/` (create it), with a new name for each
-  change; never overwrite a plan the user has not applied.
+  change; never overwrite a plan the user has not applied. `undo -o` and
+  `export -o` refuse an existing file unless `--overwrite`.
 - `spindle sql` is read-only; `spindle schema` and `spindle schema <table>`
   describe the tables and views. Useful ones: `track_affinity` (how much the
   user likes each track), `current_tags` (genre tags on artists are
@@ -93,19 +116,24 @@ name only those, or playlists the plan creates.
 never calls Spotify.
 
 1. Search with title words: `spindle find "texas sun" --type track --json`.
-   Add an artist word only when `total` is more than `shown`.
-2. A row with `"exact": true` is exactly what was asked for: its title, or
-   an artist and the title ("Bonobo - Kerala"), not another version such as
-   "Kerala (Live)". Exact rows come first. Otherwise check `artists[].name`
-   (credit order) against the artist you meant; a track row also has
-   `album: {id, name}`. Do not parse `detail`: it joins names with ", ", so
-   "Tyler, The Creator" reads as two artists.
-3. Take `uri` from the matching row.
+   `data` is a match result (docs/contract/matching.md). Add an artist word
+   only when `data.candidates.next_offset` is not null.
+2. `data.status` is `unique` when one candidate is what was asked for (its
+   title, or an artist and the title, "Bonobo - Kerala"; `edition` when only
+   a "Remastered"-style suffix differs), and `data.top` is that candidate.
+   `ambiguous` means several are; `none` means no candidate is (weaker
+   `version` matches such as "Kerala (Live)", or word matches, may still be
+   listed). Check `entity.artists[].name` (credit order) against the artist
+   you meant; a track also has `album`.
+3. Take `entity.uri` from the candidate you chose.
 
 `spindle resolve` also checks the library first, but calls Spotify search
 whenever that misses, spending catalog quota. Use it last, for tracks the
 library does not have, once web search has pinned down the artist and title.
-Its matches carry `artists` and `album` in the same shape as `find`.
+Pass several at once as JSON Lines on stdin, one per line:
+`{"artists": ["Khruangbin"], "title": "Texas Sun", "why": "..."}`. Each
+result has a `status` and a match result in the same shape as `find`; a
+`deferred` result (back-off, quota) carries `retry`.
 
 ## Playbook: set up
 
@@ -123,11 +151,15 @@ Its matches carry `artists` and `album` in the same shape as `find`.
    hours (`sync --only playlists` reads them now).
    - macOS: `spindle schedule install`; `spindle schedule status` shows the
      last run.
-   - Linux: `spindle schedule install` exits 69 with a `fix` that adds an
-     hourly crontab line; run it once the user agrees. `spindle schedule
-     status` shows that line and the log but not whether cron has it or how
-     runs went: check `spindle sync status` and the log. `spindle schedule
-     uninstall` exits 69 too, with a `fix` that removes the line.
+   - Linux: `spindle schedule install` exits 69 (`unsupported_platform`)
+     with an `external` action whose `shell` adds the hourly crontab line;
+     run it once the user agrees. `spindle schedule status` shows that line
+     (`crontab_line`) and the log but not whether cron has it or how runs
+     went: check `spindle sync status` and the log. `spindle schedule
+     uninstall` exits 69 too, with an action that removes the line.
+
+   The job runs `spindle sync --quiet --backup --skip-if-locked`, which
+   skips a run while another sync or apply holds the lock.
 
    A stale sync with the job installed usually means an expired login.
 
@@ -151,19 +183,21 @@ Its matches carry `artists` and `album` in the same shape as `find`.
    - favourites: `spindle top tracks --range short --json`, `spindle find <words> --json`
    Library picks carry their `uri` (or an ID: `spotify:track:<id>`).
 3. Add new music if wanted (see Discover) and turn each new pick into a URI:
-   `spindle resolve "Artist - Title" --json`. Use `exact` matches; check
-   `close` ones (another version) and `weak` ones with the user, or drop
-   them.
+   `spindle resolve "Artist - Title" --json`. Use `unique` results; check
+   `ambiguous` ones, and `none` ones whose candidates are another version
+   (`match_type` `version`), with the user, or drop them.
 4. Sequence the tracks: open gently, build along the energy arc, avoid two
    tracks by the same artist in a row unless the brief wants it.
 5. Write the plan file:
 
    ```json
    {
+     "version": 1,
      "description": "Thursday dinner: warm, unhurried, a lift near the end",
      "ops": [
        {"op": "create", "name": "Thursday Dinner", "description": "warm and unhurried",
-        "tracks": ["spotify:track:...", "spotify:track:..."]}
+        "why": "the user asked for a slow dinner playlist",
+        "tracks": ["spotify:track:...", {"uri": "spotify:track:...", "why": "downtempo opener"}]}
      ]
    }
    ```
@@ -173,15 +207,24 @@ Its matches carry `artists` and `album` in the same shape as `find`.
    `"position": 0` puts them first. `add` refuses tracks already there
    unless `"allow_duplicates": true`. `spindle plan check --help` lists
    every op.
-6. `spindle plan check <file> --limit 0` (`--limit 0` lists every added and
-   removed track). If it is refused, read `problems` (run it with `--json`),
-   fix every one and check again. Show the user the diff with a line on why
-   each track is there.
-7. After the user agrees: `spindle plan apply <file>`. If it stops (exit 75,
-   an error or an interrupt), the same command resumes it safely, after any
-   back-off ends; `spindle plan log --applies` lists stopped applies. Pass
-   `--resend-create` only when the user has confirmed in Spotify that the
-   playlist was not created.
+   The format is `urn:spindle:plan:1` (docs/contract/inputs.md); always
+   write `"version": 1`. Give each op, or each track, a `"why"`: plan check
+   echoes it in the diff, so the rationale travels with the plan.
+6. `spindle plan check <file> --json`. The diff is complete (no paging);
+   note `data.check_id`. If it is refused, read `problems` (each located by
+   JSON Pointer and line), fix every one and check again. Show the user the
+   diff with a line on why each track is there.
+7. After the user agrees: `spindle plan apply <file> --check-id <check_id>`.
+   It runs exactly the check the user saw, and refuses with exit 5 if the
+   file changed (`check_mismatch`), the plan was checked again
+   (`check_superseded`), the check is over 30 days old (`check_expired`), or
+   a playlist changed in Spotify since. Applying an applied check again
+   exits 0 with `outcome: "already_applied"` and changes nothing. If an
+   apply stops (exit 75, an error or an interrupt), the same command
+   resumes it safely after any back-off ends; `spindle plan log --applies`
+   lists stopped applies with their `resume` argv. Pass `--resend-create`
+   only when the user has confirmed in Spotify that the playlist was not
+   created.
 8. Record what you learned: tags with `spindle tag apply` (see Tag tracks),
    and notes such as
    `spindle note playlist:"Thursday Dinner" "built for slow dinners; avoid vocals that compete with talk"`.
@@ -220,13 +263,14 @@ Its matches carry `artists` and `album` in the same shape as `find`.
 4. Acting on `audit`: duplicates in one playlist go with a `set` op; for the
    same song from different releases, ask which version to keep. Liked songs
    in no playlist: offer to add them to a playlist or build one from them.
-5. `spindle plan check <file> --limit 0`, show the diff, and
-   `spindle plan apply <file>` after the user agrees (resume as in Build a
-   playlist).
+5. `spindle plan check <file>`, show the diff, and
+   `spindle plan apply <file> --check-id <check_id>` after the user agrees
+   (resume as in Build a playlist).
 
 ## Undo
 
-`spindle undo <playlist> -o <file>` writes a plan restoring the playlist as
+`spindle undo <playlist> -o <file>` (a new file; `--overwrite` replaces one,
+with the user's OK) writes a plan restoring the playlist as
 it was before the latest apply that changed it, from the track list that
 apply recorded. `spindle undo --apply <apply ID> -o <file>` restores every
 playlist one apply changed; apply IDs come from `spindle plan log --applies`.
@@ -258,8 +302,8 @@ restored first.
    notes), `spindle show artist:<id>`, and what is known about the
    recording. If you are unsure, say so and skip it rather than guess. Tags
    are not inherited, so tagging an artist does not tag its tracks.
-4. Apply one JSON line per subject, all together (all or nothing), from
-   stdin:
+4. Apply one JSON line per subject (`urn:spindle:tag-apply-line:1`), all
+   together (all or nothing), from stdin or a file:
 
    ```sh
    spindle tag apply <<'EOF'
@@ -267,7 +311,10 @@ restored first.
    EOF
    ```
 
-   If it is refused, fix every item under `problems` and run it again.
+   A subject is a string as above, `{"uri": ...}` or `{"type", "id"}`. If
+   it is refused, fix every item under `problems` (located by line and
+   JSON Pointer) and run it again. The result lists every tag of every
+   subject with its status: `recorded`, `already_tagged` or `not_tagged`.
 5. When the vocabulary lacks a word: prefer `spindle vocab alias <word> <tag>`
    when it means the same as an existing tag. Propose a new tag to the user,
    and add it (`spindle vocab add <tag> --kind <kind> --description "..."`)
@@ -302,10 +349,11 @@ related-artist endpoints to new apps), so you choose the candidates.
 
 - When changing spindle's code, test with `go test` and the fakes; do not
   run spindle against the user's real Spotify account unless they ask.
-- Never run a development build against the user's database: opening it
-  applies new migrations, and the installed spindle (and the hourly job)
-  then refuses the newer schema until it is upgraded. Point a dev build at a
-  copy with `XDG_DATA_HOME`, and install from a clean checkout.
+- Never run a development build against the user's database: `sync` and
+  `migrate` apply new migrations, after which the installed spindle (and
+  the hourly job) refuses the newer schema until it is upgraded. Point a dev
+  build at a copy with `XDG_DATA_HOME` and `XDG_CONFIG_HOME`, and install
+  from a clean checkout.
 - Go 1.26, cobra, `modernc.org/sqlite`. `go build ./...`, `go vet ./...`,
   `go test ./...` must pass; format with gofmt.
 - Tests use the fake Spotify server in `internal/fakespotify`. Never call
@@ -313,6 +361,10 @@ related-artist endpoints to new apps), so you choose the candidates.
 - Migrations in `internal/store/migrations` are append-only: add a new
   numbered file; never edit one that has shipped. Document new tables and
   columns in `internal/store/schema.go`.
-- Every command takes `--json`; errors carry a `fix` command, and tests
-  check that each fix names a real command and that every command the docs
-  show parses.
+- The contract is the source of truth: schemas in `schemas/` (embedded,
+  JSON Schema 2020-12), the manifest in `internal/contract`, prose in
+  `docs/contract/`. A change to an output, input, error code or guarantee
+  changes the schema and docs in the same commit; breaking changes bump
+  the contract's major version. Tests validate every command's output and
+  errors against the schemas, check that each action names a real command,
+  and that every command the docs show parses.
