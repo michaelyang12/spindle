@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/fsutil"
-	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 	"github.com/michaelyang12/spindle/internal/syncer"
@@ -26,49 +27,24 @@ const (
 var lockWait = 3 * time.Second
 
 type syncOptions struct {
+	steps []string
 	// explicit: steps named with --only run even when not due.
-	full, force, quiet, explicit bool
-	lookups                      int
+	full, force, quiet, explicit, backup, skipIfLocked bool
+	lookups                                            int
+	lookupsSet                                         bool
 }
 
-// runSync runs the steps, filling out["steps"]. While an app-wide back-off
-// (a rate limit) lasts, unless forced, nothing runs and the back-off is
-// returned as the error; a quota back-off only skips the steps reading from
-// its bucket.
-func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, steps []string, progress *syncProgress, out map[string]any, o syncOptions) error {
-	ctx := cmd.Context()
-	if b, ok, err := syncer.BackedOff(ctx, db); err != nil {
-		return err
-	} else if ok && !o.force {
-		return backedOff(b, "")
-	}
-	if progress != nil {
-		client.OnWait = func(d time.Duration, reason string) {
-			fmt.Fprintf(progress, "%s %s; waiting %s\n", a.errColor.yellow("note:"), reason, d.Round(time.Second))
-		}
-	}
-	s := &syncer.Syncer{
-		DB:                 db,
-		API:                client,
-		Full:               o.full,
-		Force:              o.force,
-		Explicit:           o.explicit,
-		ArtistLookups:      o.lookups,
-		ForceArtistLookups: cmd.Flags().Changed("artist-lookups"),
-	}
-	if progress != nil {
-		s.Log, s.OnStart, s.OnDone = progress, progress.begin, progress.end
-	}
-	results, runErr := s.Run(ctx, steps)
-	out["steps"] = results
-	if o.quiet && !a.jsonOut {
-		for _, r := range results {
-			for _, w := range r.Warnings {
-				fmt.Fprintf(a.stderr, "%s%s: warning: %s\n", a.logStamp, r.Step, w)
-			}
-		}
-	}
-	return runErr
+// syncRun is what one sync run did, before it is reported.
+type syncRun struct {
+	started time.Time
+	results []syncer.StepResult
+	lookups *syncer.Lookups
+	backup  *store.BackupResult
+	// backupErr is a failed --backup (warning backup_failed).
+	backupErr  error
+	backupPath string
+	skip       *syncRunSkip
+	err        error
 }
 
 // rotateLog moves the scheduled job's log aside once it passes max bytes.
@@ -81,8 +57,7 @@ func rotateLog(path string, max int64) {
 
 func (a *app) syncCmd() *cobra.Command {
 	var only []string
-	var full, quiet, force, backup bool
-	var lookups int
+	var o syncOptions
 	cmd := &cobra.Command{
 		Use:   "sync",
 		Short: "Copy your Spotify library into the local database",
@@ -93,86 +68,48 @@ keeps only the last 50); saved items and playlists at most every 12 hours and
 top items every 20, unless named with --only or with --full. --full re-reads and rewrites everything and removes what Spotify no
 longer lists.
 
+Every requested step is reported as ok, error or skipped (not due, backed
+off, its quota used up earlier in the run, or stopped by an earlier step).
+sync exits 0 only when every step is ok or not due; otherwise it fails with
+the code of the first step that did not run (exit 75 when all of them can
+be retried later).
+
 After Spotify rate-limits, sync refuses to call it again until the requested
-time has passed (override with --force) and exits 75. A used-up quota pauses
-only the steps reading from that quota bucket (playlists, library, plays,
-top, or catalog for artist lookups); the rest still run.
+time has passed (override with --force). A used-up quota pauses only the
+steps reading from that quota bucket (playlists, library, plays, top, or
+catalog for artist lookups); the rest still run.
 
 --backup also copies the database to the backups directory once a day,
-keeping the last 7; the scheduled job (spindle schedule install) uses it.
+keeping the last 7; the scheduled job (spindle schedule install) uses it,
+with --skip-if-locked so that a run overlapping another sync or a plan
+apply exits 0 at once.
 
 Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := cmd.Context()
 			steps, err := syncer.ValidateSteps(only)
 			if err != nil {
 				return usageError(cmd, err)
 			}
-			if lookups < 0 {
+			if o.lookups < 0 {
 				return usageError(cmd, errors.New("--artist-lookups must be 0 or more"))
 			}
-			if quiet {
+			o.steps, o.explicit, o.lookupsSet = steps, len(only) > 0, cmd.Flags().Changed("artist-lookups")
+			if o.quiet {
 				a.logStamp = time.Now().Format(time.RFC3339) + " "
 				rotateLog(a.paths.LogFile(), maxLogBytes)
 			}
-			unlock, err := fsutil.Lock(ctx, a.paths.SyncLock(), lockWait)
-			if errors.Is(err, fsutil.ErrLocked) {
-				if quiet {
-					fmt.Fprintf(a.stderr, "%sskipped: another spindle sync is running\n", a.logStamp)
-					return nil
-				}
-				return lockedError("another spindle sync is running")
-			}
-			if err != nil {
-				return err
-			}
-			defer unlock()
-			// Without a Spotify login the run fails, but the daily backup of
-			// an existing database still runs.
-			client, clientErr := a.spotifyClient()
-			var db *store.DB
-			if clientErr != nil {
-				if db, err = a.existingDB(); err != nil {
-					return clientErr
-				}
-			} else if db, err = a.openDB(); err != nil {
-				return err
-			}
-			var progress *syncProgress
-			if !quiet && !a.jsonOut {
-				progress = &syncProgress{w: a.stderr, s: a.errColor, live: isTerminal(a.stderr)}
-			}
-			out := map[string]any{"steps": []syncer.StepResult{}}
-			opts := syncOptions{full: full, force: force, quiet: quiet, explicit: len(only) > 0, lookups: lookups}
-			runErr := clientErr
-			if clientErr == nil {
-				runErr = a.runSync(cmd, db, client, steps, progress, out, opts)
-			}
-			if backup {
-				res, err := db.Backup(ctx, a.paths.BackupDir(), time.Now(), backupsKept)
-				if err != nil {
-					runErr = errors.Join(runErr, fmt.Errorf("backup: %w", err))
-				} else {
-					out["backup"] = res
-					if res.Made && progress != nil {
-						fmt.Fprintf(progress, "%s %s\n", a.errColor.bold(pad("backup", 10, false)), res.Path)
-					}
-				}
-			}
-			if a.jsonOut {
-				return a.writeResult("sync", out, runErr)
-			}
-			return runErr
+			return a.sync(cmd.Context(), o)
 		},
 	}
 	cmd.Flags().StringSliceVar(&only, "only", nil, "run only these steps ("+strings.Join(syncer.Steps, "|")+")")
-	cmd.Flags().BoolVar(&full, "full", false, "re-read and rewrite everything instead of syncing incrementally")
-	cmd.Flags().BoolVar(&force, "force", false, "call Spotify even if it recently asked spindle to back off")
-	cmd.Flags().BoolVar(&backup, "backup", false, "also make today's database backup if it does not exist yet (keeps 7)")
-	cmd.Flags().IntVar(&lookups, "artist-lookups", syncer.DefaultArtistLookups,
+	cmd.Flags().BoolVar(&o.full, "full", false, "re-read and rewrite everything instead of syncing incrementally")
+	cmd.Flags().BoolVar(&o.force, "force", false, "call Spotify even if it recently asked spindle to back off")
+	cmd.Flags().BoolVar(&o.backup, "backup", false, "also make today's database backup if it does not exist yet (keeps 7)")
+	cmd.Flags().IntVar(&o.lookups, "artist-lookups", syncer.DefaultArtistLookups,
 		"max GET /artists/{id} calls this run (0 to skip; setting it also forces lookups when Spotify seems to return no genres)")
-	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "print only timestamped warnings and errors, for the scheduled job's log")
+	cmd.Flags().BoolVarP(&o.quiet, "quiet", "q", false, "print only timestamped warnings and errors, for the scheduled job's log")
+	cmd.Flags().BoolVar(&o.skipIfLocked, "skip-if-locked", false, "exit 0 at once, with outcome none, when another sync or plan apply holds the lock")
 	cmd.RegisterFlagCompletionFunc("only", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 		return slices.Clone(syncer.Steps), cobra.ShellCompDirectiveNoFileComp
 	})
@@ -180,180 +117,129 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 	return cmd
 }
 
-type syncStatusJSON struct {
-	*syncer.Status
-	Database   string           `json:"database"`
-	DBBytes    int64            `json:"db_bytes"`
-	Backups    []string         `json:"backups"`
-	LastBackup string           `json:"last_backup,omitempty"`
-	Schedule   *schedule.Status `json:"schedule"`
-	Running    bool             `json:"sync_running"`
-	// PlayGaps are times plays may have been lost (50 or more between
-	// syncs), newest last.
-	PlayGaps []store.PlayGap `json:"play_gaps"`
-	// LookupsPaused is set when Spotify seems to return no genres, so sync
-	// no longer looks artists up unless --artist-lookups is passed.
-	LookupsPaused bool `json:"artist_lookups_paused"`
-}
-
-func (a *app) syncStatusCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "status",
-		Short: "Show when each sync step last ran, what it did, and any back-off in force",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := cmd.Context()
-			db, err := a.existingDB()
-			if err != nil {
-				return err
-			}
-			st, err := syncer.ReadStatus(ctx, db)
-			if err != nil {
-				return err
-			}
-			out := syncStatusJSON{Status: st, Database: db.Path, Backups: []string{}}
-			if fi, err := os.Stat(db.Path); err == nil {
-				out.DBBytes = fi.Size()
-			}
-			if b, err := store.Backups(a.paths.BackupDir()); err == nil && len(b) > 0 {
-				out.Backups = b
-				out.LastBackup = b[len(b)-1]
-			}
-			if unlock, err := fsutil.Lock(ctx, a.paths.SyncLock(), 0); errors.Is(err, fsutil.ErrLocked) {
-				out.Running = true
-			} else if err == nil {
-				unlock()
-			}
-			if a.goos == "darwin" {
-				if l, err := a.launchd(); err == nil {
-					st := l.Status()
-					out.Schedule = &st
-				}
-			}
-			if out.PlayGaps, err = store.PlayGaps(ctx, db); err != nil {
-				return err
-			}
-			if out.LookupsPaused, err = db.GenresLookEmpty(ctx); err != nil {
-				return err
-			}
-			if a.jsonOut {
-				return a.writeJSON(out)
-			}
-			rows := make([][]string, len(st.Steps))
-			for i, s := range st.Steps {
-				rows[i] = []string{s.Step, "never", "", ""}
-				if r := s.LastRun; r != nil {
-					result := "ok"
-					if r.Error != "" {
-						result = "error: " + r.Error
-					}
-					rows[i] = []string{s.Step, ago(r.FinishedAt), result, countsText(s.Step, r.Counts)}
-				}
-			}
-			a.printTable([]string{"STEP", "LAST RUN", "RESULT", "COUNTS"}, rows)
-			fmt.Fprintln(a.stdout)
-			pending := ""
-			switch {
-			case st.ArtistsPending > 0 && out.LookupsPaused:
-				pending = fmt.Sprintf("%d (lookups paused: Spotify returns no genres)", st.ArtistsPending)
-			case st.ArtistsPending > 0:
-				pending = fmt.Sprintf("%d (up to %d looked up per sync)", st.ArtistsPending, syncer.DefaultArtistLookups)
-			}
-			running, gaps := "", ""
-			if out.Running {
-				running = a.color.cyan("a sync is running now")
-			}
-			if n := len(out.PlayGaps); n > 0 {
-				g := out.PlayGaps[n-1]
-				gaps = a.color.yellow(fmt.Sprintf("%d recorded; latest between %s and %s", n, localTime(g.After), localTime(g.Before)))
-			}
-			var offs []string
-			for _, b := range st.Backoffs {
-				what := "everything"
-				if b.Bucket != "" {
-					what = b.Bucket
-				}
-				offs = append(offs, a.color.red(fmt.Sprintf("%s until %s: %s", what, localTime(b.Until.UTC().Format(time.RFC3339)), b.Reason)))
-			}
-			backoff := strings.Join(offs, "; ")
-			if backoff != "" {
-				backoff += a.color.dim(" (--force overrides)")
-			}
-			sched := ""
-			if out.Schedule != nil {
-				sched = out.Schedule.Summary()
-			}
-			a.printFields(
-				"user", a.color.bold(st.User),
-				"running", running,
-				"back-off", backoff,
-				"artists pending", pending,
-				"last play", localTime(st.LastPlay),
-				"plays lost", gaps,
-				"top checked", localTime(st.TopCapturedAt),
-				"database", db.Path+" "+a.color.dim("("+humanBytes(out.DBBytes)+")"),
-				"last backup", out.LastBackup,
-				"schedule", sched,
-			)
-			for _, s := range st.Steps {
-				if s.LastRun != nil {
-					for _, w := range s.LastRun.Warnings {
-						a.warn("%s: %s", s.Step, w)
-					}
-				}
-			}
-			return nil
-		},
+// sync runs one sync and reports it (G5).
+func (a *app) sync(ctx context.Context, o syncOptions) error {
+	run := &syncRun{started: a.clock()}
+	unlock, err := a.takeSyncLock(ctx, lockWait, run.started)
+	if errors.Is(err, fsutil.ErrLocked) {
+		return a.syncLocked(ctx, run, o)
 	}
-}
-
-// localDate renders the local date of an RFC 3339 timestamp, or s itself
-// when it does not parse.
-func localDate(s string) string {
-	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
-		return s
+		return err
 	}
-	return t.Local().Format("2006-01-02")
+	defer unlock()
+	// Without a Spotify login the run fails, but the daily backup of an
+	// existing database still runs.
+	client, clientErr := a.spotifyClient()
+	var db *store.DB
+	if clientErr != nil {
+		db, _ = a.existingDB()
+	} else if db, err = a.openDB(); err != nil {
+		return err
+	}
+	var progress *syncProgress
+	if !o.quiet && !a.jsonOut {
+		progress = &syncProgress{w: a.stderr, s: a.errColor, live: isTerminal(a.stderr)}
+	}
+	if clientErr != nil {
+		run.results = syncer.SkipAll(o.steps, syncer.Skip{Reason: contract.SkipStoppedAfterError,
+			Code: a.classify(clientErr).Code, Err: clientErr})
+		run.err = clientErr
+		if db != nil {
+			run.err = errors.Join(run.err, syncer.RecordResults(ctx, db, run.results))
+		}
+	} else {
+		a.runSteps(ctx, db, client, progress, o, run)
+	}
+	if o.backup && db != nil {
+		a.syncBackup(ctx, db, progress, run)
+	}
+	return a.reportSync(ctx, db, run, o)
 }
 
-// localTime renders an RFC 3339 timestamp in local time, or "" for "".
-func localTime(s string) string {
-	t, err := time.Parse(time.RFC3339Nano, s)
+// runSteps runs the steps with the syncer.
+func (a *app) runSteps(ctx context.Context, db *store.DB, client *spotify.Client, progress *syncProgress, o syncOptions, run *syncRun) {
+	if progress != nil {
+		client.OnWait = func(d time.Duration, reason string) {
+			fmt.Fprintf(progress, "%s %s; waiting %s\n", a.errColor.yellow("note:"), reason, d.Round(time.Second))
+		}
+	}
+	s := &syncer.Syncer{
+		DB: db, API: client, Full: o.full, Force: o.force, Explicit: o.explicit,
+		ArtistLookups: o.lookups, ForceArtistLookups: o.lookupsSet,
+		Describe: func(err error) contract.EmbeddedError { return a.classify(err).Embed() },
+	}
+	if progress != nil {
+		s.Log, s.OnStart, s.OnDone = progress, progress.begin, progress.end
+	}
+	run.results, run.err = s.Run(ctx, o.steps)
+	l := s.LookupStats()
+	run.lookups = &l
+}
+
+// syncBackup makes today's backup; a failure is a warning (G5).
+func (a *app) syncBackup(ctx context.Context, db *store.DB, progress *syncProgress, run *syncRun) {
+	now := a.clock()
+	res, err := db.Backup(ctx, a.paths.BackupDir(), now, backupsKept)
 	if err != nil {
-		return s
+		run.backupErr, run.backupPath = err, store.BackupPath(a.paths.BackupDir(), now)
+		return
 	}
-	return t.Local().Format("2006-01-02 15:04")
+	run.backup = res
+	if res.Made && progress != nil {
+		fmt.Fprintf(progress, "%s %s\n", a.errColor.bold(pad("backup", 10, false)), res.Path)
+	}
 }
 
-func ago(s string) string {
-	t, err := time.Parse(time.RFC3339Nano, s)
+// syncLocked handles sync.lock held by another process: with
+// --skip-if-locked the run is skipped and exits 0; otherwise it fails
+// with locked, naming the holder.
+func (a *app) syncLocked(ctx context.Context, run *syncRun, o syncOptions) error {
+	holder := a.syncLockHolder()
+	run.skip = &syncRunSkip{Reason: "locked", Holder: holder}
+	db, _ := a.existingDB()
+	if !o.skipIfLocked {
+		run.err = syncLockedError("another spindle sync or plan apply is running (sync.lock)", holder)
+		return a.reportSync(ctx, db, run, o)
+	}
+	if !a.jsonOut {
+		who := ""
+		if holder != nil {
+			who = fmt.Sprintf(" (%s, pid %d)", holder.Command, holder.PID)
+		}
+		fmt.Fprintf(a.stderr, "%sskipped: another spindle sync or plan apply is running%s\n", a.logStamp, who)
+		return nil
+	}
+	data, err := a.syncData(ctx, db, run)
 	if err != nil {
-		return s
+		return err
 	}
-	d := time.Since(t)
-	var rel string
-	switch {
-	case d < time.Minute:
-		rel = "just now"
-	case d < time.Hour:
-		rel = fmt.Sprintf("%dm ago", int(d.Minutes()))
-	case d < 48*time.Hour:
-		rel = fmt.Sprintf("%dh ago", int(d.Hours()))
-	default:
-		rel = fmt.Sprintf("%dd ago", int(d.Hours()/24))
-	}
-	return t.Local().Format("2006-01-02 15:04") + " (" + rel + ")"
+	return a.writeDoc("sync", data, nil)
 }
 
-func humanBytes(n int64) string {
-	switch {
-	case n >= 1<<30:
-		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
-	case n >= 1<<20:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
-	case n >= 1<<10:
-		return fmt.Sprintf("%.0f KB", float64(n)/(1<<10))
+// reportSync records the attempt and prints the run: the document, or with
+// a failure the error whose partial it is.
+func (a *app) reportSync(ctx context.Context, db *store.DB, run *syncRun, o syncOptions) error {
+	data, err := a.syncData(ctx, db, run)
+	if err != nil {
+		return errors.Join(run.err, err)
 	}
-	return fmt.Sprintf("%d B", n)
+	if db != nil {
+		attempt := syncer.LastAttempt{At: contract.Time(run.started), Outcome: data.Outcome}
+		if run.err != nil {
+			code := a.classify(run.err).Code
+			attempt.ErrorCode = &code
+		}
+		if err := syncer.RecordAttempt(context.WithoutCancel(ctx), db, attempt); err != nil {
+			run.err = errors.Join(run.err, err)
+		}
+	}
+	if a.jsonOut {
+		if run.err != nil {
+			return a.writeResult("sync", data, run.err)
+		}
+		return a.writeDoc("sync", data, nil)
+	}
+	a.printSyncTail(data, run, o)
+	return run.err
 }

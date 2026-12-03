@@ -2,10 +2,13 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/syncer"
 )
 
@@ -124,9 +127,9 @@ func TestCountsText(t *testing.T) {
 		counts map[string]int
 		want   string
 	}{
-		{"library", map[string]int{"tracks": 4, "tracks_added": 4, "tracks_removed": 1, "albums": 1, "followed": 1, "artist_lookups": 1}, "4 liked songs (+4 new, -1 removed), 1 saved album, 1 followed artist, 1 artist looked up"},
+		{"library", map[string]int{"tracks": 4, "tracks_added": 4, "tracks_removed": 1, "albums": 1, "followed": 1}, "4 liked songs (+4 new, -1 removed), 1 saved album, 1 followed artist"},
 		{"playlists", map[string]int{"playlists": 2, "playlists_updated": 1}, "2 playlists (1 updated)"},
-		{"top", map[string]int{"top_skipped": 1, "brand_new": 2}, "checked within the last 20h, 2 brand new"},
+		{"top", map[string]int{"top_captures": 1, "brand_new": 2}, "1 ranking changed, 2 brand new"},
 		{"plays", map[string]int{}, ""},
 	} {
 		if got := countsText(tc.step, tc.counts); got != tc.want {
@@ -140,7 +143,8 @@ func TestSyncProgressLive(t *testing.T) {
 	p := &syncProgress{w: &buf, live: true}
 	p.begin("library")
 	p.Write([]byte("note: rate limited; waiting 2s\n"))
-	p.end(syncer.StepResult{Step: "library", Counts: map[string]int{"tracks": 4}, Requests: 3, Duration: "1.2s", Warnings: []string{"a playlist was skipped"}})
+	p.end(syncer.StepResult{Step: "library", Counts: map[string]int{"tracks": 4}, Requests: contract.RequestCounts{Sent: 3},
+		Duration: 1200 * time.Millisecond, Warnings: []syncer.Warning{{Message: "a playlist was skipped"}}})
 	got := buf.String()
 	final := "library    4 liked songs · 3 requests, 1.2s\n           warning: a playlist was skipped\n"
 	if !strings.HasSuffix(got, "\r\x1b[K"+final) || !strings.Contains(got, "\r\x1b[Knote: rate limited; waiting 2s\n") {
@@ -149,7 +153,7 @@ func TestSyncProgressLive(t *testing.T) {
 	var plain bytes.Buffer
 	p = &syncProgress{w: &plain}
 	p.begin("top")
-	p.end(syncer.StepResult{Step: "top", Error: "Spotify is down", Duration: "2ms"})
+	p.end(syncer.StepResult{Step: "top", Err: errors.New("Spotify is down"), Duration: 2 * time.Millisecond})
 	if got := plain.String(); got != "top        error: Spotify is down\n" {
 		t.Fatalf("plain progress = %q", got)
 	}

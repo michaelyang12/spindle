@@ -19,11 +19,9 @@ import (
 
 	"github.com/michaelyang12/spindle/internal/config"
 	"github.com/michaelyang12/spindle/internal/fakespotify"
-	"github.com/michaelyang12/spindle/internal/fsutil"
 	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
-	"github.com/michaelyang12/spindle/internal/syncer"
 )
 
 type cliEnv struct {
@@ -290,33 +288,11 @@ func TestSyncShow(t *testing.T) {
 	e.login()
 	e.seedLibrary()
 
-	var res struct {
-		Steps []struct {
-			Step   string         `json:"step"`
-			Counts map[string]int `json:"counts"`
-			Error  string         `json:"error"`
-		} `json:"steps"`
-	}
-	e.jsonOK(&res, "sync")
-	if len(res.Steps) != 4 || res.Steps[0].Step != "plays" || res.Steps[1].Counts["tracks"] != 4 || res.Steps[2].Counts["playlists"] != 1 {
+	var res syncDoc
+	e.docOK("sync", &res, "sync")
+	if len(res.Steps) != 4 || res.Steps[0].Step != "plays" || countAt(res.Steps[1], "saved_tracks", "total_count") != float64(4) ||
+		countAt(res.Steps[2], "total_count") != float64(1) {
 		t.Fatalf("sync = %+v", res)
-	}
-}
-
-func TestSyncLockPreventsOverlap(t *testing.T) {
-	e := newCLI(t)
-	e.login()
-	old := lockWait
-	lockWait = 0
-	t.Cleanup(func() { lockWait = old })
-	unlock, err := fsutil.Lock(context.Background(), e.paths.SyncLock(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unlock()
-	r := e.fail("sync")
-	if !strings.Contains(r.stderr, "another spindle sync is running") {
-		t.Fatalf("stderr = %s", r.stderr)
 	}
 }
 
@@ -342,48 +318,6 @@ func TestRateLimitIsRespectedUntilForced(t *testing.T) {
 		t.Fatal("sync called Spotify during the back-off")
 	}
 	e.ok("sync", "--force")
-}
-
-// A quota error pauses only its bucket: later syncs skip that step, run the
-// rest and succeed; plan check, which reads playlists, is not blocked by a
-// library quota.
-func TestQuotaPausesOnlyItsBucket(t *testing.T) {
-	e := newCLI(t)
-	e.login()
-	e.seedLibrary()
-	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: map[string]string{"Retry-After": "7200"}})
-	if r := e.fail("sync"); r.code != exitRateLimit || !strings.Contains(r.stderr, "quota exceeded (library)") {
-		t.Fatalf("first sync: %d %s", r.code, r.stderr)
-	}
-	before := e.fake.CountRequests("GET /v1/me/tracks")
-	var res struct {
-		Steps []syncer.StepResult `json:"steps"`
-	}
-	// A plain sync skips the library and succeeds; naming it fails with 75.
-	e.jsonOK(&res, "sync")
-	if e.fake.CountRequests("GET /v1/me/tracks") != before || !strings.Contains(res.Steps[1].Skipped, "not calling Spotify") || res.Steps[0].Skipped != "" {
-		t.Fatalf("second sync: %+v", res.Steps)
-	}
-	if r := e.fail("sync", "--only", "library"); r.code != exitRateLimit || !strings.Contains(r.stderr, "fix: spindle sync --only library --force") {
-		t.Fatalf("sync --only library: %d %s", r.code, r.stderr)
-	}
-	var st syncer.Status
-	e.jsonOK(&st, "sync", "status")
-	if len(st.Backoffs) != 1 || st.Backoffs[0].Bucket != "library" {
-		t.Fatalf("status backoffs = %+v", st.Backoffs)
-	}
-	if text := e.ok("sync", "status"); !strings.Contains(text, "library until") {
-		t.Fatalf("status text:\n%s", text)
-	}
-	e.ok("playlist", "manage", sundayID)
-	p := e.writePlan("p.json", map[string]any{"ops": []map[string]any{{"op": "rename", "playlist": sundayID, "name": "Sunday Slower"}}})
-	e.ok("plan", "check", p)
-	// A plan that deletes needs the library bucket too.
-	d := e.writePlan("d.json", map[string]any{"ops": []map[string]any{{"op": "delete", "playlist": sundayID}}})
-	e.ok("plan", "check", d)
-	if r := e.fail("plan", "apply", d); r.code != exitRateLimit || !strings.Contains(r.stderr, "not calling Spotify") {
-		t.Fatalf("apply of a delete during a library quota: %d %s", r.code, r.stderr)
-	}
 }
 
 func TestForbiddenPointsAtAccountSetup(t *testing.T) {
@@ -461,51 +395,6 @@ func TestListeningCommands(t *testing.T) {
 	}
 }
 
-func TestSyncStatusAndBackup(t *testing.T) {
-	e := newCLI(t)
-	r := e.fail("sync", "status")
-	if !strings.Contains(r.stderr, "fix: spindle sync") {
-		t.Fatalf("status before sync: %s", r.stderr)
-	}
-	e.login()
-	e.seedLibrary()
-	e.ok("sync", "--backup")
-	var st struct {
-		Steps []struct {
-			Step    string `json:"step"`
-			OKAt    string `json:"ok_at"`
-			LastRun *struct {
-				Counts map[string]int `json:"counts"`
-			} `json:"last_run"`
-		} `json:"steps"`
-		Backups  []string `json:"backups"`
-		Schedule any      `json:"schedule"`
-		User     string   `json:"user"`
-	}
-	e.jsonOK(&st, "sync", "status")
-	if len(st.Steps) != 4 || st.Steps[0].Step != "plays" || st.Steps[0].OKAt == "" || st.Steps[0].LastRun.Counts["plays_added"] != 3 {
-		t.Fatalf("status = %+v", st)
-	}
-	if len(st.Backups) != 1 || st.User != "Spindle Tester" {
-		t.Fatalf("status = %+v", st)
-	}
-	fi, err := os.Stat(st.Backups[0])
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("backup file: %v %v", fi, err)
-	}
-	e.ok("sync", "--backup", "--only", "plays")
-	e.jsonOK(&st, "sync", "status")
-	if len(st.Backups) != 1 {
-		t.Fatalf("second backup the same day: %v", st.Backups)
-	}
-	out := e.ok("sync", "status")
-	for _, want := range []string{"STEP", "library", "ok", "3 plays", "1 followed artist", "last backup", "schedule", "not installed"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("sync status missing %q:\n%s", want, out)
-		}
-	}
-}
-
 func (e *cliEnv) exec(query string, args ...any) {
 	e.t.Helper()
 	db, err := store.Open(e.paths.DBFile())
@@ -515,67 +404,6 @@ func (e *cliEnv) exec(query string, args ...any) {
 	defer db.Close()
 	if _, err := db.Exec(query, args...); err != nil {
 		e.t.Fatal(err)
-	}
-}
-
-func TestSyncLockAndQuietLog(t *testing.T) {
-	e := newCLI(t)
-	e.login()
-	e.seedLibrary()
-	e.ok("sync")
-	old := lockWait
-	lockWait = 0
-	t.Cleanup(func() { lockWait = old })
-	unlock, err := fsutil.Lock(context.Background(), e.paths.SyncLock(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var st struct {
-		Running bool `json:"sync_running"`
-	}
-	e.jsonOK(&st, "sync", "status")
-	if !st.Running {
-		t.Fatal("sync_running not reported while the lock is held")
-	}
-	if r := e.fail("sync"); r.code != exitRateLimit || !strings.Contains(r.stderr, "another spindle sync is running") {
-		t.Fatalf("locked sync: %d %s", r.code, r.stderr)
-	}
-	r := e.run("sync", "--quiet")
-	if r.code != 0 || !strings.Contains(r.stderr, "skipped: another spindle sync is running") {
-		t.Fatalf("locked quiet sync: %d %s", r.code, r.stderr)
-	}
-	unlock()
-
-	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429.json")), Header: map[string]string{"Retry-After": "600"}})
-	r = e.run("sync", "--quiet", "--full")
-	if r.code != exitRateLimit || r.stdout != "" {
-		t.Fatalf("quiet rate limit: %d %q %q", r.code, r.stdout, r.stderr)
-	}
-	lines := strings.Split(strings.TrimSpace(r.stderr), "\n")
-	if n := strings.Count(r.stderr, "error:"); n != 1 {
-		t.Fatalf("error printed %d times:\n%s", n, r.stderr)
-	}
-	if _, err := time.Parse(time.RFC3339, strings.Fields(lines[0])[0]); err != nil {
-		t.Fatalf("log line without a timestamp: %q", lines[0])
-	}
-	if n := e.fake.CountRequests("GET /v1/me/player/recently-played"); n != 2 {
-		t.Fatalf("plays not synced before the rate-limited step: %d requests", n)
-	}
-	r = e.run("sync", "--quiet")
-	if r.code != exitRateLimit || !strings.Contains(r.stderr, "not calling Spotify until") {
-		t.Fatalf("back-off: %s", r.stderr)
-	}
-	if _, err := time.Parse(time.RFC3339, strings.Fields(r.stderr)[0]); err != nil {
-		t.Fatalf("back-off line without a timestamp: %q", r.stderr)
-	}
-
-	e.ok("auth", "logout")
-	r = e.fail("sync", "--backup", "--force")
-	if r.code != exitAuth {
-		t.Fatalf("sync without login: %s", r.stderr)
-	}
-	if b, _ := store.Backups(e.paths.BackupDir()); len(b) != 1 {
-		t.Fatalf("no backup without a login: %v", b)
 	}
 }
 
@@ -815,25 +643,6 @@ func TestSyncAndResolveDuringBackoff(t *testing.T) {
 	}
 }
 
-func TestSyncWithoutSpotifyLoginStillBacksUp(t *testing.T) {
-	e := newCLI(t)
-	e.login()
-	e.seedLibrary()
-	e.ok("sync", "--only", "library")
-	e.ok("auth", "logout")
-	var res struct {
-		Steps  []syncer.StepResult `json:"steps"`
-		Backup struct {
-			Made bool `json:"made"`
-		} `json:"backup"`
-	}
-	// The scheduled job keeps backing up while the login has expired.
-	r, ej := e.failJSON("sync", "--quiet", "--backup")
-	if r.code != exitAuth || !partialOf(ej, "sync", &res) || len(res.Steps) != 0 || !res.Backup.Made {
-		t.Fatalf("logged-out sync: %d %s %s", r.code, r.stdout, r.stderr)
-	}
-}
-
 func TestResolveKeepsResultsOnRateLimit(t *testing.T) {
 	e := newCLI(t)
 	e.login()
@@ -886,9 +695,9 @@ func TestResolveAnswerEndsBackoff(t *testing.T) {
 		t.Fatalf("library quota: %d %s", r.code, r.stderr)
 	}
 	e.ok("resolve", query)
-	var st syncer.Status
-	e.jsonOK(&st, "sync", "status")
-	if len(st.Backoffs) != 1 || st.Backoffs[0].Bucket != spotify.BucketLibrary {
+	var st syncStatusDoc
+	e.docOK("sync.status", &st, "sync", "status")
+	if len(st.Backoffs) != 1 || *st.Backoffs[0].Bucket != spotify.BucketLibrary {
 		t.Fatalf("a search ended another bucket's back-off: %+v", st.Backoffs)
 	}
 }

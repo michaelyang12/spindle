@@ -211,7 +211,7 @@ func firstTag(m any) string {
 // unmigratedPartial are the commands whose partial results do not follow
 // their contract-2 schema yet (migration-2.0.md step 8); partialOf does not
 // validate them.
-var unmigratedPartial = map[string]bool{"sync": true}
+var unmigratedPartial = map[string]bool{}
 
 // partialOf decodes an error's partial result, checking its schema names
 // the command's result schema and that its data is valid there.

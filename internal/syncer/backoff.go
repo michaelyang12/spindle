@@ -2,30 +2,18 @@ package syncer
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"slices"
 	"time"
 
+	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 )
 
-// Backoff is a recorded request from Spotify not to call it before Until.
-// Bucket is the quota bucket it covers; empty means every request (a rate
-// limit, or a record from before spindle kept them per bucket).
-type Backoff struct {
-	Bucket string    `json:"bucket,omitempty"`
-	Until  time.Time `json:"until"`
-	Reason string    `json:"reason"`
-}
-
-func backoffKeys(bucket string) (until, reason string) {
-	if bucket == "" {
-		return "ratelimit.until", "ratelimit.reason"
-	}
-	return "ratelimit." + bucket + ".until", "ratelimit." + bucket + ".reason"
-}
+// Backoff is a recorded request from Spotify not to call it before Until
+// (store.Backoff).
+type Backoff = store.Backoff
 
 // Back-offs recorded when Spotify sends no Retry-After.
 const (
@@ -33,47 +21,39 @@ const (
 	DefaultQuotaWait     = time.Hour
 )
 
-// RecordRateLimit stores when Spotify may be called again after rl: for
-// rl's bucket when it is a quota error, else for every request. Without a
-// Retry-After, quota errors wait an hour and rate limits a minute.
-func RecordRateLimit(ctx context.Context, db *store.DB, rl *spotify.RateLimitError) error {
-	wait := rl.RetryAfter
+// BackoffFor is the back-off rl asks for, recorded at now: for rl's bucket
+// when it is a quota error, else for every request. Without a Retry-After,
+// quota errors wait an hour and rate limits a minute.
+func BackoffFor(rl *spotify.RateLimitError, now time.Time) Backoff {
+	wait, source := rl.RetryAfter, "header"
 	if wait == 0 {
-		wait = DefaultRateLimitWait
+		wait, source = DefaultRateLimitWait, "default"
 		if rl.Quota {
 			wait = DefaultQuotaWait
 		}
 	}
-	untilKey, reasonKey := backoffKeys(rl.Bucket)
-	until := time.Now().Add(wait).UTC().Format(time.RFC3339)
-	return db.Tx(ctx, func(tx *sql.Tx) error {
-		if err := store.SetState(ctx, tx, untilKey, until); err != nil {
-			return err
-		}
-		return store.SetState(ctx, tx, reasonKey, rl.Error())
-	})
+	cause := string(contract.RateLimited)
+	if rl.Quota {
+		cause = string(contract.QuotaExceeded)
+	}
+	return Backoff{Bucket: rl.Bucket, Until: now.Add(wait), Reason: rl.Error(), Cause: cause,
+		RecordedAt: now, RetryAfter: rl.RetryAfter, Source: source}
+}
+
+// RecordRateLimit stores when Spotify may be called again after rl.
+func RecordRateLimit(ctx context.Context, db *store.DB, rl *spotify.RateLimitError) error {
+	_, err := recordRateLimit(ctx, db, rl)
+	return err
+}
+
+func recordRateLimit(ctx context.Context, db *store.DB, rl *spotify.RateLimitError) (Backoff, error) {
+	b := BackoffFor(rl, time.Now())
+	return b, store.RecordBackoff(ctx, db, b)
 }
 
 // Backoffs returns the back-offs still in force, the app-wide one first.
 func Backoffs(ctx context.Context, db *store.DB) ([]Backoff, error) {
-	var out []Backoff
-	for _, b := range append([]string{""}, spotify.Buckets...) {
-		untilKey, reasonKey := backoffKeys(b)
-		v, err := db.GetState(ctx, untilKey)
-		if err != nil {
-			return nil, err
-		}
-		t, err := time.Parse(time.RFC3339, v)
-		if v == "" || err != nil || !t.After(time.Now()) {
-			continue
-		}
-		reason, err := db.GetState(ctx, reasonKey)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, Backoff{Bucket: b, Until: t, Reason: reason})
-	}
-	return out, nil
+	return store.ReadBackoffs(ctx, db, time.Now())
 }
 
 // BackedOff returns the latest-ending back-off that blocks a request in any
@@ -114,21 +94,14 @@ func ClearRateLimits(ctx context.Context, db *store.DB, api *spotify.Client, kee
 	if api == nil {
 		return nil
 	}
-	var keys []string
+	var clear []string
 	if api.AnsweredAny() > 0 && !slices.Contains(keep, "") {
-		u, r := backoffKeys("")
-		keys = append(keys, u, r)
+		clear = append(clear, "")
 	}
 	for _, b := range spotify.Buckets {
 		if api.Answered(b) > 0 && !slices.Contains(keep, b) {
-			u, r := backoffKeys(b)
-			keys = append(keys, u, r)
+			clear = append(clear, b)
 		}
 	}
-	for _, k := range keys {
-		if _, err := db.ExecContext(ctx, `DELETE FROM sync_state WHERE key = ?`, k); err != nil {
-			return err
-		}
-	}
-	return nil
+	return store.ClearBackoffs(ctx, db, clear...)
 }

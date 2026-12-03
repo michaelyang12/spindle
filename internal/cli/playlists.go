@@ -319,9 +319,9 @@ was not made; otherwise you get a duplicate to delete).`,
 			if err != nil {
 				return err
 			}
-			unlock, err := fsutil.Lock(ctx, a.paths.SyncLock(), lockWait)
+			unlock, err := a.takeSyncLock(ctx, lockWait, a.clock())
 			if errors.Is(err, fsutil.ErrLocked) {
-				return lockedError("a spindle sync or plan apply is running")
+				return syncLockedError("a spindle sync or plan apply is running", a.syncLockHolder())
 			}
 			if err != nil {
 				return err

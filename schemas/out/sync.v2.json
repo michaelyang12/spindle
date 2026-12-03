@@ -403,7 +403,8 @@
         "code": {
           "enum": [
             "artist_lookups_paused",
-            "plays_maybe_missed"
+            "plays_maybe_missed",
+            "backup_failed"
           ]
         },
         "location": {
@@ -483,6 +484,36 @@
                   },
                   "before": {
                     "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "backup_failed"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "description": "--backup could not write today's backup (G5); the synced data stands.",
+                "type": "object",
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "description": "The backup file it tried to write.",
+                    "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
                   }
                 },
                 "additionalProperties": false

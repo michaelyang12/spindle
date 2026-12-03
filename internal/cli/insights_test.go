@@ -275,7 +275,7 @@ func TestGenreTagViews(t *testing.T) {
 			Step string `json:"step"`
 		} `json:"steps"`
 	}
-	e.jsonOK(&res, "sync")
+	e.docOK("sync", &res, "sync")
 	if len(res.Steps) != 4 || res.Steps[3].Step != "top" {
 		t.Fatalf("steps = %+v", res.Steps)
 	}
