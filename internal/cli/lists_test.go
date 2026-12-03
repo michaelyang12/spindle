@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/fakespotify"
+	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 )
 
@@ -148,5 +151,141 @@ func TestPlaylistLs(t *testing.T) {
 	}
 	if out := e.ok("playlist", "ls"); !strings.Contains(out, "Sunday Slow") || !strings.Contains(out, "2026-10-03") {
 		t.Fatalf("playlist ls table:\n%s", out)
+	}
+}
+
+// addFakeTrack adds a copy of the fake catalog's track base under a new ID
+// and title, on the album albumID (a new album named albumName when it is
+// not base's).
+func (e *cliEnv) addFakeTrack(base, id, name, albumID, albumName string) {
+	e.t.Helper()
+	var t map[string]any
+	if err := json.Unmarshal(e.fake.Tracks[base], &t); err != nil {
+		e.t.Fatal(err)
+	}
+	t["id"], t["name"], t["uri"] = id, name, spotify.TrackURI(id)
+	album := map[string]any{}
+	for k, v := range t["album"].(map[string]any) {
+		album[k] = v
+	}
+	if album["id"] != albumID {
+		album["id"], album["name"], album["uri"] = albumID, albumName, "spotify:album:"+albumID
+	}
+	t["album"] = album
+	raw, err := json.Marshal(t)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.fake.Tracks[id] = raw
+}
+
+// auditDup decodes an audit duplicate.
+type auditDup struct {
+	Playlist contract.PlaylistRef     `json:"playlist"`
+	Kind     string                   `json:"kind"`
+	Copies   []contract.PlaylistEntry `json:"copies"`
+}
+
+type auditData struct {
+	StaleDays    int                                  `json:"stale_days"`
+	Duplicates   contract.List[auditDup]              `json:"duplicates"`
+	Unplaylisted contract.List[store.Unplaylisted]    `json:"unplaylisted"`
+	Stale        contract.List[store.StalePlaylist]   `json:"stale"`
+	Skipped      contract.List[store.SkippedPlaylist] `json:"skipped"`
+}
+
+func positions(copies []contract.PlaylistEntry) []int {
+	out := make([]int, len(copies))
+	for i, c := range copies {
+		out[i] = c.Position
+	}
+	return out
+}
+
+func TestAudit(t *testing.T) {
+	const (
+		keralaRemaster = "1ZFQgnSr4abu0fHJLOMRem"
+		keralaLive     = "1ZFQgnSr4abu0fHJLOMLiv"
+		breakMono      = "3S5eKRWXcfIL9YjbjJ1Mno"
+		mixID          = "0BonoboMix000000000000"
+	)
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	recent := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+	item := func(uri, at string) fakespotify.Item {
+		return fakespotify.Item{URI: uri, AddedAt: at, AddedBy: fakespotify.MeID}
+	}
+	e.fake.Lock()
+	e.addFakeTrack(fakespotify.TrackKerala, keralaRemaster, "Kerala - Remastered 2019", "7tWn7Qv1Fr1JYM5qTdlRem", "Migration (Remastered)")
+	e.addFakeTrack(fakespotify.TrackKerala, keralaLive, "Kerala - Live", "7tWn7Qv1Fr1JYM5qTdlLiv", "Live at the Hollywood Bowl")
+	e.addFakeTrack(fakespotify.TrackBreak, breakMono, "Break Apart (Mono)", fakespotify.AlbumMigration, "")
+	p := e.fake.Playlist(sundayID)
+	p.Items = append(p.Items, item(uri(fakespotify.TrackMaria), "2026-10-04T00:00:00Z"), item(uri(keralaRemaster), "2026-10-05T00:00:00Z"))
+	e.fake.Playlists = append(e.fake.Playlists,
+		// Kerala - Live is another version and Break Apart (Mono) another
+		// track of the same album: neither is a duplicate.
+		&fakespotify.Playlist{ID: mixID, Name: "Bonobo Mix", OwnerID: fakespotify.MeID, Snapshot: "snapM", Items: []fakespotify.Item{
+			item(uri(fakespotify.TrackKerala), recent), item(uri(keralaLive), recent), item(uri(fakespotify.TrackBreak), recent),
+			item(uri(breakMono), recent), item(fakespotify.EpisodeURI, recent), item(fakespotify.EpisodeURI, recent)}},
+		&fakespotify.Playlist{ID: "0EmptyPlaylist00000000", Name: "Empty", OwnerID: fakespotify.MeID, Snapshot: "snapE"},
+		&fakespotify.Playlist{ID: "0UndatedPlaylist000000", Name: "Undated", OwnerID: fakespotify.MeID, Snapshot: "snapU",
+			Items: []fakespotify.Item{item(uri(fakespotify.TrackFriday), "")}},
+		&fakespotify.Playlist{ID: "0UnreadPlaylist0000000", Name: "Unread", OwnerID: fakespotify.MeID, Snapshot: "snapR"})
+	e.fake.Unlock()
+	e.ok("sync")
+	e.exec(`UPDATE playlists SET snapshot_id = NULL WHERE id = '0UnreadPlaylist0000000'`)
+
+	var au auditData
+	e.docOK("audit", &au, "audit", "--stale-days", "30")
+	d := au.Duplicates
+	if au.StaleDays != 30 || d.Total != 3 || !slices.Equal(d.Order, []string{"playlist.name_key", "playlist.id", "first_position"}) {
+		t.Fatalf("duplicates = %+v", d)
+	}
+	if g := d.Items[0]; g.Playlist.ID != mixID || g.Kind != "same_track" || !slices.Equal(positions(g.Copies), []int{4, 5}) || g.Copies[0].Kind != "episode" {
+		t.Fatalf("episode copies = %+v", g)
+	}
+	if g := d.Items[1]; g.Playlist.ID != sundayID || g.Kind != "same_track" || !slices.Equal(positions(g.Copies), []int{0, 3}) ||
+		g.Copies[1].Track.ID != fakespotify.TrackMaria || *g.Copies[1].AddedAt != "2026-10-04T00:00:00.000Z" {
+		t.Fatalf("same track = %+v", g)
+	}
+	if g := d.Items[2]; g.Kind != "same_song" || !slices.Equal(positions(g.Copies), []int{1, 4}) ||
+		g.Copies[0].Track.ID != fakespotify.TrackKerala || g.Copies[1].Track.ID != keralaRemaster {
+		t.Fatalf("same song = %+v", g)
+	}
+
+	u := au.Unplaylisted
+	if u.Total != 1 || u.Items[0].Track.ID != fakespotify.TrackTexasSun || u.Items[0].SavedAt != "2026-11-19T10:00:00.000Z" ||
+		len(u.Items[0].Track.Artists) != 2 || !slices.Equal(u.Order, []string{"-saved_at", "id"}) {
+		t.Fatalf("unplaylisted = %+v", u)
+	}
+
+	s := au.Stale
+	if s.Total != 2 || s.Items[0].Playlist.Name != "Empty" || s.Items[0].Reason != "empty" || s.Items[0].LastAddedAt != nil ||
+		s.Items[1].Playlist.ID != sundayID || s.Items[1].Reason != "inactive" || *s.Items[1].LastAddedAt != "2026-10-05T00:00:00.000Z" ||
+		*s.Items[1].DaysSinceAdded < 30 {
+		t.Fatalf("stale = %+v", s)
+	}
+	k := au.Skipped
+	if k.Total != 2 || k.Items[0].Playlist.Name != "Undated" || k.Items[0].Reason != "no_added_dates" ||
+		k.Items[1].Playlist.Name != "Unread" || k.Items[1].Reason != "never_read" {
+		t.Fatalf("skipped = %+v", k)
+	}
+
+	e.docOK("audit", &au, "audit", "--stale-days", "30", "--limit", "1", "--offset", "1")
+	if len(au.Duplicates.Items) != 1 || au.Duplicates.Items[0].Kind != "same_track" || au.Duplicates.Items[0].Playlist.ID != sundayID ||
+		*au.Duplicates.NextOffset != 2 || len(au.Unplaylisted.Items) != 0 || au.Stale.Items[0].Playlist.ID != sundayID ||
+		au.Skipped.Items[0].Playlist.Name != "Unread" || au.Skipped.NextOffset != nil {
+		t.Fatalf("page = %+v", au)
+	}
+	if r, _ := e.failJSON("audit", "--stale-days", "0"); r.code != exitUsage {
+		t.Fatalf("--stale-days 0: exit %d", r.code)
+	}
+	out := e.ok("audit", "--stale-days", "30")
+	for _, want := range []string{"Duplicates in playlists (3)", "same song", "Bonobo - Kerala", "2, 5", "Liked songs in no playlist (1)",
+		"Stale playlists (2)", "Not checked for staleness (2)", "no entry has an added date"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("audit table lacks %q:\n%s", want, out)
+		}
 	}
 }

@@ -343,33 +343,6 @@ func TestPlanApplyGuardsAndResume(t *testing.T) {
 	}
 }
 
-func TestAudit(t *testing.T) {
-	e := newCLI(t)
-	e.login()
-	e.seedLibrary()
-	e.fake.Lock()
-	p := e.fake.Playlist(sundayID)
-	p.Items = append(p.Items, fakespotify.Item{URI: uri(fakespotify.TrackMaria), AddedAt: "2026-10-04T00:00:00Z", AddedBy: fakespotify.MeID})
-	e.fake.Playlists = append(e.fake.Playlists, &fakespotify.Playlist{ID: "0EmptyPlaylist00000000", Name: "Empty", OwnerID: fakespotify.MeID, Snapshot: "snapE"})
-	e.fake.Unlock()
-	e.ok("sync")
-	var au store.Audit
-	e.jsonOK(&au, "audit", "--stale-days", "30")
-	if au.Duplicates.Total != 1 || au.Duplicates.Items[0].Kind != "same track" || !slices.Equal(au.Duplicates.Items[0].Positions, []int{0, 3}) {
-		t.Fatalf("duplicates = %+v", au.Duplicates)
-	}
-	if au.Unplaylisted.Total != 2 || au.Unplaylisted.Items[0].TrackID != fakespotify.TrackTexasSun {
-		t.Fatalf("unplaylisted = %+v", au.Unplaylisted)
-	}
-	if au.Stale.Total != 2 || au.Stale.Items[0].Reason != "empty" {
-		t.Fatalf("stale = %+v", au.Stale)
-	}
-	out := e.ok("audit")
-	if !strings.Contains(out, "Duplicates in playlists (1)") || !strings.Contains(out, "Liked songs in no playlist (2)") {
-		t.Fatalf("audit table:\n%s", out)
-	}
-}
-
 func TestPlanChunksAndUnavailableEntries(t *testing.T) {
 	e := newCLI(t)
 	e.login()
