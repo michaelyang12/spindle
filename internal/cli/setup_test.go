@@ -2,8 +2,10 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/michaelyang12/spindle/internal/config"
 	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/fakespotify"
+	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/schemas/schematest"
 )
@@ -362,5 +365,244 @@ func TestLoginKeepsTokenWhenAccountCheckFails(t *testing.T) {
 	}
 	if _, err := spotify.LoadToken(e.paths.TokenFile()); err != nil {
 		t.Fatal("token not saved")
+	}
+}
+
+func writeExe(t *testing.T, path string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// scheduleDocT decodes urn:spindle:schedule:2 data in tests.
+type scheduleDocT struct {
+	Platform        string  `json:"platform"`
+	Mechanism       *string `json:"mechanism"`
+	Supported       bool    `json:"supported"`
+	Installed       *bool   `json:"installed"`
+	Loaded          *bool   `json:"loaded"`
+	IntervalSeconds *int    `json:"interval_seconds"`
+	LastRun         *struct {
+		State        *string `json:"state"`
+		RunCount     *int    `json:"run_count"`
+		LastExitCode *int    `json:"last_exit_code"`
+	} `json:"last_run"`
+	LogPath string  `json:"log_path"`
+	Change  *string `json:"change"`
+	Job     struct {
+		Program         string   `json:"program"`
+		Argv            []string `json:"argv"`
+		Env             []envVar `json:"env"`
+		IntervalSeconds int      `json:"interval_seconds"`
+	} `json:"job"`
+	ProgramProblem  *string           `json:"program_problem"`
+	DefinitionPath  *string           `json:"definition_path"`
+	CrontabLine     *string           `json:"crontab_line"`
+	ExternalActions []contract.Action `json:"external_actions"`
+}
+
+// fakeLaunchctl plays launchctl for the schedule tests: bootstrap loads
+// the job, bootout unloads it, print reports it while loaded.
+func (e *cliEnv) fakeLaunchctl() *bool {
+	loaded := false
+	e.launchctl = func(args ...string) ([]byte, error) {
+		switch args[0] {
+		case "bootstrap":
+			loaded = true
+		case "bootout":
+			loaded = false
+		case "print":
+			if !loaded {
+				return nil, errors.New("exit status 113")
+			}
+			return []byte("state = not running\nruns = 1\nlast exit code = 1\nrun interval = 3600 seconds\n"), nil
+		}
+		return nil, nil
+	}
+	return &loaded
+}
+
+func TestScheduleInstallStatusUninstall(t *testing.T) {
+	e := newCLI(t)
+	loaded := e.fakeLaunchctl()
+	e.exe = writeExe(t, filepath.Join(e.home, "bin", "spindle"))
+	var st scheduleDocT
+	e.docOK("schedule", &st, "schedule", "status")
+	if *st.Mechanism != "launchd" || !st.Supported || *st.Installed || *st.Loaded || st.LastRun != nil || st.Change != nil ||
+		st.ProgramProblem != nil || st.CrontabLine != nil || len(st.ExternalActions) != 0 || st.Job.Program != e.exe {
+		t.Fatalf("status before install: %+v", st)
+	}
+	if !slices.Equal(st.Job.Argv, []string{e.exe, "sync", "--quiet", "--backup", "--skip-if-locked"}) || st.Job.IntervalSeconds != 3600 {
+		t.Errorf("job = %+v", st.Job)
+	}
+
+	r := e.fail("schedule", "install")
+	if r.code != exitAuth || !strings.Contains(r.stderr, "fix: spindle config set client_id") {
+		t.Fatalf("install without config: %s", r.stderr)
+	}
+	e.ok("config", "set", "client_id", "c")
+	r = e.fail("schedule", "install")
+	if !strings.Contains(r.stderr, "fix: spindle auth login") {
+		t.Fatalf("install without login: %s", r.stderr)
+	}
+	e.login()
+	brew := writeExe(t, filepath.Join(e.home, "brew", "bin", "spindle"))
+	out := e.ok("schedule", "install", "--program", brew, "--every", "2h")
+	if !strings.Contains(out, "sync --quiet --backup --skip-if-locked") || !strings.Contains(out, "2h0m0s") {
+		t.Fatalf("install:\n%s", out)
+	}
+	plist, err := os.ReadFile(filepath.Join(e.home, "Library", "LaunchAgents", schedule.Label+".plist"))
+	if err != nil || !strings.Contains(string(plist), "<integer>7200</integer>") || !strings.Contains(string(plist), e.paths.LogFile()) ||
+		!strings.Contains(string(plist), "<string>--skip-if-locked</string>") {
+		t.Fatalf("plist: %v\n%s", err, plist)
+	}
+	out = e.ok("schedule", "status")
+	if !strings.Contains(out, "last exit code 1") || !strings.Contains(out, "The last run failed") {
+		t.Fatalf("status:\n%s", out)
+	}
+	e.docOK("schedule", &st, "schedule", "status")
+	if !*st.Installed || !*st.Loaded || *st.IntervalSeconds != 3600 || *st.LastRun.State != "not running" ||
+		*st.LastRun.RunCount != 1 || *st.LastRun.LastExitCode != 1 || !strings.HasSuffix(*st.DefinitionPath, schedule.Label+".plist") {
+		t.Fatalf("status after install: %+v", st)
+	}
+	if r := e.fail("schedule", "install", "--every", "1m"); r.code != exitUsage {
+		t.Fatalf("short interval: %s", r.stderr)
+	}
+	e.docOK("schedule", &st, "schedule", "install", "--program", brew)
+	if *st.Change != "installed" || st.Job.Program != brew || !*st.Loaded {
+		t.Fatalf("install document: %+v", st)
+	}
+
+	e.docOK("schedule", &st, "schedule", "uninstall")
+	if *st.Change != "removed" || *st.Installed || *st.Loaded || *loaded {
+		t.Fatalf("uninstall: %+v loaded=%v", st, *loaded)
+	}
+	e.docOK("schedule", &st, "schedule", "uninstall")
+	if *st.Change != "unchanged" {
+		t.Fatalf("second uninstall: %+v", st)
+	}
+}
+
+func TestScheduleNeedsMacOS(t *testing.T) {
+	e := newCLI(t)
+	e.goos = "linux"
+	e.exe = writeExe(t, filepath.Join(e.home, "50%", "spindle"))
+	t.Setenv("XDG_CONFIG_HOME", "") // a developer's own setting would join the cron line
+	t.Setenv("XDG_DATA_HOME", "/data dir")
+	want := `0 * * * * XDG_DATA_HOME='/data dir' '` + filepath.Join(e.home, `50\%`, "spindle") + `' sync --quiet --backup --skip-if-locked >> ` + e.paths.LogFile() + ` 2>&1`
+	add := `(crontab -l 2>/dev/null | grep -vF ' sync --quiet --backup'; echo '0 * * * * XDG_DATA_HOME='\''/data dir'\'' '\''`
+	remove := `crontab -l | grep -vF ' sync --quiet --backup' | crontab -`
+
+	var st scheduleDocT
+	e.docOK("schedule", &st, "schedule", "status")
+	if *st.Mechanism != "cron" || st.Supported || st.Installed != nil || st.Loaded != nil || st.LastRun != nil ||
+		st.DefinitionPath != nil || st.CrontabLine == nil || *st.CrontabLine != want || len(st.ExternalActions) != 2 {
+		t.Fatalf("linux status = %+v", st)
+	}
+	if !slices.Equal(st.Job.Env, []envVar{{"XDG_DATA_HOME", "/data dir"}}) {
+		t.Errorf("job env = %+v", st.Job.Env)
+	}
+	if a := st.ExternalActions; !strings.HasPrefix(*a[0].Shell, add) || *a[1].Shell != remove || a[0].Kind != "external" || !a[0].RequiresConfirmation {
+		t.Errorf("external actions = %+v", a)
+	}
+	if out := e.ok("schedule", "status"); !strings.Contains(out, want) {
+		t.Errorf("text status:\n%s", out)
+	}
+
+	r := e.fail("schedule", "install")
+	if r.code != exitUnsupported || !strings.Contains(r.stderr, "only works on macOS") || !strings.Contains(r.stderr, "fix: "+add) {
+		t.Fatalf("linux install: %s", r.stderr)
+	}
+	r, ej := e.failJSON("schedule", "install")
+	if r.code != exitUnsupported || ej.Code != "unsupported_platform" || ej.Details["platform"] != "linux" ||
+		ej.Details["expected_entry"] != want || len(ej.Actions) != 1 || *ej.Actions[0].Shell != *st.ExternalActions[0].Shell {
+		t.Fatalf("linux install --json: %s", r.stderr)
+	}
+	r = e.fail("schedule", "uninstall")
+	if r.code != exitUnsupported || !strings.Contains(r.stderr, "fix: "+remove) || strings.Contains(r.stderr, "echo") {
+		t.Fatalf("linux uninstall: %s", r.stderr)
+	}
+	r, ej = e.failJSON("schedule", "uninstall")
+	if r.code != exitUnsupported || len(ej.Actions) != 1 || *ej.Actions[0].Shell != remove {
+		t.Fatalf("linux uninstall --json: %s", r.stderr)
+	}
+
+	e.exe = writeExe(t, filepath.Join(e.home, "go-build1", "exe", "spindle"))
+	if r := e.fail("schedule", "install"); r.code != exitUsage || !strings.Contains(r.stderr, "temporary build") {
+		t.Fatalf("linux go run: %s", r.stderr)
+	}
+	e.docOK("schedule", &st, "schedule", "status")
+	if st.ProgramProblem == nil || *st.ProgramProblem != "temporary_build" || st.CrontabLine != nil || len(st.ExternalActions) != 0 {
+		t.Fatalf("status of a temporary build: %+v", st)
+	}
+}
+
+// TestScheduleUnknownMechanism: where spindle knows no scheduler, status
+// reports nulls and install offers no crontab edit.
+func TestScheduleUnknownMechanism(t *testing.T) {
+	e := newCLI(t)
+	e.goos = "windows"
+	e.exe = writeExe(t, filepath.Join(e.home, "spindle"))
+	var st scheduleDocT
+	e.docOK("schedule", &st, "schedule", "status")
+	if st.Mechanism != nil || st.Supported || st.CrontabLine != nil || len(st.ExternalActions) != 0 || st.Platform != "windows" {
+		t.Fatalf("windows status = %+v", st)
+	}
+	r, ej := e.failJSON("schedule", "install")
+	if r.code != exitUnsupported || len(ej.Actions) != 0 || ej.Details["expected_entry"] != nil {
+		t.Fatalf("windows install: %s", r.stderr)
+	}
+}
+
+func TestScheduleProgramResolution(t *testing.T) {
+	e := newCLI(t)
+	e.fakeLaunchctl()
+	e.login()
+	brew := filepath.Join(e.home, "brew")
+	e.exe = writeExe(t, filepath.Join(brew, "Cellar", "spindle", "1.2.0", "bin", "spindle"))
+	writeExe(t, filepath.Join(brew, "bin", "spindle"))
+	cfg := filepath.Join(e.home, "xdg config")
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_DATA_HOME", "")
+	var st scheduleDocT
+	e.docOK("schedule", &st, "schedule", "install")
+	if st.Job.Program != filepath.Join(brew, "bin", "spindle") || strings.Join(st.Job.Argv[1:], " ") != "sync --quiet --backup --skip-if-locked" ||
+		!slices.Equal(st.Job.Env, []envVar{{"XDG_CONFIG_HOME", cfg}}) {
+		t.Fatalf("install = %+v", st.Job)
+	}
+	plist, _ := os.ReadFile(filepath.Join(e.home, "Library", "LaunchAgents", schedule.Label+".plist"))
+	for _, want := range []string{"<string>" + filepath.Join(brew, "bin", "spindle") + "</string>", "<key>XDG_CONFIG_HOME</key>", "<string>" + cfg + "</string>"} {
+		if !strings.Contains(string(plist), want) {
+			t.Errorf("plist missing %q:\n%s", want, plist)
+		}
+	}
+	if strings.Contains(string(plist), "XDG_DATA_HOME") {
+		t.Errorf("unset XDG_DATA_HOME written to the plist:\n%s", plist)
+	}
+
+	e.exe = writeExe(t, filepath.Join(e.home, "tmp", "go-build123", "b001", "exe", "spindle"))
+	r := e.fail("schedule", "install")
+	if r.code != exitUsage || !strings.Contains(r.stderr, "temporary build") || !strings.Contains(r.stderr, "fix: spindle schedule install --program") {
+		t.Fatalf("go run binary: %s", r.stderr)
+	}
+	e.docOK("schedule", &st, "schedule", "status")
+	if *st.ProgramProblem != "temporary_build" {
+		t.Errorf("status of a go run binary: %+v", st)
+	}
+	r = e.fail("schedule", "install", "--program", "relative/spindle")
+	if abs, _ := filepath.Abs("relative/spindle"); r.code != exitUsage || !strings.Contains(r.stderr, abs) {
+		t.Fatalf("missing program: %s", r.stderr)
+	}
+	notExec := filepath.Join(e.home, "plain")
+	if err := os.WriteFile(notExec, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.fail("schedule", "install", "--program", notExec); !strings.Contains(r.stderr, "not an executable file") {
+		t.Fatalf("non-executable: %s", r.stderr)
 	}
 }
