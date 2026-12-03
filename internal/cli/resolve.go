@@ -40,8 +40,9 @@ per call; the rest are listed as remaining.
 quality is exact (title, artist and version words such as live or remix all
 match), close (the same title in another version, or a query without an
 artist) or weak (only Spotify's ranking). Titles are compared without
-bracketed parts and " - Remastered" style suffixes. Pass - to read queries
-from stdin, one per line.
+bracketed parts and " - Remastered" style suffixes. With --json, a match has
+artists ([{id, name}] in credit order) and album ({id, name}), as in find.
+Pass - to read queries from stdin, one per line.
 
 Like sync, resolve does not call Spotify while a rate-limit back-off is
 recorded (override with --force), and records one when it is rate-limited.`,
@@ -145,7 +146,7 @@ recorded (override with --force), and records one when it is rate-limited.`,
 				for i, res := range results {
 					rows[i] = []string{res.Query, "", "none", "", ""}
 					if b := res.Best; b != nil {
-						rows[i] = []string{res.Query, b.URI, b.Quality, b.Artists + " - " + b.Name, b.Album}
+						rows[i] = []string{res.Query, b.URI, b.Quality, refNames(b.Artists) + " - " + b.Name, b.Album.Name}
 					}
 				}
 				a.printRows([]string{"QUERY", "URI", "QUALITY", "MATCH", "ALBUM"}, rows, total, out.Hint)

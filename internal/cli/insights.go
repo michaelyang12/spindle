@@ -308,7 +308,13 @@ items. Tracks are ranked by affinity. Local: it never calls Spotify.
 
 With --json, track rows carry artists ([{id, name}] in credit order) and
 album ({id, name}); album rows carry artists. Match on artists[].name rather
-than detail, which joins the names with ", " for older readers.`,
+than detail, which joins the names with ", " for older readers.
+
+exact marks a row that is exactly the query: its name, or for a track or
+album a credited artist and the title in either order ("bonobo - kerala",
+"kerala bonobo"), ignoring case, accents, punctuation and edition suffixes
+such as "- Remastered 2011", but not version words: "Kerala (Live)" is not
+exactly "Kerala". Exact rows come first within their type.`,
 		Example: `  spindle find khruangbin
   spindle find "texas sun" --type track
   spindle find chill --type playlist`,

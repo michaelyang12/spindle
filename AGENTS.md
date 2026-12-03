@@ -94,14 +94,18 @@ never calls Spotify.
 
 1. Search with title words: `spindle find "texas sun" --type track --json`.
    Add an artist word only when `total` is more than `shown`.
-2. Check `artists[].name` (credit order) against the artist you meant; a
-   track row also has `album: {id, name}`. Do not parse `detail`: it joins
-   names with ", ", so "Tyler, The Creator" reads as two artists.
+2. A row with `"exact": true` is exactly what was asked for: its title, or
+   an artist and the title ("Bonobo - Kerala"), not another version such as
+   "Kerala (Live)". Exact rows come first. Otherwise check `artists[].name`
+   (credit order) against the artist you meant; a track row also has
+   `album: {id, name}`. Do not parse `detail`: it joins names with ", ", so
+   "Tyler, The Creator" reads as two artists.
 3. Take `uri` from the matching row.
 
 `spindle resolve` also checks the library first, but calls Spotify search
 whenever that misses, spending catalog quota. Use it last, for tracks the
 library does not have, once web search has pinned down the artist and title.
+Its matches carry `artists` and `album` in the same shape as `find`.
 
 ## Playbook: set up
 

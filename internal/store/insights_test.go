@@ -324,3 +324,60 @@ func TestGenresMergeYourTagsAndSpotify(t *testing.T) {
 		t.Fatalf("top artist detail = %+v, %v", items, err)
 	}
 }
+
+func TestFindMarksExactMatches(t *testing.T) {
+	ctx := context.Background()
+	db := openTemp(t)
+	seed(t, db)
+	exec(t, db, `UPDATE tracks SET name = 'Kerala (Live)' WHERE id = ?`, fakespotify.TrackBreak)
+	exec(t, db, `UPDATE tracks SET name = 'Texas Sun - Remastered 2020' WHERE id = ?`, fakespotify.TrackTexasSun)
+	exec(t, db, `UPDATE artists SET name = 'Tyler, The Creator' WHERE id = ?`, fakespotify.ArtistPharoah)
+	// The live version outranks the studio one by affinity.
+	exec(t, db, `INSERT INTO saved_tracks (track_id, added_at) VALUES (?, '2026-11-02T00:00:00Z')`, fakespotify.TrackBreak)
+
+	exact := func(words ...string) map[string]bool {
+		t.Helper()
+		res, err := store.Find(ctx, db, words, store.FindTypes, 0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, r := range res.Items {
+			if r.Exact {
+				out[r.ID] = true
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		words []string
+		want  []string
+	}{
+		{[]string{"Bonobo", "-", "Kerala"}, []string{fakespotify.TrackKerala}},
+		{[]string{"kerala", "BONOBO"}, []string{fakespotify.TrackKerala}},
+		{[]string{"kerala"}, []string{fakespotify.TrackKerala}},
+		{[]string{"Kerala", "(Live)"}, []string{fakespotify.TrackBreak}},
+		{[]string{"bonobo"}, []string{fakespotify.ArtistBonobo}},
+		// The album Texas Sun by Khruangbin is exact too.
+		{[]string{"khruangbin", "texas", "sun"}, []string{fakespotify.TrackTexasSun, "4PWBTB6NYSKQwfo79I3prg"}},
+		{[]string{"Tyler,", "The", "Creator", "-", "Promises", "-", "Movement", "1"}, []string{fakespotify.TrackPromises}},
+		{[]string{"Promises"}, []string{fakespotify.AlbumPromises}},
+		{[]string{"maria"}, nil},
+	} {
+		got := exact(tc.words...)
+		if len(got) != len(tc.want) {
+			t.Errorf("%q: exact = %v, want %v", tc.words, got, tc.want)
+			continue
+		}
+		for _, id := range tc.want {
+			if !got[id] {
+				t.Errorf("%q: exact = %v, want %v", tc.words, got, tc.want)
+			}
+		}
+	}
+
+	res, err := store.Find(ctx, db, []string{"bonobo", "kerala"}, []string{"track"}, 1, "")
+	if err != nil || res.Total != 2 || len(res.Items) != 1 || res.Items[0].ID != fakespotify.TrackKerala || !res.Items[0].Exact {
+		t.Fatalf("exact match not first under a limit = %+v, %v", res, err)
+	}
+}

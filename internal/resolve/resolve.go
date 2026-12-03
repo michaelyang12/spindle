@@ -18,15 +18,16 @@ const (
 )
 
 type Match struct {
-	URI        string `json:"uri"`
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Artists    string `json:"artists"`
-	Album      string `json:"album"`
-	Year       string `json:"year"`
-	DurationMS int    `json:"duration_ms"`
-	Quality    string `json:"quality"`
-	Source     string `json:"source"`
+	URI  string `json:"uri"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Artists are the track's artists in credit order, as in spindle find.
+	Artists    []store.Ref `json:"artists"`
+	Album      store.Ref   `json:"album"`
+	Year       string      `json:"year"`
+	DurationMS int         `json:"duration_ms"`
+	Quality    string      `json:"quality"`
+	Source     string      `json:"source"`
 }
 
 type Resolution struct {
@@ -68,11 +69,7 @@ func (r *Resolver) ResolveLibrary(ctx context.Context, query string) (*Resolutio
 	if err != nil {
 		return nil, false, err
 	}
-	names := make([]string, len(t.Artists))
-	for i, a := range t.Artists {
-		names[i] = a.Name
-	}
-	res.Best = &Match{URI: t.URI, ID: t.ID, Name: t.Name, Artists: strings.Join(names, ", "), Album: t.Album.Name,
+	res.Best = &Match{URI: t.URI, ID: t.ID, Name: t.Name, Artists: t.Artists, Album: t.Album,
 		Year: year(t.ReleaseDate), DurationMS: t.DurationMS, Quality: Exact, Source: "library"}
 	return res, true, nil
 }
@@ -105,11 +102,13 @@ func (r *Resolver) Resolve(ctx context.Context, query string) (*Resolution, erro
 			continue
 		}
 		names := make([]string, len(t.Artists))
+		refs := make([]store.Ref, len(t.Artists))
 		for i, a := range t.Artists {
 			names[i] = a.Name
+			refs[i] = store.Ref{ID: a.ID, Name: a.Name}
 		}
 		matches = append(matches, Match{
-			URI: spotify.TrackURI(t.ID), ID: t.ID, Name: t.Name, Artists: strings.Join(names, ", "), Album: t.Album.Name,
+			URI: spotify.TrackURI(t.ID), ID: t.ID, Name: t.Name, Artists: refs, Album: store.Ref{ID: t.Album.ID, Name: t.Album.Name},
 			Year: year(t.Album.ReleaseDate), DurationMS: t.DurationMS, Quality: quality(artist, title, t.Name, names), Source: "spotify",
 		})
 	}

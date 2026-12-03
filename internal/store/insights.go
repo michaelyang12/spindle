@@ -187,6 +187,10 @@ type FindResult struct {
 	// playlist's size. Empty for tracks.
 	Extra string  `json:"-"`
 	Score float64 `json:"score"`
+	// Exact is true when the query is exactly this item: its name, or for
+	// tracks and albums also a credited artist and the title in either
+	// order. See findExact.
+	Exact bool `json:"exact"`
 }
 
 // FindTypes are the kinds of things Find searches, in display order.
@@ -224,9 +228,10 @@ func creditMatch(table, key, idExpr string) string {
 
 // Find searches the local library. Every word must match the item's name or
 // a related name (a track's artists and album, an album's artists, a
-// playlist's description). Within a type, tracks rank by affinity, artists
-// by saved tracks, albums saved first, playlists managed first. When more
-// matches exist than limit, the shown rows are shared fairly across types.
+// playlist's description). Within a type, exact matches (see findExact)
+// come first; then tracks rank by affinity, artists by saved tracks, albums
+// saved first, playlists managed first. When more matches exist than limit,
+// the shown rows are shared fairly across types.
 func Find(ctx context.Context, q Querier, words, types []string, limit int, hint string) (List[FindResult], error) {
 	// Punctuation-only words such as the "-" in "artist - title" match
 	// nothing useful, unless the whole query is punctuation (the band !!!).
@@ -235,6 +240,7 @@ func Find(ctx context.Context, q Querier, words, types []string, limit int, hint
 	}); len(real) > 0 {
 		words = real
 	}
+	query := normWords(Fold(strings.Join(words, " ")))
 	var uniq []string
 	for _, t := range types {
 		if !slices.Contains(uniq, t) {
@@ -288,11 +294,8 @@ func Find(ctx context.Context, q Querier, words, types []string, limit int, hint
 		if n == 0 {
 			continue
 		}
-		lim := limit
-		if lim <= 0 {
-			lim = -1
-		}
-		rows, err := q.QueryContext(ctx, list, append(args, lim)...)
+		// Every match is read so an exact one ranked low still comes first.
+		rows, err := q.QueryContext(ctx, list, append(args, -1)...)
 		if err != nil {
 			return List[FindResult]{}, err
 		}
@@ -315,14 +318,59 @@ func Find(ctx context.Context, q Querier, words, types []string, limit int, hint
 				r.Album = &Ref{ID: albumID.String, Name: albumName.String}
 			}
 			r.URI = "spotify:" + r.Type + ":" + r.ID
+			r.Exact = findExact(query, r)
 			per[typ] = append(per[typ], r)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return List[FindResult]{}, err
 		}
+		slices.SortStableFunc(per[typ], func(a, b FindResult) int {
+			switch {
+			case a.Exact == b.Exact:
+				return 0
+			case a.Exact:
+				return -1
+			}
+			return 1
+		})
+		if limit > 0 && len(per[typ]) > limit {
+			per[typ] = per[typ][:limit]
+		}
 	}
 	return NewList(shareRows(per, types, limit), total, hint), nil
+}
+
+// findExact reports whether query (already through normWords and Fold) is
+// exactly the item. Names compare folded, with punctuation as spaces and "&"
+// as "and". A track or album matches its title, or a credited artist and the
+// title in either order ("bonobo kerala", "kerala bonobo"). Titles also
+// match without edition suffixes such as "- Remastered 2011" or "(feat. X)",
+// but not without version words: "Kerala (Live)" is not exactly "Kerala".
+func findExact(query string, r FindResult) bool {
+	if query == "" {
+		return false
+	}
+	name := normWords(Fold(r.Name))
+	if r.Type != "track" && r.Type != "album" {
+		return query == name
+	}
+	titles := []string{name}
+	if k := TitleKey(r.Name); k != name {
+		titles = append(titles, k)
+	}
+	for _, t := range titles {
+		if query == t {
+			return true
+		}
+		for _, a := range r.Artists {
+			an := normWords(Fold(a.Name))
+			if query == an+" "+t || query == t+" "+an {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // shareRows picks up to limit rows round-robin across types (each list is

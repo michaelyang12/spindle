@@ -135,7 +135,10 @@ spindle sync status                    # when each sync step last ran
 `find --json` gives track rows `artists` (`[{id, name}]` in credit order)
 and `album` (`{id, name}`), and album rows `artists`; the table shows them
 as ARTIST and ALBUM columns. `detail` still joins the names as text for
-older readers.
+older readers. `exact` marks rows that are exactly the query (the name, or
+for tracks and albums an artist and the title in either order, ignoring
+case, accents, punctuation and "- Remastered" style suffixes, but not
+version words such as live); exact rows come first.
 
 `track_affinity` scores how much each track is yours from likes, playlists,
 top-item ranks and recent plays; `spindle schema track_affinity` shows the
@@ -159,6 +162,8 @@ spindle resolve "Men I Trust - Show Me How" # library first, then Spotify search
   Spotify searches per query, uncached, at most 50 queries per run.
   Like `sync`, it respects a recorded rate-limit back-off (`--force` to
   override).
+- `resolve --json` matches carry `artists` (`[{id, name}]`) and `album`
+  (`{id, name}`), the same shape as `find`.
 
 ## Judgments
 

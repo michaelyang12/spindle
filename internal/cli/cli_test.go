@@ -1124,9 +1124,11 @@ func TestResolve(t *testing.T) {
 		Items []struct {
 			Query string `json:"query"`
 			Best  *struct {
-				URI     string `json:"uri"`
-				Quality string `json:"quality"`
-				Source  string `json:"source"`
+				URI     string                      `json:"uri"`
+				Quality string                      `json:"quality"`
+				Source  string                      `json:"source"`
+				Artists []struct{ ID, Name string } `json:"artists"`
+				Album   struct{ ID, Name string }   `json:"album"`
 			} `json:"best"`
 		} `json:"items"`
 		Unresolved int `json:"unresolved"`
@@ -1134,6 +1136,16 @@ func TestResolve(t *testing.T) {
 	e.jsonOK(&rs, "resolve", "Leon Bridges - Coming Home", "Nobody - Nothing At All")
 	if rs.Unresolved != 1 || rs.Items[0].Best == nil || rs.Items[0].Best.Source != "spotify" || rs.Items[1].Best != nil {
 		t.Fatalf("resolve json = %+v", rs)
+	}
+	if b := rs.Items[0].Best; len(b.Artists) != 1 || b.Artists[0].ID != fakespotify.ArtistLeon || b.Artists[0].Name != "Leon Bridges" || b.Album.Name != "Coming Home" || b.Album.ID == "" {
+		t.Fatalf("spotify match credits = %+v", b)
+	}
+	e.jsonOK(&rs, "resolve", "Khruangbin - Texas Sun")
+	if b := rs.Items[0].Best; b == nil || b.Source != "library" || len(b.Artists) != 2 || b.Artists[1].Name != "Leon Bridges" || b.Album.Name != "Texas Sun" {
+		t.Fatalf("library match credits = %+v", rs.Items[0].Best)
+	}
+	if out := e.ok("resolve", "Khruangbin - Texas Sun"); !strings.Contains(out, "Khruangbin; Leon Bridges - Texas Sun") {
+		t.Fatalf("resolve table:\n%s", out)
 	}
 	// Kerala (Live) and the unknown track each try both queries; Coming Home
 	// needs one; Maria is in the library and needs none.
