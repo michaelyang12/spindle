@@ -192,9 +192,16 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 		added[uri(fakespotify.TrackMaria)] != "2026-10-01T00:00:00Z" {
 		t.Fatalf("sunday after undo = %s %v %v", name, uris, added)
 	}
-	// Undoing a create deletes the playlist.
+	// Undoing a create deletes the playlist. The existing plan file is
+	// refused before any Spotify call, unless --overwrite.
+	reads := e.fake.CountRequests("")
+	rr, ej := e.failJSON("undo", newID, "-o", undoPath)
+	if ej.Code != "output_exists" || rr.code != exitConflict || fixArgv(ej) != "spindle undo "+newID+" -o "+undoPath+" --overwrite" ||
+		e.fake.CountRequests("") != reads {
+		t.Fatalf("existing undo file = %d %+v", rr.code, ej)
+	}
 	undone = undoJSON{}
-	e.docOK("undo", &undone, "undo", newID, "-o", undoPath)
+	e.docOK("undo", &undone, "undo", newID, "-o", undoPath, "--overwrite")
 	if un := undone.Playlists[0]; un.RestoreSnapshotID != nil || !un.Delete || len(undone.Plan.Ops) != 1 || undone.Plan.Ops[0].Op != "delete" {
 		t.Fatalf("undo created = %+v", undone)
 	}

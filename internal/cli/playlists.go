@@ -443,6 +443,7 @@ func (a *app) syncLockHeld() bool {
 
 func (a *app) undoCmd() *cobra.Command {
 	var output string
+	var overwrite bool
 	var applyID int64
 	var force bool
 	cmd := &cobra.Command{
@@ -481,6 +482,17 @@ to your library first.`,
 			}
 			path, err := filepath.Abs(output)
 			if err != nil {
+				return err
+			}
+			// Refused before any Spotify call, and again at the write.
+			again := "spindle"
+			for _, arg := range a.argv {
+				if arg != "--json" {
+					again += " " + store.ShellQuote(arg)
+				}
+			}
+			again += " --overwrite"
+			if err := refuseExisting(path, overwrite, again); err != nil {
 				return err
 			}
 			db, err := a.existingDB()
@@ -527,7 +539,10 @@ to your library first.`,
 			if err != nil {
 				return err
 			}
-			if err := fsutil.WriteFileAtomic(output, append(data, '\n'), 0o644); err != nil {
+			if err := writeOutputFile(path, append(data, '\n'), overwrite, again); err != nil {
+				if _, ok := errors.AsType[*cliError](err); ok {
+					return err
+				}
 				return withFix(err, "spindle undo -o <path in a writable directory>", "")
 			}
 			sentAfter, bucketsAfter := api.Sent()
@@ -541,7 +556,8 @@ to your library first.`,
 		},
 	}
 	cmd.Flags().Int64Var(&applyID, "apply", 0, "restore every playlist this plan apply changed (apply IDs from spindle plan log --applies)")
-	cmd.Flags().StringVarP(&output, "output", "o", "", "where to write the plan (required)")
+	cmd.Flags().StringVarP(&output, "output", "o", "", "where to write the plan (required; an existing file is refused without --overwrite)")
+	cmd.Flags().BoolVar(&overwrite, "overwrite", false, "replace the --output file if it exists")
 	cmd.Flags().BoolVar(&force, "force", false, "call Spotify even if it recently asked spindle to back off")
 	return cmd
 }
