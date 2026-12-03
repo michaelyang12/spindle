@@ -255,6 +255,9 @@ func (a *app) classifyKnown(err error, out contract.Error) contract.Error {
 			out.Retry = inner.Retry
 		}
 		set(code, se.Fix, se.Note)
+		for k, v := range se.Details {
+			details[k] = v
+		}
 	case errors.As(err, &rl):
 		out.Code = contract.RateLimited
 		wait := syncer.DefaultRateLimitWait

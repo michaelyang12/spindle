@@ -48,6 +48,8 @@ type StateError struct {
 	Fix  string
 	Note string
 	Err  error
+	// Details are the code's details (docs/contract/errors.md).
+	Details map[string]any
 }
 
 func (e *StateError) Error() string { return e.Msg }

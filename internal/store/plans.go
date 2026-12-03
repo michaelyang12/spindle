@@ -96,15 +96,58 @@ func AllPlanLog(ctx context.Context, q Querier) ([]PlanLog, []string, error) {
 	return out, codes, rows.Err()
 }
 
-// PruneChecks deletes plan checks that apply no longer needs: those of a
-// plan applied since (an apply with a later ID), and unapplied ones older
-// than CheckRetention. Applies are kept: they record what spindle changed,
-// and undo restores from them.
+// PruneChecks deletes plan checks no apply ran that are older than
+// CheckRetention. A check an apply ran is kept as long as the apply (plan
+// apply --check-id replays it); applies are kept: they record what spindle
+// changed, and undo restores from them.
 func PruneChecks(ctx context.Context, q execer) error {
 	cutoff := time.Now().Add(-CheckRetention).UTC().Format(time.RFC3339)
-	_, err := q.ExecContext(ctx, `DELETE FROM plan_log WHERE action = 'check' AND (created_at < ? OR EXISTS (
-		SELECT 1 FROM plan_log a WHERE a.action = 'apply' AND a.plan_hash = plan_log.plan_hash AND a.id > plan_log.id))`, cutoff)
+	_, err := q.ExecContext(ctx, `DELETE FROM plan_log WHERE action = 'check' AND created_at < ? AND NOT EXISTS (
+		SELECT 1 FROM plan_log a WHERE a.action = 'apply' AND a.plan_hash = plan_log.plan_hash
+		AND json_extract(a.state, '$.check_id') = plan_log.id)`, cutoff)
 	return err
+}
+
+// PlanLogByID returns a check or apply by ID, or nil.
+func PlanLogByID(ctx context.Context, q Querier, id int64) (*PlanLog, error) {
+	return scanPlanLog(q.QueryRowContext(ctx, `SELECT `+planLogCols+` FROM plan_log WHERE id = ?`, id))
+}
+
+// AppliesOf returns the applies of a plan made after the row after,
+// newest first.
+func AppliesOf(ctx context.Context, q Querier, hash string, after int64) ([]PlanLog, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+planLogCols+` FROM plan_log WHERE action = 'apply' AND plan_hash = ? AND id > ? ORDER BY id DESC`, hash, after)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PlanLog
+	for rows.Next() {
+		l, err := scanPlanLog(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *l)
+	}
+	return out, rows.Err()
+}
+
+// SetPlanLogResult stores a finished apply's result document data.
+func SetPlanLogResult(ctx context.Context, q execer, id int64, result []byte) error {
+	_, err := q.ExecContext(ctx, `UPDATE plan_log SET result = ? WHERE id = ?`, string(result), id)
+	return err
+}
+
+// PlanLogResult is the stored result of an apply, or nil.
+func PlanLogResult(ctx context.Context, q Querier, id int64) ([]byte, error) {
+	var r sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT result FROM plan_log WHERE id = ?`, id).Scan(&r); err != nil {
+		return nil, err
+	}
+	if !r.Valid {
+		return nil, nil
+	}
+	return []byte(r.String), nil
 }
 
 // LatestPlanLog returns the newest check or apply of a plan, or nil.

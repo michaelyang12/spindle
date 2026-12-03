@@ -36,52 +36,53 @@ func (e *ApplyError) Error() string {
 
 func (e *ApplyError) Unwrap() error { return e.Err }
 
-// Apply runs a checked plan: the requests its latest check recorded, after
-// confirming each playlist still has the content the check saw. An apply
-// that stopped part way resumes where it stopped, after working out from
-// the playlists' content whether the request it stopped on was made.
-// Afterwards every changed playlist is read back, stored as its current
-// contents, and compared with the expected result. The apply's plan_log row
-// keeps each playlist's contents from before it, for undo.
 // ApplyOptions adjusts Apply. ResendCreate sends again a create whose
 // outcome is unknown when no playlist it may have made can be found.
 type ApplyOptions struct {
 	ResendCreate bool
 	// Source is where the plan was read from.
 	Source contract.PlanSource
+	// CheckID is the check to run (plan apply --check-id); 0 runs the
+	// newest check of the plan.
+	CheckID int64
 }
 
+// Replay returns the stored result when the check the plan binds to was
+// already applied (outcome already_applied), or nil when there is work to
+// do. It calls nothing on Spotify; Apply binds again under the lock.
+func Replay(ctx context.Context, db *store.DB, file string, p *Plan, opts ApplyOptions) (*ApplyResult, error) {
+	start := time.Now()
+	b, err := bind(ctx, db, file, p.Hash(), opts.CheckID, start)
+	if err != nil || !b.replay {
+		return nil, err
+	}
+	return replayResult(ctx, db, b, p, opts.Source, start)
+}
+
+// Apply runs a checked plan: the requests of the check it binds to
+// (guarantee G7; a check already applied replays its result), after
+// confirming each playlist still has the content the check saw. An apply
+// that stopped part way resumes where it stopped, after working out from
+// the playlists' content whether the request it stopped on was made.
+// Afterwards every changed playlist is read back, stored as its current
+// contents, and compared with the expected result. The apply's plan_log row
+// keeps each playlist's contents from before it, for undo.
 func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, p *Plan, opts ApplyOptions) (*ApplyResult, error) {
 	measure := newRun(api)
 	hash := p.Hash()
-	check, err := store.LatestPlanLog(ctx, db, hash, "check")
+	b, err := bind(ctx, db, file, hash, opts.CheckID, measure.start)
 	if err != nil {
 		return nil, err
 	}
-	last, err := store.LatestPlanLog(ctx, db, hash, "apply")
-	if err != nil {
-		return nil, err
+	if b.replay {
+		return replayResult(ctx, db, b, p, opts.Source, measure.start)
 	}
-	row, resumed := check, false
-	switch {
-	case last != nil && (check == nil || last.ID > check.ID) && last.Status == "ok":
-		return nil, &StateError{Code: "conflict", Msg: fmt.Sprintf("this plan was already applied (plan %d, %s)", last.ID, last.FinishedAt),
-			Fix: "spindle plan check " + store.ShellQuote(file), Note: "a new check shows what applying it again would change"}
-	case last != nil && (check == nil || last.ID > check.ID):
-		row, resumed = last, true
-	case check == nil:
-		return nil, &StateError{Code: "not_checked", Msg: "this plan has not been checked (or it changed since its check)", Fix: "spindle plan check " + store.ShellQuote(file),
-			Note: "plan apply runs exactly what plan check showed"}
-	}
+	row, resumed := b.row, b.resumed
 	st, err := loadState(row)
 	if err != nil {
 		return nil, err
 	}
-	if !resumed {
-		st.CheckID = row.ID
-	} else if st.CheckID, err = checkIDOf(ctx, db, st, hash, row.ID); err != nil {
-		return nil, err
-	}
+	st.CheckID = b.checkID
 	a := &applier{db: db, api: api, st: st, file: file, resumed: resumed, resendCreate: opts.ResendCreate, bg: context.WithoutCancel(ctx),
 		hash: hash, source: opts.Source, description: p.Description, run: measure}
 	created := time.Now().UTC().Truncate(time.Second)
@@ -732,11 +733,8 @@ func (a *applier) finish(ctx context.Context) (*ApplyResult, error) {
 		}
 		read[key] = readBackInfo{snapshot: meta.SnapshotID, tracks: len(got)}
 	}
-	if err := a.save("ok", ""); err != nil {
-		return nil, err
-	}
-	// The apply is done and recorded; failing to tidy old checks must not
-	// report it as failed (rerunning would say it was already applied).
+	// The apply is done; failing to tidy old checks must not report it as
+	// failed.
 	if err := store.PruneChecks(a.bg, a.db); err != nil {
 		a.warnings = append(a.warnings, applyWarning("prune_failed", "could not delete old plan checks (the next check or apply retries): "+err.Error(), nil))
 	}
@@ -744,5 +742,23 @@ func (a *applier) finish(ctx context.Context) (*ApplyResult, error) {
 	if a.resumed {
 		outcome = "resumed"
 	}
-	return a.result(ctx, outcome, read)
+	res, err := a.result(ctx, outcome, read)
+	if err != nil {
+		return nil, err
+	}
+	// The result is stored with the status, so a replay of this check
+	// reports exactly it.
+	stored, err := json.Marshal(res)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.db.Tx(a.bg, func(tx *sql.Tx) error {
+		if err := store.UpdatePlanLog(a.bg, tx, a.planID, "ok", a.state(), a.done, ""); err != nil {
+			return err
+		}
+		return store.SetPlanLogResult(a.bg, tx, a.planID, stored)
+	}); err != nil {
+		return nil, err
+	}
+	return res, nil
 }

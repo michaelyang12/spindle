@@ -110,13 +110,14 @@ func TestPruneChecks(t *testing.T) {
 	ctx := context.Background()
 	old := time.Now().Add(-CheckRetention - time.Hour).UTC().Format(time.RFC3339)
 	recent := Now()
-	_, err = db.ExecContext(ctx, `INSERT INTO plan_log (id, action, plan_hash, plan, status, created_at) VALUES
-		(1, 'check', 'applied', '{}', 'ok', ?2),
-		(2, 'apply', 'applied', '{}', 'ok', ?2),
-		(3, 'check', 'applied', '{}', 'ok', ?2),
-		(4, 'check', 'stale', '{}', 'ok', ?1),
-		(5, 'check', 'pending', '{}', 'ok', ?2),
-		(6, 'apply', 'old', '{}', 'ok', ?1)`, old, recent)
+	_, err = db.ExecContext(ctx, `INSERT INTO plan_log (id, action, plan_hash, plan, status, state, created_at) VALUES
+		(1, 'check', 'applied', '{}', 'ok', '{}', ?1),
+		(2, 'apply', 'applied', '{}', 'ok', '{"check_id": 1}', ?1),
+		(3, 'check', 'applied', '{}', 'ok', '{}', ?2),
+		(4, 'check', 'stale', '{}', 'ok', '{}', ?1),
+		(5, 'check', 'pending', '{}', 'ok', '{}', ?2),
+		(6, 'apply', 'old', '{}', 'ok', '{}', ?1),
+		(7, 'check', 'applied', '{}', 'ok', '{}', ?1)`, old, recent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,10 +135,9 @@ func TestPruneChecks(t *testing.T) {
 		rows.Scan(&id)
 		ids = append(ids, id)
 	}
-	// Gone: the check its plan's apply came after (1) and the 30-day-old
-	// unapplied check (4). Kept: applies of any age, a check made after
-	// its plan's apply (3), and a recent unapplied check (5).
-	if !slices.Equal(ids, []int64{2, 3, 5, 6}) {
-		t.Fatalf("plan_log ids = %v, want [2 3 5 6]", ids)
+	// Gone: 30-day-old checks no apply ran (4, 7). Kept: a check an apply
+	// ran, however old (1), applies of any age, and recent checks (3, 5).
+	if !slices.Equal(ids, []int64{1, 2, 3, 5, 6}) {
+		t.Fatalf("plan_log ids = %v, want [1 2 3 5 6]", ids)
 	}
 }

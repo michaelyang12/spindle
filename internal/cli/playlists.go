@@ -272,6 +272,7 @@ is changed. The check is recorded; plan apply runs exactly what it showed.
 
 func (a *app) planApplyCmd() *cobra.Command {
 	var force, resendCreate bool
+	var checkID int64
 	cmd := &cobra.Command{
 		Use:   "apply <plan.json>",
 		Short: "Apply a checked plan to Spotify",
@@ -301,6 +302,14 @@ was not made; otherwise you get a duplicate to delete).`,
 			if err != nil {
 				return err
 			}
+			opts := plan.ApplyOptions{ResendCreate: resendCreate, Source: pf.source, CheckID: checkID}
+			// An applied check replays its result without calling Spotify.
+			if res, err := plan.Replay(ctx, db, file, p, opts); err != nil || res != nil {
+				if err != nil {
+					return planError(pf.source, err)
+				}
+				return a.reportApply(res)
+			}
 			if err := spotifyGate(ctx, db, force, "spindle plan apply --force "+store.ShellQuote(file), planBuckets(p)...); err != nil {
 				return err
 			}
@@ -316,7 +325,7 @@ was not made; otherwise you get a duplicate to delete).`,
 				return err
 			}
 			defer unlock()
-			res, err := plan.Apply(ctx, db, api, file, p, plan.ApplyOptions{ResendCreate: resendCreate, Source: pf.source})
+			res, err := plan.Apply(ctx, db, api, file, p, opts)
 			var ae *plan.ApplyError
 			if errors.As(err, &ae) {
 				if ae.Result != nil {
@@ -333,6 +342,9 @@ was not made; otherwise you get a duplicate to delete).`,
 					err = errors.Join(err, cerr)
 				}
 				resume := "spindle plan apply " + store.ShellQuote(file)
+				if ae.Result != nil && ae.Result.CheckID != nil {
+					resume += fmt.Sprintf(" --check-id %d", *ae.Result.CheckID)
+				}
 				note := fmt.Sprintf("%d of %d requests were made (plan %d); rerunning resumes, working out whether the last request went through",
 					ae.Done, ae.Total, ae.PlanID)
 				return withFix(err, resume, note)
@@ -340,13 +352,10 @@ was not made; otherwise you get a duplicate to delete).`,
 			if err := noteRateLimit(ctx, db, api, err); err != nil {
 				return planError(pf.source, err)
 			}
-			if a.jsonOut {
-				return a.writeDoc("plan.apply", res, nil)
-			}
-			a.printApply(res)
-			return nil
+			return a.reportApply(res)
 		},
 	}
+	cmd.Flags().Int64Var(&checkID, "check-id", 0, "apply exactly this check (from plan check); default: the plan's newest check")
 	cmd.Flags().BoolVar(&force, "force", false, "call Spotify even if it recently asked spindle to back off")
 	cmd.Flags().BoolVar(&resendCreate, "resend-create", false, "when resuming, send again a create whose outcome is unknown and whose playlist cannot be found")
 	return cmd
@@ -401,11 +410,24 @@ func (a *app) resumeAction(e plan.LogEntry) *contract.Action {
 	if e.Source.Path != nil {
 		file = store.ShellQuote(*e.Source.Path)
 	}
-	acts := a.fixActions("spindle plan apply "+file, fmt.Sprintf("resume apply %d where it stopped", e.ID))
+	argv := "spindle plan apply " + file
+	if e.CheckID != nil {
+		argv += fmt.Sprintf(" --check-id %d", *e.CheckID)
+	}
+	acts := a.fixActions(argv, fmt.Sprintf("resume apply %d where it stopped", e.ID))
 	if len(acts) == 0 {
 		return nil
 	}
 	return &acts[0]
+}
+
+// reportApply writes urn:spindle:plan.apply:2, or the summary.
+func (a *app) reportApply(res *plan.ApplyResult) error {
+	if a.jsonOut {
+		return a.writeDoc("plan.apply", res, nil)
+	}
+	a.printApply(res)
+	return nil
 }
 
 // syncLockHeld reports whether a spindle process holds sync.lock (a sync

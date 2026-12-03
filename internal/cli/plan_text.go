@@ -120,12 +120,16 @@ func diffLabel(e plan.DiffEntry) string {
 
 // printApply shows an apply's result for people.
 func (a *app) printApply(res *plan.ApplyResult) {
-	verb := "Applied"
-	if res.Outcome == "resumed" {
-		verb = "Resumed and finished"
+	verb := map[string]string{"resumed": "Resumed and finished", "already_applied": "Already applied:"}[res.Outcome]
+	if verb == "" {
+		verb = "Applied"
+	}
+	check := "its check"
+	if res.CheckID != nil {
+		check = fmt.Sprintf("check %d", *res.CheckID)
 	}
 	requests := res.Progress.SpotifyRequests.Total
-	fmt.Fprintf(a.stdout, "%s apply %d of check %d %s\n", a.color.green(verb), res.ApplyID, res.CheckID,
+	fmt.Fprintf(a.stdout, "%s apply %d of %s %s\n", a.color.green(verb), res.ApplyID, check,
 		a.color.dim("("+plural(requests, "Spotify request", "Spotify requests")+")"))
 	rows := make([][]string, len(res.Playlists))
 	for i, p := range res.Playlists {

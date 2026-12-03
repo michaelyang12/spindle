@@ -154,11 +154,21 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	if pls.Total != 2 || !pls.Items[0].CreatedBySpindle && !pls.Items[1].CreatedBySpindle {
 		t.Fatalf("managed after apply = %+v", pls)
 	}
-	if r := e.fail("plan", "apply", path); !strings.Contains(r.stderr, "already applied") {
-		t.Fatalf("second apply: %s", r.stderr)
+	// Applying the same check again replays the stored result without
+	// calling Spotify.
+	sent := e.fake.CountRequests("")
+	var again plan.ApplyResult
+	e.docOK("plan.apply", &again, "plan", "apply", path, "--check-id", fmt.Sprint(*app.CheckID))
+	if again.Outcome != "already_applied" || again.ApplyID != app.ApplyID || *again.CheckID != *app.CheckID || again.Requests.Sent != 0 ||
+		len(again.Playlists) != len(app.Playlists) || *again.Playlists[0].SnapshotID != *app.Playlists[0].SnapshotID || e.fake.CountRequests("") != sent {
+		t.Fatalf("replay = %+v", again)
+	}
+	if out := e.ok("plan", "apply", path); !strings.Contains(out, "lready applied") {
+		t.Fatalf("replay text: %s", out)
 	}
 	// The apply keeps Sunday's entries from before it, for undo, and the
-	// check it ran is deleted.
+	// plan's checks are kept (the one it ran, for replay; the other is
+	// recent).
 	var row struct {
 		Items []struct {
 			Before string  `json:"before"`
@@ -168,7 +178,7 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	e.jsonOK(&row, "sql", fmt.Sprintf(`SELECT json_extract(state, '$.before.%s.items') AS before,
 		(SELECT count(*) FROM plan_log c WHERE c.action = 'check' AND c.plan_hash = plan_log.plan_hash) AS checks
 		FROM plan_log WHERE id = %d`, sundayID, app.ApplyID))
-	if len(row.Items) != 1 || row.Items[0].Checks != 0 || !strings.Contains(row.Items[0].Before, uri(fakespotify.TrackKerala)) {
+	if len(row.Items) != 1 || row.Items[0].Checks != 2 || !strings.Contains(row.Items[0].Before, uri(fakespotify.TrackKerala)) {
 		t.Fatalf("apply row = %+v", row.Items)
 	}
 
@@ -285,7 +295,7 @@ func TestPlanApplyGuardsAndResume(t *testing.T) {
 	e.docOK("plan.log", &log, "plan", "log")
 	ap, ck := log.Items[0], log.Items[1]
 	if ap.ID != stopped.ApplyID || ap.Status != "stopped" || !ap.Resumable || ap.Resume == nil || ap.Error == nil || ap.Error.Code != "quota_exceeded" ||
-		!slices.Equal(ap.Resume.Argv, []string{"spindle", "plan", "apply", path, "--json"}) || ap.Progress.Steps.Done != 1 ||
+		!slices.Equal(ap.Resume.Argv, []string{"spindle", "plan", "apply", path, "--check-id", fmt.Sprint(*stopped.CheckID), "--json"}) || ap.Progress.Steps.Done != 1 ||
 		ck.ID != *stopped.CheckID || ck.Action != "check" || *ck.ApplyID != ap.ID || ck.ExpiresAt != nil || ck.Status != "ok" {
 		data, _ := json.MarshalIndent(log.Items[:2], "", " ")
 		t.Fatalf("plan log = %s", data)
