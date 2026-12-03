@@ -392,7 +392,7 @@ func BuildAudit(ctx context.Context, q Querier, staleDays, limit int, hint strin
 	if lim <= 0 {
 		lim = -1
 	}
-	rows, err = q.QueryContext(ctx, `SELECT t.id, t.name, coalesce(`+TrackArtistsSQL("t.id")+`, ''), s.added_at`+orphan+` ORDER BY s.added_at DESC LIMIT ?`, lim)
+	rows, err = q.QueryContext(ctx, `SELECT t.id, t.name, coalesce(`+TrackArtistsSQL("t.id")+`, ''), s.added_at`+orphan+` ORDER BY s.added_at DESC, t.id LIMIT ?`, lim)
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +418,7 @@ func BuildAudit(ctx context.Context, q Querier, staleDays, limit int, hint strin
 				(SELECT count(*) FROM playlist_items i WHERE i.playlist_id = p.id) AS n,
 				coalesce((SELECT max(i.added_at) FROM playlist_items i WHERE i.playlist_id = p.id), '') AS last
 			FROM playlists p WHERE p.removed_at IS NULL AND p.snapshot_id IS NOT NULL)
-		WHERE n = 0 OR (last <> '' AND last < ?) ORDER BY n = 0 DESC, last, fold(name)`, cutoff)
+		WHERE n = 0 OR (last <> '' AND last < ?) ORDER BY n = 0 DESC, last, fold(name), id`, cutoff)
 	if err != nil {
 		return nil, err
 	}

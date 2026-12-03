@@ -102,7 +102,7 @@ func GetTrack(ctx context.Context, q Querier, id string) (*TrackDetail, error) {
 	if t.Tags, t.Notes, err = SubjectJudgments(ctx, q, "track", id); err != nil {
 		return nil, err
 	}
-	rows, err := q.QueryContext(ctx, `SELECT playlist_id, playlist_name, position FROM playlist_current WHERE track_id = ? ORDER BY playlist_name, position`, id)
+	rows, err := q.QueryContext(ctx, `SELECT playlist_id, playlist_name, position FROM playlist_current WHERE track_id = ? ORDER BY playlist_name, playlist_id, position`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +164,7 @@ func GetArtist(ctx context.Context, q Querier, id string, limit int, hint string
 	tracks, err := refs(q.QueryContext(ctx, `SELECT DISTINCT t.id, t.name FROM track_artists ta
 		JOIN tracks t ON t.id = ta.track_id
 		LEFT JOIN saved_tracks s ON s.track_id = t.id
-		WHERE ta.artist_id = ? ORDER BY s.added_at IS NULL, s.added_at DESC, t.name LIMIT ?`, id, limit))
+		WHERE ta.artist_id = ? ORDER BY s.added_at IS NULL, s.added_at DESC, t.name, t.id LIMIT ?`, id, limit))
 	a.Tracks = NewList(tracks, trackCount, hint)
 	return &a, err
 }
@@ -290,7 +290,7 @@ func GetAlbum(ctx context.Context, q Querier, id string, limit int, hint string)
 	if limit <= 0 {
 		limit = -1
 	}
-	tracks, err := refs(q.QueryContext(ctx, `SELECT id, name FROM tracks WHERE album_id = ? ORDER BY disc_number, track_number, name LIMIT ?`, id, limit))
+	tracks, err := refs(q.QueryContext(ctx, `SELECT id, name FROM tracks WHERE album_id = ? ORDER BY disc_number, track_number, name, id LIMIT ?`, id, limit))
 	if err != nil {
 		return nil, err
 	}

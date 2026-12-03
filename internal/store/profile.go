@@ -187,11 +187,11 @@ func BuildProfile(ctx context.Context, q Querier, n int) (*Profile, error) {
 			`SELECT count(DISTINCT ta.artist_id) FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id`,
 			`SELECT a.id, a.name, ` + artistTagsSQL + `, count(*) AS n
 			FROM saved_tracks s JOIN track_artists ta ON ta.track_id = s.track_id JOIN artists a ON a.id = ta.artist_id
-			GROUP BY a.id ORDER BY n DESC, a.name LIMIT ?`, n},
+			GROUP BY a.id ORDER BY n DESC, a.name, a.id LIMIT ?`, n},
 		{&p.Judged, asCount,
 			`SELECT count(DISTINCT tag) FROM current_tags`,
 			`SELECT NULL, tag, kind || ': ' || group_concat(n || ' ' || subject_type || CASE WHEN n > 1 THEN 's' ELSE '' END, ', '), sum(n) AS total
-			FROM (SELECT tag, kind, subject_type, count(*) AS n FROM current_tags GROUP BY tag, subject_type ORDER BY tag, n DESC)
+			FROM (SELECT tag, kind, subject_type, count(*) AS n FROM current_tags GROUP BY tag, subject_type ORDER BY tag, n DESC, subject_type)
 			GROUP BY tag ORDER BY total DESC, tag LIMIT ?`, n},
 		{&p.Notes, asNotedAt,
 			`SELECT count(*) FROM judgments WHERE op = 'note'`,
@@ -213,21 +213,21 @@ func BuildProfile(ctx context.Context, q Querier, n int) (*Profile, error) {
 		{&p.RecentSaves, asSavedAt,
 			`SELECT count(*) FROM saved_tracks`,
 			`SELECT t.id, t.name, ` + TrackArtistsSQL("t.id") + `, s.added_at
-			FROM saved_tracks s JOIN tracks t ON t.id = s.track_id ORDER BY s.added_at DESC LIMIT ?`, n},
+			FROM saved_tracks s JOIN tracks t ON t.id = s.track_id ORDER BY s.added_at DESC, t.id LIMIT ?`, n},
 		{&p.OnRepeat, asCount,
 			`SELECT count(DISTINCT track_id) FROM plays WHERE julianday('now') - julianday(played_at) <= 30`,
 			`SELECT t.id, t.name, ` + TrackArtistsSQL("t.id") + `, count(*) AS n
 			FROM plays p JOIN tracks t ON t.id = p.track_id WHERE julianday('now') - julianday(p.played_at) <= 30
-			GROUP BY t.id ORDER BY n DESC, t.name LIMIT ?`, n},
+			GROUP BY t.id ORDER BY n DESC, t.name, t.id LIMIT ?`, n},
 		{&p.Affinity, asScore,
 			`SELECT count(*) FROM track_affinity WHERE score > 0`,
 			`SELECT t.id, t.name, ` + TrackArtistsSQL("t.id") + `, af.score
-			FROM track_affinity af JOIN tracks t ON t.id = af.track_id WHERE af.score > 0 ORDER BY af.score DESC, t.name LIMIT ?`, n},
+			FROM track_affinity af JOIN tracks t ON t.id = af.track_id WHERE af.score > 0 ORDER BY af.score DESC, t.name, t.id LIMIT ?`, n},
 		{&p.PlaylistSizes, asCount,
 			`SELECT count(*) FROM playlists WHERE removed_at IS NULL`,
 			`SELECT p.id, p.name, CASE WHEN p.managed = 1 THEN 'managed' END,
 			(SELECT count(*) FROM playlist_current c WHERE c.playlist_id = p.id) AS n
-			FROM playlists p WHERE p.removed_at IS NULL ORDER BY n DESC, p.name LIMIT ?`, n},
+			FROM playlists p WHERE p.removed_at IS NULL ORDER BY n DESC, p.name, p.id LIMIT ?`, n},
 	} {
 		if *s.dst, err = section(ctx, q, s.kind, s.count, s.query, s.limit); err != nil {
 			return nil, err
