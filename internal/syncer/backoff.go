@@ -27,15 +27,21 @@ func backoffKeys(bucket string) (until, reason string) {
 	return "ratelimit." + bucket + ".until", "ratelimit." + bucket + ".reason"
 }
 
+// Back-offs recorded when Spotify sends no Retry-After.
+const (
+	DefaultRateLimitWait = time.Minute
+	DefaultQuotaWait     = time.Hour
+)
+
 // RecordRateLimit stores when Spotify may be called again after rl: for
 // rl's bucket when it is a quota error, else for every request. Without a
 // Retry-After, quota errors wait an hour and rate limits a minute.
 func RecordRateLimit(ctx context.Context, db *store.DB, rl *spotify.RateLimitError) error {
 	wait := rl.RetryAfter
 	if wait == 0 {
-		wait = time.Minute
+		wait = DefaultRateLimitWait
 		if rl.Quota {
-			wait = time.Hour
+			wait = DefaultQuotaWait
 		}
 	}
 	untilKey, reasonKey := backoffKeys(rl.Bucket)

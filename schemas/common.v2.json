@@ -5,9 +5,9 @@
   "description": "Definitions shared by every spindle 2.x output schema. See docs/contract/README.md.",
   "$defs": {
     "ContractVersion": {
-      "description": "The semver of the machine contract the binary implements.",
+      "description": "The semver of the machine contract the binary implements. A prerelease suffix (2.0.0-dev) marks a binary partway through implementing it.",
       "type": "string",
-      "pattern": "^2\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+      "pattern": "^2\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$"
     },
     "Timestamp": {
       "description": "RFC 3339 UTC, exactly three fractional digits, Z.",

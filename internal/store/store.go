@@ -60,6 +60,10 @@ type DB struct {
 	Path string
 }
 
+// BusyTimeoutMS is how long a write waits for another writer before
+// SQLite reports busy.
+const BusyTimeoutMS = 5000
+
 func dsn(path, params string) string {
 	u := url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path), RawQuery: params}
 	return u.String()
@@ -180,9 +184,25 @@ func migrations() ([]migration, error) {
 	return out, nil
 }
 
+// SchemaVersion is the newest schema version this binary knows: its number
+// of migrations.
 func SchemaVersion() int {
 	ms, _ := migrations()
 	return len(ms)
+}
+
+// ReadSchemaVersion reports the schema version of the database at path
+// without creating or migrating it. It returns ErrNoDatabase when there is
+// no database.
+func ReadSchemaVersion(path string) (int, error) {
+	db, err := OpenReadOnly(path)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	var v int
+	err = db.QueryRow(`PRAGMA user_version`).Scan(&v)
+	return v, err
 }
 
 // migrate applies each pending migration in its own immediate transaction,

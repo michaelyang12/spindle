@@ -121,8 +121,12 @@ func (c *Client) maxWait() time.Duration {
 	if c.MaxWait > 0 {
 		return c.MaxWait
 	}
-	return 30 * time.Second
+	return DefaultMaxWait
 }
+
+// DefaultMaxWait is the longest Retry-After the client waits out in
+// process; a longer one fails with a RateLimitError.
+const DefaultMaxWait = 30 * time.Second
 
 func (c *Client) wait(ctx context.Context, d time.Duration, reason string) error {
 	if c.OnWait != nil {

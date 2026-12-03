@@ -98,12 +98,12 @@ func (s *TokenStore) ForceRefresh(ctx context.Context, stale string) (string, er
 	return t.AccessToken, nil
 }
 
-// tokenLockWait outlasts one refresh request (30s HTTP timeout), so a process
+// TokenLockWait outlasts one refresh request (30s HTTP timeout), so a process
 // waiting on another's slow refresh does not give up first.
-const tokenLockWait = 90 * time.Second
+const TokenLockWait = 90 * time.Second
 
 func lockToken(ctx context.Context, path string) (func(), error) {
-	unlock, err := fsutil.Lock(ctx, path+".lock", tokenLockWait)
+	unlock, err := fsutil.Lock(ctx, path+".lock", TokenLockWait)
 	if err != nil {
 		return nil, fmt.Errorf("waiting for the token lock: %w", err)
 	}
