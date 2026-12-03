@@ -14,7 +14,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/michaelyang12/spindle/internal/lastfm"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 )
@@ -581,7 +580,6 @@ func explain(err error, cmdPath string) errorJSON {
 	var nf *store.NotFoundError
 	var rl *spotify.RateLimitError
 	var ae *spotify.APIError
-	var lrl *lastfm.RateLimitError
 	var be *batchError
 	switch {
 	case errors.As(err, &be):
@@ -658,18 +656,6 @@ func explain(err error, cmdPath string) errorJSON {
 			out.Fix = "spindle sync"
 		}
 		out.Note = rateLimitNote(rl)
-		out.Code = exitRateLimit
-	case errors.Is(err, lastfm.ErrNoKey), errors.Is(err, lastfm.ErrBadKey):
-		out.Fix = "spindle config set lastfm_api_key <key>"
-		out.Note = "get a free API key at https://www.last.fm/api/account/create"
-		out.Code = exitAuth
-	case errors.As(err, &lrl):
-		out.Fix = cmdPath
-		out.Note = "Last.fm is refusing requests for now; rerun in a few minutes (cached results cost nothing)"
-		out.Code = exitRateLimit
-	case lastfm.IsUnavailable(err):
-		out.Fix = cmdPath
-		out.Note = "Last.fm is not answering properly; rerun later"
 		out.Code = exitRateLimit
 	case errors.As(err, &ae) && ae.Status == 403:
 		out.Fix = "spindle auth status"

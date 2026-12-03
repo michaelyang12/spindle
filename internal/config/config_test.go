@@ -35,13 +35,20 @@ func TestSaveLoadAndEnv(t *testing.T) {
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("perm = %v", info.Mode().Perm())
 	}
-	t.Setenv("SPINDLE_LASTFM_API_KEY", "envkey")
+	t.Setenv("SPINDLE_CLIENT_ID", "envid")
 	got, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ClientID != "id" || got.LastfmAPIKey != "envkey" || got.Port() != 9000 {
+	if got.ClientID != "envid" || got.Port() != 9000 {
 		t.Fatalf("config = %+v", got)
+	}
+	// A key spindle no longer has (lastfm_api_key) is ignored, not an error.
+	if err := os.WriteFile(p.ConfigFile(), []byte(`{"client_id": "id", "lastfm_api_key": "old"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LoadFile(p); err != nil || got.ClientID != "id" {
+		t.Fatalf("old config = %+v, %v", got, err)
 	}
 	t.Setenv("SPINDLE_REDIRECT_PORT", "abc")
 	if _, err := Load(p); err == nil {

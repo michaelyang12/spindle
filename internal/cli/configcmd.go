@@ -26,8 +26,8 @@ func (a *app) configCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
 		Short: "Show settings and paths; set or unset a key",
-		Long: `Settings live in config.json under the config directory. SPINDLE_CLIENT_ID,
-SPINDLE_LASTFM_API_KEY and SPINDLE_REDIRECT_PORT override the file.`,
+		Long: `Settings live in config.json under the config directory. SPINDLE_CLIENT_ID
+and SPINDLE_REDIRECT_PORT override the file.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			file, err := config.LoadFile(a.paths)
@@ -56,9 +56,6 @@ SPINDLE_LASTFM_API_KEY and SPINDLE_REDIRECT_PORT override the file.`,
 				case k.Name == "redirect_port":
 					v, src = strconv.Itoa(config.DefaultRedirectPort), "default"
 				}
-				if k.Secret && v != "" {
-					v = mask(v)
-				}
 				view.Keys = append(view.Keys, configEntry{Key: k.Name, Value: v, Source: src, Description: k.Help})
 			}
 			if a.jsonOut {
@@ -78,17 +75,10 @@ SPINDLE_LASTFM_API_KEY and SPINDLE_REDIRECT_PORT override the file.`,
 	return cmd
 }
 
-func mask(s string) string {
-	if len(s) <= 4 {
-		return "****"
-	}
-	return "****" + s[len(s)-4:]
-}
-
 func (a *app) configSetCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "set <key> <value>",
-		Short: "Set a key: client_id, lastfm_api_key or redirect_port",
+		Short: "Set a key: client_id or redirect_port",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.updateConfig(cmd, args[0], args[1])

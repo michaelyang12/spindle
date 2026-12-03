@@ -1,8 +1,7 @@
 # Using spindle
 
-spindle keeps the user's Spotify library in a local SQLite database, adds
-Last.fm tags and similarity, records your judgments about the music, and
-changes playlists only through plan files the user reviews. spindle supplies
+spindle keeps the user's Spotify library in a local SQLite database,
+records your judgments about the music, and changes playlists only through plan files the user reviews. spindle supplies
 data and safe actions; you supply the judgment. `spindle help agents` prints
 this file.
 
@@ -53,8 +52,7 @@ Never edit spindle's database or config files directly.
   69 unsupported on this platform; 75 try again later: Spotify asked spindle
   to back off (the error says until when; a rate limit pauses every Spotify
   command, a used-up quota only what uses that quota bucket: playlists,
-  library, plays, top or catalog), Last.fm is rate limiting or down (retry in a few minutes),
-  another sync or apply is running, or `plan check` found Spotify still
+  library, plays, top or catalog), another sync or apply is running, or `plan check` found Spotify still
   showing a playlist as it was before the last apply (check again in a
   minute). On 75, do not retry at once and do not pass `--force`; tell the
   user what to wait for.
@@ -67,20 +65,19 @@ Never edit spindle's database or config files directly.
   free: `profile`, `show`, `find`, `top`, `tag ls`, `sql`, `schema`,
   `vocab`, `playlist ls`, `plan log`, `audit`. These call Spotify:
   `sync`, `auth status`, `resolve` (for tracks not in the library),
-  `plan check`, `plan apply`, `undo`. `similar` and `discover` call Last.fm
-  and cache the answers.
+  `plan check`, `plan apply`, `undo`.
 - Judgments (tags and notes) are append-only history. Give every tag change
-  a specific reason with its source: Last.fm tags, the album or era, the
-  playlists the track sits in, the user's own words, or what is widely known
-  about the recording ("Last.fm: trip-hop, downtempo; known for its brushed
-  drums"). Never claim to have listened. With no source, skip the subject.
+  a specific reason with its source: the album or era, the playlists the
+  track sits in, the user's own words, or what is widely known about the
+  recording ("trip-hop from Mezzanine; known for its brushed drums"). Never claim to have listened. With no source, skip the subject.
 - Keep plan files in one folder outside the user's projects, such as
   `~/.local/share/spindle/plans/` (create it), with a new name for each
   change; never overwrite a plan the user has not applied.
 - `spindle sql` is read-only; `spindle schema` and `spindle schema <table>`
   describe the tables and views. Useful ones: `track_affinity` (how much the
-  user likes each track), `current_tags`, `playlist_current`, `artist_tags`
-  (Last.fm genres), `judgments` (tags and notes, with reasons).
+  user likes each track), `current_tags` (genre tags on artists are
+  the user's genres), `playlist_current`, `judgments` (tags and notes, with
+  reasons).
 
 Subjects (for `tag`, `note` and `show`) are Spotify URIs or URLs, or
 `type:ref` with type track, artist, album or playlist and ref an ID or a
@@ -113,9 +110,7 @@ library does not have, once web search has pinned down the artist and title.
    - a Spotify app at https://developer.spotify.com/dashboard (Web API,
      redirect URI `http://127.0.0.1:8765/callback`; the owner needs
      Premium), then `spindle config set client_id <client ID>`;
-   - `spindle auth login` (they run it; it opens a browser);
-   - optionally a free Last.fm key (https://www.last.fm/api/account/create):
-     `spindle config set lastfm_api_key <key>`, for genres and discovery.
+   - `spindle auth login` (they run it; it opens a browser).
 2. Run the first `spindle sync` (see the ground rules on time), then
    `spindle profile`.
 3. Offer the hourly job so plays are recorded: Spotify only shows the last
@@ -148,7 +143,7 @@ library does not have, once web search has pinned down the artist and title.
    energy arc, length, and how much should be new to them.
 2. Gather candidates from the library:
    - tagged tracks: `spindle tag ls dinner --type track --energy low..mid --sort affinity --json`
-   - by artist genre: `spindle sql "SELECT DISTINCT t.id, t.name, a.score FROM tracks t JOIN track_affinity a ON a.track_id = t.id JOIN track_artists ta ON ta.track_id = t.id AND ta.position = 0 JOIN artists ar ON ar.id = ta.artist_id JOIN artist_tags g ON g.artist_key = ar.name_key WHERE g.tag = 'soul' AND g.count >= 50 ORDER BY a.score DESC LIMIT 40" --json`
+   - by artist genre: `spindle sql "SELECT DISTINCT t.id, t.name, a.score FROM tracks t JOIN track_affinity a ON a.track_id = t.id JOIN track_artists ta ON ta.track_id = t.id AND ta.position = 0 JOIN current_tags g ON g.subject_type = 'artist' AND g.subject_id = ta.artist_id WHERE g.tag = 'soul' ORDER BY a.score DESC LIMIT 40" --json`
    - favourites: `spindle top tracks --range short --json`, `spindle find <words> --json`
    Library picks carry their `uri` (or an ID: `spotify:track:<id>`).
 3. Add new music if wanted (see Discover) and turn each new pick into a URI:
@@ -240,8 +235,10 @@ restored first.
 
 1. Read the vocabulary: `spindle vocab ls --json`. Kinds: `mood` (the
    feeling), `energy` (one per subject, ranked low < mid < high < peak),
-   `context` (when to play it), `genre` (broad buckets; Last.fm tags in
-   `artist_tags` give the detail). Use the tags that exist; aliases such as
+   `context` (when to play it), `genre` (broad buckets). Spotify returns no genres in development
+   mode, so genre tags on artists are where `profile` and `top tags` get
+   genres: tagging the user's top artists with genres pays off first. Use
+   the tags that exist; aliases such as
    `chill` resolve to `calm`.
 2. Choose subjects, for example the user's best-loved untagged tracks
    (highest affinity):
@@ -251,8 +248,8 @@ restored first.
    ```
 
 3. Gather evidence for each: `spindle show track:<id> --json` (album,
-   release date, the playlists it sits in, plays, Last.fm tags, existing
-   tags and notes), `spindle show artist:<id>`, and what is known about the
+   release date, the playlists it sits in, plays, existing tags and
+   notes), `spindle show artist:<id>`, and what is known about the
    recording. If you are unsure, say so and skip it rather than guess. Tags
    are not inherited, so tagging an artist does not tag its tracks.
 4. Apply one JSON line per subject, all together (all or nothing), from
@@ -260,7 +257,7 @@ restored first.
 
    ```sh
    spindle tag apply <<'EOF'
-   {"subject": "track:2V5VQK8qLPMZ3eyz5JQHBZ", "add": ["warm", "low", "dinner"], "reason": "Last.fm: downtempo, chillout; slow tempo, sits in the user's Sunday Slow"}
+   {"subject": "track:2V5VQK8qLPMZ3eyz5JQHBZ", "add": ["warm", "low", "dinner"], "reason": "downtempo from Con Todo El Mundo; slow tempo, sits in the user's Sunday Slow"}
    EOF
    ```
 
@@ -274,18 +271,20 @@ restored first.
 
 ## Playbook: discover
 
-1. Find candidates the user does not have yet:
-   - `spindle discover --json`: artists similar to their top artists,
-     already filtering out the library. `because` lists the seeds behind each
-     candidate; `lastfm_tags` gives its genres.
-   - `spindle discover --seed "Artist" --seed "Other Artist"` to steer;
-     `spindle discover --tracks --seed "Artist - Title"` for tracks.
-   - `spindle similar artist <name> --new` around one artist.
-2. Filter against the brief, the profile and the user's notes ("Your notes"
-   in `spindle profile`). Present a short list, each with the seeds it came
-   from and why it fits.
-3. To hear them, pick a track or two per artist, `spindle resolve` them to
-   URIs, and build a playlist (see Build a playlist), for example
+spindle has no recommendation source (Spotify closed its recommendation and
+related-artist endpoints to new apps), so you choose the candidates.
+
+1. Start from their taste: `spindle profile` (including "Your notes"),
+   `spindle top artists --range short` and the brief. Then find artists and
+   tracks they do not have yet from what you know and from web search
+   (year-end lists, labels, collaborators of their favourites). Check each
+   artist against the library with `spindle find <artist> --type artist
+   --json` and drop the ones they already have.
+2. Present a short list, each with the artists in their library it connects
+   to, why it fits, and where you found it.
+3. To hear them, pick a track or two per artist, confirm the exact artist
+   and title, `spindle resolve` them to URIs (see Finding a track in the
+   library), and build a playlist (see Build a playlist), for example
    "Discoveries - December".
 4. Record the user's reactions as notes once the artist is in the library
    (after that playlist is applied and synced):
@@ -297,10 +296,14 @@ restored first.
 
 - When changing spindle's code, test with `go test` and the fakes; do not
   run spindle against the user's real Spotify account unless they ask.
+- Never run a development build against the user's database: opening it
+  applies new migrations, and the installed spindle (and the hourly job)
+  then refuses the newer schema until it is upgraded. Point a dev build at a
+  copy with `XDG_DATA_HOME`, and install from a clean checkout.
 - Go 1.26, cobra, `modernc.org/sqlite`. `go build ./...`, `go vet ./...`,
   `go test ./...` must pass; format with gofmt.
-- Tests use the fake Spotify server in `internal/fakespotify` and httptest
-  fakes for Last.fm. Never call live APIs in tests.
+- Tests use the fake Spotify server in `internal/fakespotify`. Never call
+  live APIs in tests.
 - Migrations in `internal/store/migrations` are append-only: add a new
   numbered file; never edit one that has shipped. Document new tables and
   columns in `internal/store/schema.go`.

@@ -23,17 +23,9 @@ var countNames = map[string][2]string{
 	"artist_lookups":         {"artist looked up", "artists looked up"},
 	"artists_pending":        {"artist left to look up", "artists left to look up"},
 	"top_captures":           {"ranking changed", "rankings changed"},
-	"artist_tags_fetched":    {"artist tagged", "artists tagged"},
-	"track_tags_fetched":     {"track tagged", "tracks tagged"},
-	"tags_not_found":         {"not on Last.fm", "not on Last.fm"},
-	"tag_errors":             {"lookup failed", "lookups failed"},
-	"artists_untagged":       {"artist untagged", "artists untagged"},
-	"tracks_untagged":        {"track untagged", "tracks untagged"},
-	"lastfm_requests":        {"Last.fm request", "Last.fm requests"},
 	"plays_maybe_missed":     {"some plays may be missing"},
 	"top_skipped":            {"checked within the last 20h"},
 	"artist_lookups_skipped": {"artist lookups paused"},
-	"tags_skipped":           {"skipped: no Last.fm key"},
 }
 
 // countsText renders a step's non-zero counts for people, in the step's

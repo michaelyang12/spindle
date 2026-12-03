@@ -9,7 +9,7 @@ import (
 
 // tableDocs describes each table and view for `spindle schema`.
 var tableDocs = map[string]string{
-	"artists":          "Every artist seen. name_key is the folded name (lower case, no accents) used to match Last.fm. genres is a JSON array from Spotify (may be empty in development mode; artist_tags from Last.fm are the better genre source). raw/fetched_at are set once the full artist object has been stored (raw keeps only what no column holds, such as images, followers and popularity); lookup_failed_at marks a failed per-artist lookup.",
+	"artists":          "Every artist seen. name_key is the folded name (lower case, no accents) used to match names. genres is a JSON array from Spotify (empty in development mode; genre tags in current_tags are the usual genre source). raw/fetched_at are set once the full artist object has been stored (raw keeps only what no column holds, such as images, followers and popularity); lookup_failed_at marks a failed per-artist lookup.",
 	"albums":           "Every album seen; artists are in album_artists. raw keeps the parts of Spotify's album JSON no column or table holds (images with cover art URLs, release_date_precision; for full album objects, is_full=1 for saved albums, also label, copyrights, external_ids and the track listing).",
 	"album_artists":    "Album credits, in order.",
 	"tracks":           "Every catalog track seen in your library, playlists, plays or top items; the album is album_id (albums) and the artists are in track_artists. raw keeps the parts of Spotify's track JSON no column or table holds (is_playable, restrictions, external IDs other than the ISRC). name_key is the folded name.",
@@ -27,11 +27,6 @@ var tableDocs = map[string]string{
 	"top_captures":     "One row per top-items capture, including empty ones (size 0, when Spotify returned nothing for the range).",
 	"top_current":      "View: the latest capture of top_items per kind and range (no rows when the latest capture was empty).",
 	"affinity_weights": "View: one row holding the weights track_affinity uses (see Notes below).",
-	"artist_tags":      "Last.fm top tags per artist, keyed by folded name (artist_key = artists.name_key). count is Last.fm's weight, 0-100 relative to the artist's top tag; personal tags (seen live, favorites), tags under 5 and all but the top 15 are dropped. The main genre source.",
-	"track_tags":       "Last.fm top tags per library track, cleaned like artist_tags.",
-	"similar_cache":    "Last.fm similar artists (track NULL) and similar tracks per seed (seed_key: folded artist, or folded artist TAB title), best match first; match is 0-1.",
-	"lastfm_fetches":   "When each Last.fm lookup last ran (key: artist_key for artist methods, track id for track.getTopTags, seed_key for track.getSimilar), status ok or not_found, and the name as Last.fm spells it.",
-	"artist_tag_map":   "View: Last.fm tags joined to Spotify artist IDs.",
 	"tag_vocab":        "The fixed tag vocabulary for judgments: kind is mood, energy, context or genre; rank orders the energy scale (low 10 < mid 20 < high 30 < peak 40) and is NULL for other kinds. Renamed or dropped tags stay with retired_at set (replaced_by names a rename's new tag); live tags have retired_at NULL. Maintain with spindle vocab add, rename and rm.",
 	"tag_alias":        "Other words that resolve to a vocabulary tag (chill -> calm). An alias is never itself a tag.",
 	"judgments":        "Append-only history of judgments (UPDATE, DELETE and REPLACE are refused): op add or remove of a vocabulary tag, or a note, on a subject (subject_type track, artist, album or playlist; subject_id is its Spotify ID), with the reason given for adds and removes. Ordered by id.",

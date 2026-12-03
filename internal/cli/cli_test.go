@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/michaelyang12/spindle/internal/config"
-	"github.com/michaelyang12/spindle/internal/fakelastfm"
 	"github.com/michaelyang12/spindle/internal/fakespotify"
 	"github.com/michaelyang12/spindle/internal/fsutil"
 	"github.com/michaelyang12/spindle/internal/schedule"
@@ -32,7 +31,6 @@ import (
 type cliEnv struct {
 	t         *testing.T
 	fake      *fakespotify.Server
-	lfm       *fakelastfm.Server
 	paths     config.Paths
 	goos      string
 	home      string
@@ -52,13 +50,10 @@ func newCLI(t *testing.T) *cliEnv {
 	t.Helper()
 	fake := fakespotify.New()
 	t.Cleanup(fake.Close)
-	lfm := fakelastfm.New()
-	t.Cleanup(lfm.Close)
 	dir := t.TempDir()
 	t.Setenv("SPINDLE_CLIENT_ID", "")
-	t.Setenv("SPINDLE_LASTFM_API_KEY", "")
 	t.Setenv("SPINDLE_REDIRECT_PORT", "")
-	return &cliEnv{t: t, fake: fake, lfm: lfm, paths: config.Paths{ConfigDir: filepath.Join(dir, "config"), DataDir: filepath.Join(dir, "data")},
+	return &cliEnv{t: t, fake: fake, paths: config.Paths{ConfigDir: filepath.Join(dir, "config"), DataDir: filepath.Join(dir, "data")},
 		goos: "darwin", home: filepath.Join(dir, "home"), exe: "/opt/homebrew/Cellar/spindle/1.0.0/bin/spindle",
 		launchctl: func(args ...string) ([]byte, error) { return nil, errors.New("launchctl not faked") }}
 }
@@ -71,7 +66,6 @@ func (e *cliEnv) app(out, errb *bytes.Buffer) *app {
 		stderr:          errb,
 		spotifyAPI:      e.fake.APIURL(),
 		spotifyAccounts: e.fake.AccountsURL(),
-		lastfmAPI:       e.lfm.BaseURL(),
 		spotifySleep: func(_ context.Context, d time.Duration) error {
 			e.sleeps = append(e.sleeps, d)
 			return nil
@@ -188,14 +182,13 @@ func freePort(t *testing.T) int {
 func TestConfigSetShowUnset(t *testing.T) {
 	e := newCLI(t)
 	e.ok("config", "set", "client_id", "abc123")
-	e.ok("config", "set", "lastfm_api_key", "secretkey9876")
 	out := e.ok("config")
-	if !strings.Contains(out, "abc123") || strings.Contains(out, "secretkey9876") || !strings.Contains(out, "****9876") {
+	if !strings.Contains(out, "abc123") || strings.Contains(out, "lastfm") {
 		t.Fatalf("config output:\n%s", out)
 	}
 	var view configView
 	e.jsonOK(&view, "config")
-	if view.Keys[0].Key != "client_id" || view.Keys[0].Source != "file" || view.Keys[2].Value != "8765" {
+	if view.Keys[0].Key != "client_id" || view.Keys[0].Source != "file" || view.Keys[1].Value != "8765" {
 		t.Fatalf("view = %+v", view)
 	}
 	t.Setenv("SPINDLE_CLIENT_ID", "fromenv")
@@ -211,9 +204,13 @@ func TestConfigSetShowUnset(t *testing.T) {
 	if !strings.Contains(r.stderr, "port number") {
 		t.Fatalf("stderr = %s", r.stderr)
 	}
-	e.ok("config", "unset", "lastfm_api_key")
+	if r := e.fail("config", "set", "lastfm_api_key", "x"); r.code != exitUsage {
+		t.Fatalf("removed key accepted: %d %s", r.code, r.stderr)
+	}
+	e.ok("config", "set", "redirect_port", "9000")
+	e.ok("config", "unset", "redirect_port")
 	cfg, _ := config.LoadFile(e.paths)
-	if cfg.LastfmAPIKey != "" {
+	if cfg.RedirectPort != 0 {
 		t.Fatal("unset did not remove key")
 	}
 }
@@ -314,7 +311,7 @@ func TestSyncShowSQLSchema(t *testing.T) {
 		} `json:"steps"`
 	}
 	e.jsonOK(&res, "sync")
-	if len(res.Steps) != 5 || res.Steps[0].Step != "plays" || res.Steps[1].Counts["tracks"] != 4 || res.Steps[2].Counts["playlists"] != 1 {
+	if len(res.Steps) != 4 || res.Steps[0].Step != "plays" || res.Steps[1].Counts["tracks"] != 4 || res.Steps[2].Counts["playlists"] != 1 {
 		t.Fatalf("sync = %+v", res)
 	}
 
@@ -709,7 +706,7 @@ func TestSyncStatusAndBackup(t *testing.T) {
 		User     string   `json:"user"`
 	}
 	e.jsonOK(&st, "sync", "status")
-	if len(st.Steps) != 5 || st.Steps[0].Step != "plays" || st.Steps[0].OKAt == "" || st.Steps[0].LastRun.Counts["plays_added"] != 3 {
+	if len(st.Steps) != 4 || st.Steps[0].Step != "plays" || st.Steps[0].OKAt == "" || st.Steps[0].LastRun.Counts["plays_added"] != 3 {
 		t.Fatalf("status = %+v", st)
 	}
 	if len(st.Backups) != 1 || st.User != "Spindle Tester" {
@@ -792,6 +789,7 @@ func TestScheduleNeedsMacOS(t *testing.T) {
 	e := newCLI(t)
 	e.goos = "linux"
 	e.exe = writeExe(t, filepath.Join(e.home, "50%", "spindle"))
+	t.Setenv("XDG_CONFIG_HOME", "") // a developer's own setting would join the cron line
 	t.Setenv("XDG_DATA_HOME", "/data dir")
 	r := e.fail("schedule", "install")
 	want := `0 * * * * XDG_DATA_HOME='/data dir' '` + filepath.Join(e.home, `50\%`, "spindle") + `' sync --quiet --backup >> ` + e.paths.LogFile() + ` 2>&1`
@@ -1065,161 +1063,60 @@ func TestTopTagsEnvelope(t *testing.T) {
 	}
 	e.exec(`UPDATE artists SET genres = '[]'`)
 	e.jsonOK(&tags, "top", "tags")
-	if len(tags.Items) != 0 || !strings.Contains(tags.Note, "no Last.fm tags or Spotify genres stored") {
+	if len(tags.Items) != 0 || !strings.Contains(tags.Note, "no genre tags or Spotify genres") {
 		t.Fatalf("no genres = %+v", tags)
 	}
-	if out := e.ok("top", "tags"); !strings.Contains(out, "Your top artists have no Last.fm tags or Spotify genres stored") {
+	if out := e.ok("top", "tags"); !strings.Contains(out, "Your top artists have no genre tags or Spotify genres") {
 		t.Fatalf("no genres table:\n%s", out)
 	}
 }
 
-func (e *cliEnv) withLastfm() {
-	e.t.Helper()
-	e.lfm.Seed()
-	e.ok("config", "set", "lastfm_api_key", e.lfm.APIKey)
-}
-
-func TestTagsStepAndTagViews(t *testing.T) {
+func TestGenreTagViews(t *testing.T) {
 	e := newCLI(t)
 	e.login()
 	e.seedLibrary()
 	var res struct {
 		Steps []struct {
-			Step     string         `json:"step"`
-			Counts   map[string]int `json:"counts"`
-			Warnings []string       `json:"warnings"`
+			Step string `json:"step"`
 		} `json:"steps"`
 	}
 	e.jsonOK(&res, "sync")
-	if tags := res.Steps[4]; tags.Step != "tags" || tags.Counts["tags_skipped"] != 1 || len(tags.Warnings) != 0 {
-		t.Fatalf("tags without key = %+v", tags)
+	if len(res.Steps) != 4 || res.Steps[3].Step != "top" {
+		t.Fatalf("steps = %+v", res.Steps)
 	}
-	r := e.fail("sync", "--only", "tags")
-	if r.code != exitAuth || !strings.Contains(r.stderr, "fix: spindle config set lastfm_api_key <key>") {
-		t.Fatalf("--only tags without key: %s", r.stderr)
+	if r := e.fail("sync", "--only", "tags"); r.code != exitUsage {
+		t.Fatalf("--only tags: %d %s", r.code, r.stderr)
 	}
-	e.withLastfm()
-	res.Steps = nil
-	e.jsonOK(&res, "sync", "--only", "tags", "--tag-lookups", "1")
-	if c := res.Steps[0].Counts; c["artist_tags_fetched"] != 1 || c["lastfm_requests"] != 1 || c["artists_untagged"] == 0 {
-		t.Fatalf("budgeted tags = %+v", res.Steps[0])
-	}
-	res.Steps = nil
-	e.jsonOK(&res, "sync", "--only", "tags")
-	if c := res.Steps[0].Counts; c["artists_untagged"] != 0 || c["tracks_untagged"] != 0 || c["track_tags_fetched"] != 1 {
-		t.Fatalf("all tags = %+v", res.Steps[0])
-	}
-	before := len(e.lfm.RequestLog())
-	e.jsonOK(&res, "sync", "--only", "tags")
-	if len(e.lfm.RequestLog()) != before {
-		t.Fatal("tags looked up again within the refresh age")
-	}
+	e.exec(`UPDATE artists SET genres = '[]'`)
+	e.stdin = `{"subject": "artist:` + fakespotify.ArtistKhruangbin + `", "add": ["funk", "soul"], "reason": "test"}`
+	e.ok("tag", "apply")
+	e.stdin = ""
 
 	out := e.ok("show", "artist", "khruangbin")
-	if !strings.Contains(out, "psychedelic (100), funk (71), psychedelic rock (52)") || strings.Contains(out, "seen live") {
-		t.Fatalf("show artist tags:\n%s", out)
+	if !strings.Contains(out, "funk") || strings.Contains(out, "lastfm") {
+		t.Fatalf("show artist:\n%s", out)
 	}
 	out = e.ok("top", "tags")
-	for _, want := range []string{"psychedelic", "lastfm", "funk", "lastfm,spotify"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("top tags missing %q:\n%s", want, out)
-		}
+	if !strings.Contains(out, "funk") || !strings.Contains(out, "yours") {
+		t.Fatalf("top tags:\n%s", out)
 	}
 	out = e.ok("profile")
-	if !strings.Contains(out, "## Last.fm tags") || !strings.Contains(out, "psychedelic") {
-		t.Fatalf("profile tags:\n%s", out)
+	if !strings.Contains(out, "## Genres") || !strings.Contains(out, "funk") || strings.Contains(out, "Last.fm") {
+		t.Fatalf("profile genres:\n%s", out)
 	}
-	e.lfm.Lock()
-	e.lfm.FailNext = []int{10}
-	e.lfm.Unlock()
-	r = e.fail("similar", "artist", "bonobo")
-	if r.code != exitAuth || !strings.Contains(r.stderr, "lastfm_api_key") {
-		t.Fatalf("bad key: %s", r.stderr)
+	for _, gone := range []string{"similar", "discover"} {
+		if r := e.fail(gone, "x"); r.code != exitUsage {
+			t.Errorf("%s still runs: %d %s", gone, r.code, r.stderr)
+		}
 	}
 }
 
-func TestSimilarDiscoverResolve(t *testing.T) {
+func TestResolve(t *testing.T) {
 	e := newCLI(t)
 	e.login()
 	e.seedLibrary()
 	e.ok("sync")
-	r := e.fail("similar", "artist", "khruangbin")
-	if r.code != exitAuth || !strings.Contains(r.stderr, "fix: spindle config set lastfm_api_key") {
-		t.Fatalf("similar without key: %s", r.stderr)
-	}
-	e.withLastfm()
-
-	out := e.ok("similar", "artist", fakespotify.ArtistKhruangbin)
-	if !strings.Contains(out, "Men I Trust") || !strings.Contains(out, fakespotify.ArtistBonobo) || !strings.Contains(out, "LIBRARY ID") {
-		t.Fatalf("similar artist:\n%s", out)
-	}
-	out = e.ok("similar", "artist", "khruangbin", "--new")
-	if strings.Contains(out, "Bonobo") || !strings.Contains(out, "Tycho") {
-		t.Fatalf("similar --new:\n%s", out)
-	}
-	if n := e.lfm.CountMethod("artist.getSimilar"); n != 1 {
-		t.Fatalf("similar not cached: %d requests", n)
-	}
-	var sim struct {
-		SeedArtist string `json:"seed_artist"`
-		Note       string `json:"note"`
-		Items      []struct {
-			Artist    string `json:"artist"`
-			InLibrary bool   `json:"in_library"`
-		} `json:"items"`
-		Total int `json:"total"`
-	}
-	e.jsonOK(&sim, "similar", "artist", "Some Unknown Band")
-	if sim.Total != 0 || sim.SeedArtist != "Some Unknown Band" || !strings.Contains(sim.Note, "Last.fm has no similar entries") {
-		t.Fatalf("unknown seed = %+v", sim)
-	}
-	out = e.ok("similar", "track", "Khruangbin - Maria También")
-	if !strings.Contains(out, "Show Me How") || !strings.Contains(out, fakespotify.TrackTexasSun) {
-		t.Fatalf("similar track:\n%s", out)
-	}
-	r = e.fail("similar", "track", "just a title")
-	if !strings.Contains(r.stderr, `fix: spindle similar track "<artist> - <title>"`) {
-		t.Fatalf("track without artist: %s", r.stderr)
-	}
-
-	var disc struct {
-		Seeds []struct {
-			Artist string `json:"artist"`
-		} `json:"seeds"`
-		Items []struct {
-			Artist  string   `json:"artist"`
-			Score   float64  `json:"score"`
-			Seeds   int      `json:"seed_count"`
-			Because []string `json:"because"`
-			Tags    []struct {
-				Tag string `json:"tag"`
-			} `json:"lastfm_tags"`
-		} `json:"items"`
-	}
-	e.jsonOK(&disc, "discover")
-	if len(disc.Seeds) != 2 || len(disc.Items) == 0 {
-		t.Fatalf("discover = %+v", disc)
-	}
-	names := map[string]bool{}
-	for _, c := range disc.Items {
-		names[c.Artist] = true
-	}
-	if names["Bonobo"] || names["Khruangbin"] || names["Leon Bridges"] {
-		t.Fatalf("library artists not filtered: %v", names)
-	}
-	if top := disc.Items[0]; top.Artist != "Tycho" || top.Seeds != 2 || len(top.Tags) == 0 || top.Tags[0].Tag != "chillwave" {
-		t.Fatalf("top candidate = %+v", top)
-	}
-	out = e.ok("discover", "--seed", "Pharoah Sanders", "--no-tags")
-	if !strings.Contains(out, "Alice Coltrane") || strings.Contains(out, "Tycho") {
-		t.Fatalf("discover with seed:\n%s", out)
-	}
-	out = e.ok("discover", "--tracks", "--seed", "Khruangbin - Maria También")
-	if !strings.Contains(out, "Men I Trust - Show Me How") || strings.Contains(out, "Texas Sun") {
-		t.Fatalf("discover tracks:\n%s", out)
-	}
-
-	out = e.ok("resolve", "Khruangbin - Maria También", "Bonobo - Kerala (Live)")
+	out := e.ok("resolve", "Khruangbin - Maria También", "Bonobo - Kerala (Live)")
 	if !strings.Contains(out, "spotify:track:"+fakespotify.TrackMaria) || !strings.Contains(out, "exact") {
 		t.Fatalf("resolve:\n%s", out)
 	}
@@ -1243,7 +1140,7 @@ func TestSimilarDiscoverResolve(t *testing.T) {
 	if n := e.fake.CountRequests("GET /v1/search"); n != 5 {
 		t.Fatalf("search requests = %d (library hits must not search)", n)
 	}
-	r = e.fail("resolve", "Nobody - Nothing At All")
+	r := e.fail("resolve", "Nobody - Nothing At All")
 	if r.code != exitNotFound {
 		t.Fatalf("unresolvable: %d %s", r.code, r.stderr)
 	}
@@ -1700,65 +1597,12 @@ not json
 	}
 }
 
-func TestLastfmNamesSeedsAndBackoff(t *testing.T) {
+func TestSyncAndResolveDuringBackoff(t *testing.T) {
 	e := newCLI(t)
 	e.login()
 	e.seedLibrary()
 	e.ok("sync")
-	e.withLastfm()
-
-	var sim struct {
-		SeedArtist string `json:"seed_artist"`
-		Note       string `json:"note"`
-	}
-	e.jsonOK(&sim, "similar", "artist", "Leon")
-	if sim.SeedArtist != "Leon" {
-		t.Fatalf("partial name was swapped for a library artist: %+v", sim)
-	}
-	e.jsonOK(&sim, "similar", "artist", "men", "i", "trust")
-	if sim.SeedArtist != "men i trust" {
-		t.Fatalf("unquoted words: %+v", sim)
-	}
-	r := e.fail("similar", "artist", "spotify:artist:0000000000000000000000")
-	if r.code != exitNotFound || !strings.Contains(r.stderr, "IDs and URIs only work") {
-		t.Fatalf("unknown URI: %d %s", r.code, r.stderr)
-	}
-	if out := e.ok("similar", "artist", "khruangbin", "--new"); strings.Contains(out, "--new to hide") {
-		t.Fatalf("hint repeats --new:\n%s", out)
-	}
-
-	var disc struct {
-		Seeds []struct {
-			Artist  string `json:"artist"`
-			Similar int    `json:"similar"`
-		} `json:"seeds"`
-		Note  string `json:"note"`
-		Items []struct {
-			Artist string `json:"artist"`
-		} `json:"items"`
-	}
-	e.jsonOK(&disc, "discover", "--seed", "Khruangbin", "--seed", "Men I Trust", "--no-tags")
-	for _, c := range disc.Items {
-		if c.Artist == "Men I Trust" || c.Artist == "Khruangbin" {
-			t.Fatalf("seed listed as a candidate: %+v", disc.Items)
-		}
-	}
-	e.jsonOK(&disc, "discover", "--seed", "Totally Unknown Band", "--no-tags")
-	if len(disc.Items) != 0 || disc.Seeds[0].Similar != 0 || !strings.Contains(disc.Note, "Last.fm has nothing similar to Totally Unknown Band") {
-		t.Fatalf("unknown seed = %+v", disc)
-	}
-	if r := e.fail("discover", "--known-artists"); r.code != exitUsage {
-		t.Fatalf("--known-artists without --tracks: %d", r.code)
-	}
-	if r := e.fail("discover", "--default-seeds", "0"); r.code != exitUsage {
-		t.Fatalf("--default-seeds 0: %d", r.code)
-	}
-	if r := e.fail("sync", "--tag-lookups", "-1"); r.code != exitUsage {
-		t.Fatalf("negative --tag-lookups: %d", r.code)
-	}
-
-	// A rate-limit back-off stops Spotify calls, but the Last.fm tags step
-	// runs.
+	// A rate-limit back-off stops every Spotify call.
 	e.fake.Queue("GET", "/v1/me/player/recently-played", fakespotify.Response{Status: 429, Body: rateLimit429, Header: map[string]string{"Retry-After": "7200"}})
 	if r := e.fail("sync"); r.code != exitRateLimit {
 		t.Fatalf("quota: %d %s", r.code, r.stderr)
@@ -1767,16 +1611,9 @@ func TestLastfmNamesSeedsAndBackoff(t *testing.T) {
 	var res struct {
 		Steps []syncer.StepResult `json:"steps"`
 	}
-	r = e.fail("sync", "--json")
-	if r.code != exitRateLimit || json.Unmarshal([]byte(r.stdout), &res) != nil || len(res.Steps) != 1 || res.Steps[0].Step != "tags" {
+	r := e.fail("sync", "--json")
+	if r.code != exitRateLimit || json.Unmarshal([]byte(r.stdout), &res) != nil || len(res.Steps) != 0 || len(e.fake.RequestLog()) != before {
 		t.Fatalf("sync during back-off: %d %s %s", r.code, r.stdout, r.stderr)
-	}
-	e.ok("sync", "--only", "tags", "--force")
-	if len(e.fake.RequestLog()) != before {
-		t.Fatal("Spotify called during the back-off")
-	}
-	if r := e.fail("sync"); r.code != exitRateLimit {
-		t.Fatalf("tags-only --force cleared the back-off: %d", r.code)
 	}
 
 	// resolve respects the back-off too, but still answers from the library.
@@ -1793,24 +1630,22 @@ func TestLastfmNamesSeedsAndBackoff(t *testing.T) {
 	}
 }
 
-func TestTagsStepWithoutSpotifyLogin(t *testing.T) {
+func TestSyncWithoutSpotifyLoginStillBacksUp(t *testing.T) {
 	e := newCLI(t)
 	e.login()
 	e.seedLibrary()
 	e.ok("sync", "--only", "library")
 	e.ok("auth", "logout")
-	e.withLastfm()
 	var res struct {
-		Steps []syncer.StepResult `json:"steps"`
+		Steps  []syncer.StepResult `json:"steps"`
+		Backup struct {
+			Made bool `json:"made"`
+		} `json:"backup"`
 	}
-	// The scheduled job keeps tagging while the login has expired.
-	r := e.fail("sync", "--json", "--quiet", "--backup", "--tag-lookups", "1")
-	if r.code != exitAuth || json.Unmarshal([]byte(r.stdout), &res) != nil || len(res.Steps) != 1 || res.Steps[0].Counts["artist_tags_fetched"] != 1 {
+	// The scheduled job keeps backing up while the login has expired.
+	r := e.fail("sync", "--json", "--quiet", "--backup")
+	if r.code != exitAuth || json.Unmarshal([]byte(r.stdout), &res) != nil || len(res.Steps) != 0 || !res.Backup.Made {
 		t.Fatalf("logged-out sync: %d %s %s", r.code, r.stdout, r.stderr)
-	}
-	e.jsonOK(&res, "sync", "--only", "tags")
-	if len(res.Steps) != 1 || res.Steps[0].Counts["artist_tags_fetched"] == 0 {
-		t.Fatalf("tags without login = %+v", res.Steps)
 	}
 }
 

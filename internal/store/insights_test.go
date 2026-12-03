@@ -271,3 +271,56 @@ func TestProfileArtistLookupGaps(t *testing.T) {
 		t.Fatalf("genres empty: %v", p.Gaps)
 	}
 }
+
+func TestGenresMergeYourTagsAndSpotify(t *testing.T) {
+	ctx := context.Background()
+	db := openTemp(t)
+	seed(t, db)
+	exec(t, db, `UPDATE artists SET genres = '["Funk"]' WHERE id = ?`, fakespotify.ArtistKhruangbin)
+	exec(t, db, `INSERT INTO top_items (kind, range, rank, item_id, captured_at) VALUES ('artist', 'medium_term', 1, ?, 'a')`, fakespotify.ArtistKhruangbin)
+	recordCaptures(t, db)
+	tags, err := store.LookupTags(ctx, db, []string{"funk", "soul"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	khruangbin := store.Subject{Type: "artist", ID: fakespotify.ArtistKhruangbin, Name: "Khruangbin"}
+	if _, err := store.ApplyTags(ctx, db, []store.Subject{khruangbin}, tags, "add", "test"); err != nil {
+		t.Fatal(err)
+	}
+	// A mood tag is not a genre.
+	mood, err := store.LookupTags(ctx, db, []string{"warm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyTags(ctx, db, []store.Subject{khruangbin}, mood, "add", "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	top, err := store.TopTags(ctx, db, "medium_term", 0, "")
+	if err != nil || len(top.Items) != 2 {
+		t.Fatalf("top tags = %+v, %v", top, err)
+	}
+	for _, tg := range top.Items {
+		want := map[string]string{"funk": "yours,spotify", "soul": "yours"}[tg.Tag]
+		if tg.Score != 1 || strings.Join(tg.Sources, ",") != want {
+			t.Errorf("%s = %+v, want score 1 from %s (counted once)", tg.Tag, tg, want)
+		}
+	}
+
+	// Texas Sun is the liked song; its artists are Khruangbin and Leon Bridges.
+	p, err := store.BuildProfile(ctx, db, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, it := range p.Genres.Items {
+		got[it.Name] = *it.Count
+	}
+	if p.Genres.Total != 2 || got["funk"] != 1 || got["soul"] != 1 {
+		t.Fatalf("profile genres = %+v", p.Genres)
+	}
+	items, err := store.TopItems(ctx, db, "artist", "medium_term", 0, "")
+	if err != nil || len(items.Items) != 1 || items.Items[0].Detail != "funk, soul" {
+		t.Fatalf("top artist detail = %+v, %v", items, err)
+	}
+}

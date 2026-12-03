@@ -11,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/michaelyang12/spindle/internal/fsutil"
-	"github.com/michaelyang12/spindle/internal/lastfm"
 	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
@@ -29,38 +28,26 @@ var lockWait = 3 * time.Second
 type syncOptions struct {
 	// explicit: steps named with --only run even when not due.
 	full, force, quiet, explicit bool
-	lookups, tagLookups          int
-	lastfm                       *lastfm.Client
-}
-
-// spotifySteps reports whether any step calls Spotify (all but tags).
-func spotifySteps(steps []string) bool {
-	return slices.ContainsFunc(steps, func(s string) bool { return s != "tags" })
+	lookups                      int
 }
 
 // runSync runs the steps, filling out["steps"]. While an app-wide back-off
-// (a rate limit) lasts, unless forced, only the Last.fm tags step runs and
-// the back-off is returned as the error; a quota back-off only skips the
-// steps reading from its bucket. client may be nil when only tags run.
+// (a rate limit) lasts, unless forced, nothing runs and the back-off is
+// returned as the error; a quota back-off only skips the steps reading from
+// its bucket.
 func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, steps []string, progress *syncProgress, out map[string]any, o syncOptions) error {
 	ctx := cmd.Context()
-	var backoff error
 	if b, ok, err := syncer.BackedOff(ctx, db); err != nil {
 		return err
-	} else if ok && !o.force && spotifySteps(steps) {
-		backoff = &cliError{
+	} else if ok && !o.force {
+		return &cliError{
 			err:  fmt.Errorf("not calling Spotify until %s (%s)", b.Until.Local().Format("2006-01-02 15:04"), b.Reason),
 			fix:  "spindle sync --force",
 			note: "Spotify asked spindle to back off; --force ignores that and may spend more quota",
 			code: exitRateLimit,
 		}
-		if !slices.Contains(steps, "tags") {
-			return backoff
-		}
-		steps = []string{"tags"}
-		client = nil
 	}
-	if progress != nil && client != nil {
+	if progress != nil {
 		client.OnWait = func(d time.Duration, reason string) {
 			fmt.Fprintf(progress, "%s %s; waiting %s\n", a.errColor.yellow("note:"), reason, d.Round(time.Second))
 		}
@@ -73,8 +60,6 @@ func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, 
 		Explicit:           o.explicit,
 		ArtistLookups:      o.lookups,
 		ForceArtistLookups: cmd.Flags().Changed("artist-lookups"),
-		LastFM:             o.lastfm,
-		TagLookups:         o.tagLookups,
 	}
 	if progress != nil {
 		s.Log, s.OnStart, s.OnDone = progress, progress.begin, progress.end
@@ -84,9 +69,6 @@ func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, 
 	if be := (*syncer.BackedOffError)(nil); errors.As(runErr, &be) {
 		runErr = errors.Join(runErr, &cliError{err: errors.New("Spotify asked spindle to back off"), fix: "spindle sync --force",
 			note: "--force ignores that and may spend more quota", code: exitRateLimit})
-	}
-	if backoff != nil {
-		runErr = errors.Join(backoff, runErr)
 	}
 	if o.quiet && !a.jsonOut {
 		for _, r := range results {
@@ -109,7 +91,7 @@ func rotateLog(path string, max int64) {
 func (a *app) syncCmd() *cobra.Command {
 	var only []string
 	var full, quiet, force, backup bool
-	var lookups, tagLookups int
+	var lookups int
 	cmd := &cobra.Command{
 		Use:   "sync",
 		Short: "Copy your Spotify library into the local database",
@@ -117,17 +99,13 @@ func (a *app) syncCmd() *cobra.Command {
 playlists are re-read only when their snapshot changed, and top items are
 captured at most every 20 hours. Plays are read every run (Spotify keeps only
 the last 50); saved items and playlists at most every 12 hours, unless named
-with --only or with --full. The tags step looks up Last.fm tags for
-artists and tracks not yet tagged (a few hundred per run; needs a Last.fm API
-key). --full re-reads and rewrites everything and removes what Spotify no
+with --only or with --full. --full re-reads and rewrites everything and removes what Spotify no
 longer lists.
 
 After Spotify rate-limits, sync refuses to call it again until the requested
-time has passed (override with --force); in the meantime only the Last.fm
-tags step runs, and sync still exits 75. A used-up quota pauses only the
-steps reading from that quota bucket (playlists, library, plays, top, or
-catalog for artist lookups); the rest still run. The tags
-step alone (--only tags) needs no Spotify login.
+time has passed (override with --force) and exits 75. A used-up quota pauses
+only the steps reading from that quota bucket (playlists, library, plays,
+top, or catalog for artist lookups); the rest still run.
 
 --backup also copies the database to the backups directory once a day,
 keeping the last 7; the scheduled job (spindle schedule install) uses it.
@@ -140,8 +118,8 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 			if err != nil {
 				return usageError(cmd, err)
 			}
-			if lookups < 0 || tagLookups < 0 {
-				return usageError(cmd, errors.New("--artist-lookups and --tag-lookups must be 0 or more"))
+			if lookups < 0 {
+				return usageError(cmd, errors.New("--artist-lookups must be 0 or more"))
 			}
 			if quiet {
 				a.logStamp = time.Now().Format(time.RFC3339) + " "
@@ -160,47 +138,26 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 				return err
 			}
 			defer unlock()
-			// Without a Spotify login the run fails, but the Last.fm tags
-			// step and the daily backup of an existing database still run.
-			var client *spotify.Client
-			var clientErr error
-			if spotifySteps(steps) {
-				client, clientErr = a.spotifyClient()
-			}
-			lf, err := a.lastfmClient()
-			if errors.Is(err, lastfm.ErrNoKey) && (len(only) == 0 || !slices.Contains(steps, "tags")) {
-				lf, err = nil, nil
-			}
-			if err != nil {
-				return err
-			}
+			// Without a Spotify login the run fails, but the daily backup of
+			// an existing database still runs.
+			client, clientErr := a.spotifyClient()
 			var db *store.DB
-			switch {
-			case clientErr != nil:
+			if clientErr != nil {
 				if db, err = a.existingDB(); err != nil {
 					return clientErr
 				}
-			case client == nil:
-				if db, err = a.existingDB(); err != nil {
-					return err
-				}
-			default:
-				if db, err = a.openDB(); err != nil {
-					return err
-				}
+			} else if db, err = a.openDB(); err != nil {
+				return err
 			}
 			var progress *syncProgress
 			if !quiet && !a.jsonOut {
 				progress = &syncProgress{w: a.stderr, s: a.errColor, live: isTerminal(a.stderr)}
 			}
 			out := map[string]any{"steps": []syncer.StepResult{}}
-			opts := syncOptions{full: full, force: force, quiet: quiet, explicit: len(only) > 0, lookups: lookups, lastfm: lf, tagLookups: tagLookups}
+			opts := syncOptions{full: full, force: force, quiet: quiet, explicit: len(only) > 0, lookups: lookups}
 			runErr := clientErr
-			switch {
-			case clientErr == nil:
+			if clientErr == nil {
 				runErr = a.runSync(cmd, db, client, steps, progress, out, opts)
-			case lf != nil && slices.Contains(steps, "tags"):
-				runErr = errors.Join(clientErr, a.runSync(cmd, db, nil, []string{"tags"}, progress, out, opts))
 			}
 			if backup {
 				res, err := db.Backup(ctx, a.paths.BackupDir(), time.Now(), backupsKept)
@@ -227,7 +184,6 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 	cmd.Flags().BoolVar(&backup, "backup", false, "also make today's database backup if it does not exist yet (keeps 7)")
 	cmd.Flags().IntVar(&lookups, "artist-lookups", syncer.DefaultArtistLookups,
 		"max GET /artists/{id} calls this run (0 to skip; setting it also forces lookups when Spotify seems to return no genres)")
-	cmd.Flags().IntVar(&tagLookups, "tag-lookups", syncer.DefaultTagLookups, "max Last.fm tag lookups this run (artists first, then tracks)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "print only timestamped warnings and errors, for the scheduled job's log")
 	cmd.RegisterFlagCompletionFunc("only", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 		return slices.Clone(syncer.Steps), cobra.ShellCompDirectiveNoFileComp

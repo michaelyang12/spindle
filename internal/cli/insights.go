@@ -102,10 +102,7 @@ func writeProfile(w io.Writer, s style, p *store.Profile) {
 	section("Your notes (newest first)", p.Notes, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s: %s (%s)", it.Detail, it.Name, localDate(it.NotedAt))
 	})
-	section("Last.fm tags (liked songs, weighted)", p.Tags, func(it store.ProfileItem) string {
-		return fmt.Sprintf("- %s (%.1f)", it.Name, it.Score)
-	})
-	section("Spotify genres (liked songs)", p.Genres, func(it store.ProfileItem) string {
+	section("Genres (liked songs; your genre tags and Spotify genres)", p.Genres, func(it store.ProfileItem) string {
 		return fmt.Sprintf("- %s (%d)", it.Name, *it.Count)
 	})
 	section("Decades (liked songs)", p.Decades, func(it store.ProfileItem) string {
@@ -176,7 +173,8 @@ func (a *app) topCmd() *cobra.Command {
 		Long: `Shows the latest capture of Spotify's top items. --range is short (~4 weeks),
 medium (~6 months, the default) or long (~1 year). MOVE compares with the
 previous capture: +3 means up three places, new means not in it. For artists,
-detail is their top three Last.fm tags, or Spotify genres when they have none.`,
+detail is up to three genre tags recorded on them, or Spotify genres when
+they have none.`,
 	}
 	cmd.PersistentFlags().StringVar(&rng, "range", "medium", "time range: short, medium or long")
 	cmd.PersistentFlags().IntVar(&limit, "limit", defaultLimit, "maximum rows to show (0 for all)")
@@ -235,12 +233,13 @@ detail is their top three Last.fm tags, or Spotify genres when they have none.`,
 	}
 	cmd.AddCommand(&cobra.Command{
 		Use:   "tags",
-		Short: "Tags (Last.fm) and genres (Spotify) of your top artists, weighted by rank",
-		Long: `Scores each tag over your top artists: an artist at rank r adds
-(51 - r) / 50 times the tag's weight, which is the Last.fm tag count / 100
-(0-1) or 1 for a Spotify genre (the larger when both name the tag). Scores
-compare tags within one range; they have no fixed maximum. sources says
-where a tag came from.`,
+		Short: "Genres of your top artists, weighted by rank",
+		Long: `Scores each genre over your top artists: an artist at rank r adds
+(51 - r) / 50 for each genre tag recorded on it (spindle tag) and each
+Spotify genre, counting a genre once when both name it. Scores compare
+genres within one range; they have no fixed maximum. sources says where a
+genre came from: yours (your genre tags), spotify, or both. Spotify returns
+no genres in development mode, so genres usually come from your tags.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			r, err := parseRange(cmd, rng)
@@ -262,7 +261,7 @@ where a tag came from.`,
 			case tags.Artists == 0:
 				tags.Note = fmt.Sprintf("Spotify returned no top artists for the %s (checked %s)", rangeLabels[r], localTime(tags.CapturedAt))
 			case tags.Total == 0:
-				tags.Note = "your top artists have no Last.fm tags or Spotify genres stored: run spindle sync --only tags (needs lastfm_api_key); Spotify may return no genres in development mode"
+				tags.Note = "your top artists have no genre tags or Spotify genres: tag them (spindle vocab ls, then spindle tag apply); Spotify returns no genres in development mode"
 			}
 			if a.jsonOut {
 				return a.writeJSON(tags)

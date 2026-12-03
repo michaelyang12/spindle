@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -48,5 +51,49 @@ func TestTableRebuildMigrationKeepsChildren(t *testing.T) {
 	bad := migration{version: len(ms) + 3, name: "bad", sql: `INSERT INTO playlist_items (playlist_id, position, uri) VALUES ('nope', 0, 'u')`}
 	if err := migrateWith(ctx, db.DB, append(ms, fixture, rebuild, bad)); err == nil {
 		t.Fatal("migration breaking foreign keys was committed")
+	}
+}
+
+// Migration 10 drops the Last.fm tables, view and sync step results.
+func TestDropLastfmMigration(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", dsn(filepath.Join(t.TempDir(), "spindle.db"), "_pragma=foreign_keys(1)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ms, err := migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(ms, func(m migration) bool { return strings.Contains(m.name, "drop_lastfm") })
+	if i < 0 {
+		t.Fatal("no drop_lastfm migration")
+	}
+	if err := migrateWith(ctx, db, ms[:i]); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO artist_tags (artist_key, tag, count, rank) VALUES ('khruangbin', 'funk', 100, 1)`,
+		`INSERT INTO similar_cache (kind, seed_key, rank, artist, match) VALUES ('artist', 'khruangbin', 1, 'Tycho', 0.5)`,
+		`INSERT INTO lastfm_fetches (method, key, fetched_at, status) VALUES ('artist.getTopTags', 'khruangbin', 'now', 'ok')`,
+		`INSERT INTO sync_state (key, value, updated_at) VALUES ('step.tags.last_run', '{}', 'now'), ('step.plays.last_run', '{}', 'now')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := migrateWith(ctx, db, ms); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name IN ('artist_tags', 'track_tags', 'similar_cache', 'lastfm_fetches', 'artist_tag_map')`).Scan(&left)
+	if left != 0 {
+		t.Fatalf("%d Last.fm tables or views left", left)
+	}
+	var keys string
+	db.QueryRow(`SELECT group_concat(key) FROM sync_state WHERE key LIKE 'step.%'`).Scan(&keys)
+	if keys != "step.plays.last_run" {
+		t.Fatalf("sync_state step keys = %q", keys)
 	}
 }

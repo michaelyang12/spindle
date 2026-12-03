@@ -1,7 +1,7 @@
 # spindle
 
-spindle copies your Spotify library into a local SQLite database, adds Last.fm
-data, records judgments about your music, and edits opted-in playlists through
+spindle copies your Spotify library into a local SQLite database, records
+judgments about your music, and edits opted-in playlists through
 reviewed plan files. It is built to be driven by an agent such as Claude: every
 command prints a compact table by default and JSON with `--json`.
 
@@ -43,32 +43,13 @@ Spotify Premium.
    spindle auth login
    ```
 
-4. Add a Last.fm API key. Last.fm supplies genre tags (Spotify returns no
-   genres to development-mode apps) and the similar artists and tracks behind
-   `similar` and `discover`. Get a free key at
-   https://www.last.fm/api/account/create (only the application name is
-   required; leave the callback URL empty), then:
-
-   ```sh
-   spindle config set lastfm_api_key <API key>
-   ```
-
-   The key can also come from the `SPINDLE_LASTFM_API_KEY` environment
-   variable. Without a key, sync skips the tags step (`profile` says so),
-   and `similar` and `discover` exit 4 naming the fix.
-
-5. Sync:
+4. Sync:
 
    ```sh
    spindle sync
    ```
 
-   Each run tags up to 300 artists and tracks through Last.fm (about 5
-   requests a second). For a faster first backfill of a large library, run
-   `spindle sync --only tags --tag-lookups 2000` once; the tags step needs
-   no Spotify login and runs even while Spotify asks spindle to back off.
-
-6. Keep it current (macOS): an hourly launchd job runs
+5. Keep it current (macOS): an hourly launchd job runs
    `spindle sync --quiet --backup`. Spotify only exposes your last 50 plays,
    so play history depends on syncing regularly. Each run reads plays (one
    request); saved items and playlists are re-read at most every 12 hours,
@@ -92,7 +73,7 @@ Spotify Premium.
 
 spindle is designed to be driven by an agent. `AGENTS.md` holds the rules
 (what to ask the user first) and the playbooks (set up, describe your taste,
-build and reorganise playlists, undo, tag tracks, discover); the binary
+build and reorganise playlists, undo, tag tracks, find new music); the binary
 carries the same text, without the section for contributors:
 
 ```sh
@@ -160,28 +141,17 @@ older readers.
 top-item ranks and recent plays; `spindle schema track_affinity` shows the
 weights. `spindle sql` opens the database read-only.
 
-## Discovery
+## New music
+
+spindle does not recommend music: Spotify closed its recommendation and
+related-artist endpoints to new apps. The agent picks new songs (from what it
+knows, web search, your profile and notes), and `resolve` turns each pick
+into a Spotify track for a plan:
 
 ```sh
-spindle similar artist khruangbin          # Last.fm similar artists, marked if in your library
-spindle similar track "Khruangbin - Maria También"
-spindle discover                           # new artists, seeded from your top artists
-spindle discover --tracks --seed "Bonobo - Kerala"
 spindle resolve "Men I Trust - Show Me How" # library first, then Spotify search, with match quality
 ```
 
-Last.fm answers are cached in the database (similar lists for 30 days, tags
-for 180), so repeating `similar` or `discover` costs no requests; `--refresh`
-fetches the similar lists and candidate tags again.
-
-- Names: a library ID, URI or URL, or a name. A name that matches a library
-  artist (case and accents aside) uses the library spelling; any other name
-  goes to Last.fm as written. IDs only work for what is in your library.
-- `discover` score: for each candidate, the sum over seeds of seed weight x
-  Last.fm match (0-1), so candidates several seeds point at rank first; it
-  has no fixed maximum. Default seeds (your top artists or tracks) are
-  weighted by rank; `--seed` values weigh 1. Seeds are never candidates.
-  Tags for the shown candidates cost at most 50 Last.fm lookups per run.
 - `resolve` quality: `exact` means the title, an artist and version words
   (live, remix, acoustic, ...) all match; `close` means the same title in
   another version, or a query without an artist; `weak` means only Spotify's
@@ -194,7 +164,9 @@ fetches the similar lists and candidate tags again.
 
 Tags come from a fixed vocabulary of moods (the feeling), energy levels (the
 intensity, ranked low < mid < high < peak, one per subject), contexts (when
-to play it) and genres (broad buckets; Last.fm tags give the detail).
+to play it) and genres (broad buckets). Spotify returns no genres to
+development-mode apps, so genre tags are where `profile` and `top tags` get
+genres.
 Aliases such as `chill` map to `calm`. Every tag added or removed is kept as
 an append-only judgment with its reason; notes are kept the same way.
 
@@ -362,7 +334,7 @@ refused batch or plan (each with `where`, `error` and its own `fix`).
 | 3 | not found, or a name matched more than one thing, or no database yet (`spindle sync`) |
 | 4 | configuration or login needed, or the account is not allowed |
 | 69 | not available on this platform (`schedule install` on Linux) |
-| 75 | try again later: Spotify asked spindle to back off (the error says until when), Last.fm is rate limiting or down, another sync or apply is running, or `plan check` found Spotify still showing a playlist as it was before the last apply |
+| 75 | try again later: Spotify asked spindle to back off (the error says until when), another sync or apply is running, or `plan check` found Spotify still showing a playlist as it was before the last apply |
 
 After a 429 from Spotify, spindle records the back-off until the time
 Spotify gave. A rate limit pauses every command that would call Spotify
@@ -397,8 +369,8 @@ changed, plan check and apply read many playlists from the playlist list
 go build ./... && go vet ./... && go test ./...
 ```
 
-Tests run against a fake Spotify server (`internal/fakespotify`) and a fake
-Last.fm; none call the live APIs. Migrations are embedded and append-only.
+Tests run against a fake Spotify server (`internal/fakespotify`); none call
+the live API. Migrations are embedded and append-only.
 
 Releases use GoReleaser (`.goreleaser.yaml`): macOS and Linux binaries for
 amd64 and arm64, and a cask in the `michaelyang12/homebrew-tap` repository.

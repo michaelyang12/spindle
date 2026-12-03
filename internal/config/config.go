@@ -49,20 +49,17 @@ func (p Paths) LogFile() string    { return filepath.Join(p.DataDir, "sync.log")
 
 type Config struct {
 	ClientID     string `json:"client_id,omitempty"`
-	LastfmAPIKey string `json:"lastfm_api_key,omitempty"`
 	RedirectPort int    `json:"redirect_port,omitempty"`
 }
 
 type Key struct {
-	Name   string
-	Env    string
-	Secret bool
-	Help   string
+	Name string
+	Env  string
+	Help string
 }
 
 var Keys = []Key{
 	{Name: "client_id", Env: "SPINDLE_CLIENT_ID", Help: "Client ID of your Spotify developer app"},
-	{Name: "lastfm_api_key", Env: "SPINDLE_LASTFM_API_KEY", Secret: true, Help: "Last.fm API key, used for tags and discovery"},
 	{Name: "redirect_port", Env: "SPINDLE_REDIRECT_PORT", Help: fmt.Sprintf("Port for the login callback http://127.0.0.1:<port>/callback (default %d)", DefaultRedirectPort)},
 }
 
@@ -133,8 +130,6 @@ func (c Config) Get(name string) (string, error) {
 	switch name {
 	case "client_id":
 		return c.ClientID, nil
-	case "lastfm_api_key":
-		return c.LastfmAPIKey, nil
 	case "redirect_port":
 		if c.RedirectPort == 0 {
 			return "", nil
@@ -149,8 +144,6 @@ func (c *Config) Set(name, value string) error {
 	switch name {
 	case "client_id":
 		c.ClientID = value
-	case "lastfm_api_key":
-		c.LastfmAPIKey = value
 	case "redirect_port":
 		if value == "" {
 			c.RedirectPort = 0

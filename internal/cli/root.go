@@ -20,7 +20,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/michaelyang12/spindle/internal/config"
-	"github.com/michaelyang12/spindle/internal/lastfm"
 	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
@@ -47,8 +46,6 @@ type app struct {
 
 	spotifyAPI      string
 	spotifyAccounts string
-	lastfmAPI       string
-	lastfmInterval  time.Duration
 	httpClient      *http.Client
 	spotifySleep    func(context.Context, time.Duration) error
 	openBrowser     func(string) error
@@ -73,17 +70,16 @@ func defaultApp() (*app, error) {
 		return nil, err
 	}
 	return &app{
-		paths:          paths,
-		stdout:         os.Stdout,
-		stderr:         os.Stderr,
-		openBrowser:    openBrowser,
-		goos:           runtime.GOOS,
-		lastfmInterval: lastfm.DefaultMinInterval,
-		executable:     os.Executable,
-		newLaunchd:     schedule.NewLaunchd,
-		color:          style{colorFor(os.Stdout, os.Getenv)},
-		errColor:       style{colorFor(os.Stderr, os.Getenv)},
-		width:          widthOf(os.Stdout),
+		paths:       paths,
+		stdout:      os.Stdout,
+		stderr:      os.Stderr,
+		openBrowser: openBrowser,
+		goos:        runtime.GOOS,
+		executable:  os.Executable,
+		newLaunchd:  schedule.NewLaunchd,
+		color:       style{colorFor(os.Stdout, os.Getenv)},
+		errColor:    style{colorFor(os.Stderr, os.Getenv)},
+		width:       widthOf(os.Stdout),
 	}, nil
 }
 
@@ -220,8 +216,8 @@ func (a *app) rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "spindle",
 		Short: "Your Spotify library in SQLite, for taste analysis and safe playlist building",
-		Long: `spindle copies your Spotify library into a local SQLite database, adds Last.fm
-data, records judgments about your music, and edits opted-in playlists through
+		Long: `spindle copies your Spotify library into a local SQLite database,
+records judgments about your music, and edits opted-in playlists through
 reviewed plan files.
 
 Start with: spindle config set client_id <id>, spindle auth login, spindle sync.
@@ -240,8 +236,6 @@ Agents: spindle help agents.`,
 		a.profileCmd(),
 		a.topCmd(),
 		a.findCmd(),
-		a.similarCmd(),
-		a.discoverCmd(),
 		a.resolveCmd(),
 		a.tagCmd(),
 		a.noteCmd(),
@@ -322,25 +316,6 @@ func (a *app) spotifyClient() (*spotify.Client, error) {
 		Tokens:  &spotify.TokenStore{Path: a.paths.TokenFile(), Auth: a.auth(cfg)},
 		Sleep:   a.spotifySleep,
 	}, nil
-}
-
-// lastfmClient returns a Last.fm client, or lastfm.ErrNoKey when no API key
-// is configured.
-func (a *app) lastfmClient() (*lastfm.Client, error) {
-	cfg, err := a.config()
-	if err != nil {
-		return nil, err
-	}
-	if cfg.LastfmAPIKey == "" {
-		return nil, lastfm.ErrNoKey
-	}
-	c := lastfm.New(cfg.LastfmAPIKey)
-	c.HTTP = a.httpClient
-	c.MinInterval = a.lastfmInterval
-	if a.lastfmAPI != "" {
-		c.BaseURL = a.lastfmAPI
-	}
-	return c, nil
 }
 
 func openBrowser(url string) error {

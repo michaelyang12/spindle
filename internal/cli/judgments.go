@@ -30,8 +30,8 @@ for example from spindle sql --raw "SELECT 'track:' || id FROM ...".`
 
 const vocabHelp = `Kinds: mood is the feeling (warm, dark), energy the intensity on one
 scale (low < mid < high < peak; one per subject, so adding one replaces the
-last), context when to play it (focus, dinner), genre a broad bucket (Last.fm
-tags already give detailed genres). Tags are not inherited: an artist's tag
+last), context when to play it (focus, dinner), genre a broad bucket (spindle
+profile and top tags count genres from these). Tags are not inherited: an artist's tag
 does not apply to its tracks. "-" and "_" read as spaces (late-night is late
 night); quote multi-word tags and r&b in the shell.`
 

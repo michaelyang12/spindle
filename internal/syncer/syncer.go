@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/michaelyang12/spindle/internal/lastfm"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 )
@@ -19,7 +18,7 @@ import (
 // Steps lists the sync steps in the order they run. plays goes first: it is
 // one request, and the only data Spotify forgets (after 50 plays), so a rate
 // limit hit later in the run must not cost it.
-var Steps = []string{"plays", "library", "playlists", "top", "tags"}
+var Steps = []string{"plays", "library", "playlists", "top"}
 
 // stepKeys lists every count a step reports, so its JSON always has them.
 var stepKeys = map[string][]string{
@@ -28,7 +27,6 @@ var stepKeys = map[string][]string{
 	"playlists": {"playlists", "playlists_updated", "playlists_removed", "playlist_errors", "artist_lookups", "artist_lookups_skipped", "artists_pending"},
 	"plays":     {"plays", "plays_added", "plays_maybe_missed", "artist_lookups", "artist_lookups_skipped", "artists_pending"},
 	"top":       {"top_captures", "top_skipped", "artist_lookups", "artist_lookups_skipped", "artists_pending"},
-	"tags":      {"artist_tags_fetched", "track_tags_fetched", "tags_not_found", "tag_errors", "artists_untagged", "tracks_untagged", "lastfm_requests", "tags_skipped"},
 }
 
 const DefaultArtistLookups = store.DefaultArtistLookups
@@ -58,11 +56,6 @@ type Syncer struct {
 	// ForceArtistLookups keeps looking artists up even when Spotify appears
 	// to return no genres at all.
 	ForceArtistLookups bool
-	// LastFM fetches tags in the tags step; nil skips it with a warning.
-	LastFM *lastfm.Client
-	// TagLookups caps Last.fm tag lookups per run (artists first, then
-	// tracks).
-	TagLookups int
 
 	lookupsDone int
 	// blocked marks buckets Spotify reported used up during this run;
@@ -151,16 +144,16 @@ var stepEvery = map[string]time.Duration{"library": LibraryEvery, "playlists": P
 // still runs. A rate limit stops the Spotify steps; a quota error stops only
 // the steps reading from that quota bucket. Either is recorded, and later
 // runs skip what it blocks until then (unless Force). Steps not due yet
-// (stepEvery) are skipped unless Full or Explicit. After a login error only
-// the Last.fm tags step runs. API may be nil when only the tags step runs.
+// (stepEvery) are skipped unless Full or Explicit. A login error stops the
+// run.
 func (s *Syncer) Run(ctx context.Context, steps []string) ([]StepResult, error) {
 	var results []StepResult
 	var errs []error
 	stopped := false
 	s.lookupsDone, s.blocked, s.recorded = 0, map[string]bool{}, nil
 	for _, name := range steps {
-		if stopped && name != "tags" {
-			continue
+		if stopped {
+			break
 		}
 		if why, off, err := s.skip(ctx, name); err != nil {
 			errs = append(errs, err)
@@ -359,8 +352,6 @@ func (s *Syncer) runStep(ctx context.Context, name string, st *step) error {
 			return err
 		}
 		return s.lookupArtists(ctx, st)
-	case "tags":
-		return s.syncTags(ctx, st)
 	}
 	return fmt.Errorf("unknown step %q", name)
 }

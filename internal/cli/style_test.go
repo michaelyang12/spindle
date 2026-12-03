@@ -101,7 +101,7 @@ func TestTableOnTerminal(t *testing.T) {
 	a, out := tableApp(48, true)
 	a.printTable([]string{"STEP", "RESULT", "COUNTS"}, [][]string{
 		{"library", "ok", "4 liked songs (+4 new), 1 saved album (+1 new), 1 followed artist"},
-		{"tags", "error: Last.fm is down", "nothing"},
+		{"top", "error: Spotify is down", "nothing"},
 	})
 	got := out.String()
 	if !strings.Contains(got, "\x1b[1mSTEP\x1b[0m") || !strings.Contains(got, "\x1b[32mok\x1b[0m") || !strings.Contains(got, "\x1b[31merror:") {
@@ -126,7 +126,6 @@ func TestCountsText(t *testing.T) {
 	}{
 		{"library", map[string]int{"tracks": 4, "tracks_added": 4, "tracks_removed": 1, "albums": 1, "followed": 1, "artist_lookups": 1}, "4 liked songs (+4 new, -1 removed), 1 saved album, 1 followed artist, 1 artist looked up"},
 		{"playlists", map[string]int{"playlists": 2, "playlists_updated": 1}, "2 playlists (1 updated)"},
-		{"tags", map[string]int{"tags_skipped": 1}, "skipped: no Last.fm key"},
 		{"top", map[string]int{"top_skipped": 1, "brand_new": 2}, "checked within the last 20h, 2 brand new"},
 		{"plays", map[string]int{}, ""},
 	} {
@@ -149,9 +148,9 @@ func TestSyncProgressLive(t *testing.T) {
 	}
 	var plain bytes.Buffer
 	p = &syncProgress{w: &plain}
-	p.begin("tags")
-	p.end(syncer.StepResult{Step: "tags", Error: "Last.fm is down", Duration: "2ms"})
-	if got := plain.String(); got != "tags       error: Last.fm is down\n" {
+	p.begin("top")
+	p.end(syncer.StepResult{Step: "top", Error: "Spotify is down", Duration: "2ms"})
+	if got := plain.String(); got != "top        error: Spotify is down\n" {
 		t.Fatalf("plain progress = %q", got)
 	}
 }

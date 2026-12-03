@@ -9,9 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/michaelyang12/spindle/internal/fakelastfm"
 	"github.com/michaelyang12/spindle/internal/fakespotify"
-	"github.com/michaelyang12/spindle/internal/lastfm"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 	"github.com/michaelyang12/spindle/internal/syncer"
@@ -804,131 +802,6 @@ func TestPlayGapHeuristic(t *testing.T) {
 	gaps, _ = store.PlayGaps(context.Background(), e.db)
 	if len(gaps) != 1 || gaps[0].After != "2026-11-30T00:59:00.000Z" || gaps[0].Before != "2026-11-30T01:01:00.000Z" {
 		t.Fatalf("recorded gap = %+v", gaps)
-	}
-}
-
-func (e *env) withLastfm(t *testing.T) *fakelastfm.Server {
-	t.Helper()
-	lfm := fakelastfm.New()
-	t.Cleanup(lfm.Close)
-	lfm.Seed()
-	c := lastfm.New(lfm.APIKey)
-	c.BaseURL, c.MinInterval = lfm.BaseURL(), 0
-	c.Sleep = func(context.Context, time.Duration) error { return nil }
-	e.s.LastFM, e.s.TagLookups = c, syncer.DefaultTagLookups
-	return lfm
-}
-
-func TestTagsStep(t *testing.T) {
-	e := newEnv(t)
-	res := e.run(t, "tags")
-	if c := res[0].Counts; c["tags_skipped"] != 1 || len(res[0].Warnings) != 0 {
-		t.Fatalf("without Last.fm = %+v", res[0])
-	}
-	for i, id := range []string{fakespotify.TrackMaria, fakespotify.TrackKerala, fakespotify.TrackComing, fakespotify.TrackPromises} {
-		e.fake.SavedTracks = append(e.fake.SavedTracks, fakespotify.Saved{ID: id, AddedAt: savedAt(i + 1)})
-	}
-	e.run(t, "library")
-	lfm := e.withLastfm(t)
-	artists := e.count(t, `SELECT count(DISTINCT name_key) FROM artists`)
-
-	e.s.TagLookups = 2
-	res = e.run(t, "tags")
-	if c := res[0].Counts; c["lastfm_requests"] != 2 || c["artist_tags_fetched"]+c["tags_not_found"] != 2 || c["artists_untagged"] != artists-2 {
-		t.Fatalf("budgeted = %+v", res[0])
-	}
-	e.s.TagLookups = syncer.DefaultTagLookups
-	res = e.run(t, "tags")
-	c := res[0].Counts
-	if c["artists_untagged"] != 0 || c["tracks_untagged"] != 0 || c["tags_not_found"] == 0 || c["track_tags_fetched"] == 0 {
-		t.Fatalf("full = %+v", res[0])
-	}
-	if n := e.count(t, `SELECT count(*) FROM lastfm_fetches WHERE status = 'not_found'`); n != c["tags_not_found"] {
-		t.Fatalf("not_found lookups recorded = %d, want %d", n, c["tags_not_found"])
-	}
-	if n := e.count(t, `SELECT count(*) FROM artist_tags WHERE artist_key = 'khruangbin' AND tag = 'seen live'`); n != 0 {
-		t.Fatal("personal tags stored")
-	}
-	before := len(lfm.RequestLog())
-	if res = e.run(t, "tags"); res[0].Counts["lastfm_requests"] != 0 || len(lfm.RequestLog()) != before {
-		t.Fatalf("fresh lookups repeated: %+v", res[0])
-	}
-	e.db.Exec(`UPDATE lastfm_fetches SET fetched_at = '2020-01-01T00:00:00Z' WHERE key = 'bonobo'`)
-	if res = e.run(t, "tags"); res[0].Counts["artist_tags_fetched"] != 1 {
-		t.Fatalf("stale lookup not refreshed: %+v", res[0])
-	}
-
-	e.db.Exec(`DELETE FROM lastfm_fetches`)
-	lfm.Lock()
-	lfm.FailNext = []int{10}
-	lfm.Unlock()
-	results, err := e.s.Run(context.Background(), []string{"tags"})
-	if !errors.Is(err, lastfm.ErrBadKey) || results[0].Counts["lastfm_requests"] != 1 {
-		t.Fatalf("bad key = %v %+v", err, results)
-	}
-	lfm.Lock()
-	lfm.FailNext = []int{29, 29, 29, 29, 29}
-	lfm.Unlock()
-	if _, err = e.s.Run(context.Background(), []string{"tags"}); err == nil {
-		t.Fatal("Last.fm rate limit not reported")
-	}
-	if _, ok := backedOff(t, e.db); ok {
-		t.Fatal("a Last.fm rate limit set the Spotify back-off")
-	}
-	lfm.Lock()
-	lfm.FailNext = []int{8, 8, 8, 8, 8}
-	lfm.Unlock()
-	res = e.run(t, "tags")
-	if res[0].Counts["tag_errors"] != 1 || res[0].Counts["artists_untagged"] != 1 || len(res[0].Warnings) != 1 ||
-		!strings.HasSuffix(res[0].Warnings[0], `"Bonobo": Last.fm error 8`) {
-		t.Fatalf("temporary error on one lookup = %+v", res[0])
-	}
-}
-
-func TestTagsStepStopsOnOutageAndSkipsBadTargets(t *testing.T) {
-	e := newEnv(t)
-	e.fake.SavedTracks = append(e.fake.SavedTracks, fakespotify.Saved{ID: fakespotify.TrackMaria, AddedAt: savedAt(1)},
-		fakespotify.Saved{ID: fakespotify.TrackKerala, AddedAt: savedAt(2)})
-	e.run(t, "library")
-	lfm := e.withLastfm(t)
-
-	// Two lookups in a row failing on Last.fm's side end the step.
-	lfm.Lock()
-	for range 10 {
-		lfm.FailNext = append(lfm.FailNext, 16)
-	}
-	lfm.Unlock()
-	res, err := e.s.Run(context.Background(), []string{"tags"})
-	if err == nil || !strings.Contains(err.Error(), "Last.fm unavailable") {
-		t.Fatalf("outage: %v", err)
-	}
-	if n := len(lfm.RequestLog()); n != 10 {
-		t.Fatalf("requests during outage = %d, want 10 (two lookups' retries)", n)
-	}
-	if res[0].Counts["tag_errors"] != 2 {
-		t.Fatalf("counts = %+v", res[0].Counts)
-	}
-
-	// A response of the wrong shape is skipped, not fatal, so it cannot
-	// block the queue.
-	lfm.Lock()
-	lfm.FailNext = nil
-	lfm.RawNext = []string{`{"toptags":{"tag":{"name":7}}}`}
-	lfm.Unlock()
-	res = e.run(t, "tags")
-	if c := res[0].Counts; c["tag_errors"] != 1 || c["artist_tags_fetched"] == 0 {
-		t.Fatalf("after bad response = %+v %v", c, res[0].Warnings)
-	}
-
-	// A proxy answering HTML to everything stops the step after three.
-	if _, err := e.s.DB.Exec(`UPDATE lastfm_fetches SET fetched_at = '2000-01-01T00:00:00Z'`); err != nil {
-		t.Fatal(err)
-	}
-	lfm.Lock()
-	lfm.RawNext = []string{"<html>", "<html>", "<html>", "<html>"}
-	lfm.Unlock()
-	if _, err := e.s.Run(context.Background(), []string{"tags"}); err == nil || !strings.Contains(err.Error(), "3 lookups failed in a row") {
-		t.Fatalf("bad responses: %v", err)
 	}
 }
 
