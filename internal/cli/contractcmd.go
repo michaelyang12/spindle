@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,8 +32,34 @@ func (a *app) clock() time.Time {
 }
 
 // writeDoc prints a contract 2 result document for the named output schema.
+// fresh nil means the freshness of the data kinds the command reads.
 func (a *app) writeDoc(schema string, data any, fresh *contract.Freshness) error {
-	return a.writeJSON(contract.NewDocument(schema, data, a.evalTime(), a.clock(), fresh))
+	return a.writeDocAt(schema, data, a.evalTime(), fresh)
+}
+
+// writeDocAt is writeDoc for data evaluated at asOf.
+func (a *app) writeDocAt(schema string, data any, asOf time.Time, fresh *contract.Freshness) error {
+	if fresh == nil {
+		f, err := a.metaFreshness(asOf)
+		if err != nil {
+			return err
+		}
+		fresh = f
+	}
+	return a.writeJSON(contract.NewDocument(schema, data, asOf, a.clock(), fresh))
+}
+
+// metaFreshness is meta.freshness (G1): the kinds the running command reads
+// (its manifest entry's reads_kinds), as the open database has them; nil
+// for commands that read no synced data, and for sync, which reports
+// freshness in its data.
+func (a *app) metaFreshness(asOf time.Time) (*contract.Freshness, error) {
+	path := commandOf(append([]string{"spindle"}, a.argv...))
+	spec, ok := contract.FindCommand(path)
+	if !ok || path == "sync" || len(spec.Effects.ReadsKinds) == 0 || a.db == nil {
+		return nil, nil
+	}
+	return store.Freshness(context.Background(), a.db, asOf, spec.Effects.ReadsKinds...)
 }
 
 func (a *app) contractCmd() *cobra.Command {

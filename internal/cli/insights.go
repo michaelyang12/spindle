@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -56,7 +55,7 @@ spindle show and spindle sql. Local: it never calls Spotify.`,
 				return err
 			}
 			if a.jsonOut {
-				return a.writeDocAsOf("profile", p, asOf)
+				return a.writeDocAt("profile", p, asOf, nil)
 			}
 			writeProfile(a.stdout, a.color, p, asOf)
 			return nil
@@ -64,11 +63,6 @@ spindle show and spindle sql. Local: it never calls Spotify.`,
 	}
 	addPageFlags(cmd, &limit, &offset, 10)
 	return cmd
-}
-
-// writeDocAsOf prints a result document whose data was evaluated at asOf.
-func (a *app) writeDocAsOf(schema string, data any, asOf time.Time) error {
-	return a.writeJSON(contract.NewDocument(schema, data, asOf, a.clock(), nil))
 }
 
 func (a *app) topCmd() *cobra.Command {
