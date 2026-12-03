@@ -12,7 +12,7 @@ import (
 
 // Version is the contract this binary implements. The -dev suffix marks a
 // binary partway through implementing it (docs/contract/migration-2.0.md).
-const Version = "2.0.0-dev"
+const Version = "2.0.0"
 
 // MatchKeyVersion is the version of the match-key algorithm
 // (docs/contract/matching.md).

@@ -1,6 +1,6 @@
 # spindle machine contract, version 2.0
 
-*Status: approved 2026-12-03; being implemented (see [migration-2.0.md](migration-2.0.md#implementation-order-phase-2)). Until the last step the binary reports contract `2.0.0-dev`.*
+*Status: approved and implemented 2026-12-03; spindle reports contract `2.0.0`. [migration-2.0.md](migration-2.0.md) records how it was reached from contract 1.*
 
 This directory is the contract between spindle and any program or agent
 that drives it. The JSON Schemas in [`schemas/`](../../schemas) are the

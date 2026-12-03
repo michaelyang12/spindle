@@ -144,7 +144,7 @@ A 429 from Spotify records a back-off (schema `Backoff`):
 `skipped`, and for a skip a reason: `not_due` (the step's minimum interval
 has not passed), `backed_off`, `bucket_exhausted_this_run`,
 `stopped_after_rate_limit`, or `stopped_after_error` (an earlier step's
-auth, config or interrupt failure ended the run). Every skip also carries
+auth, config, forbidden or interrupt failure ended the run). Every skip also carries
 the `code` that caused it (null for `not_due`), so the exit rule below is
 computable from the result.
 
