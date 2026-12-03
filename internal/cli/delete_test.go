@@ -21,10 +21,10 @@ func (e *cliEnv) fakeLibraryState(id string) (unfollowed, public bool) {
 func (e *cliEnv) storedRemoved(id string) bool {
 	e.t.Helper()
 	var info struct {
-		RemovedAt string `json:"removed_at"`
+		RemovedAt *string `json:"removed_at"`
 	}
-	e.jsonOK(&info, "show", "playlist", id)
-	return info.RemovedAt != ""
+	e.docOK("show.playlist", &info, "show", "playlist", id)
+	return info.RemovedAt != nil
 }
 
 // A delete takes the playlist out of the library and leaves it public; the

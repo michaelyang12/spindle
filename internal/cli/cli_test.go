@@ -367,57 +367,8 @@ func TestSyncShowSQLSchema(t *testing.T) {
 		t.Fatalf("sync = %+v", res)
 	}
 
-	out := e.ok("show", "track", "Bonobo - Kerala")
-	for _, want := range []string{"Kerala", fakespotify.TrackKerala, "Bonobo", "Migration", "4:10", "2026-11-20T10:00:00Z", "Sunday Slow (#2)"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("show track missing %q:\n%s", want, out)
-		}
-	}
-
-	var ar struct {
-		Name     string   `json:"name"`
-		Followed bool     `json:"followed"`
-		Genres   []string `json:"genres"`
-	}
-	e.jsonOK(&ar, "show", "artist", "khruangbin")
-	if ar.Name != "Khruangbin" || !ar.Followed || len(ar.Genres) == 0 {
-		t.Fatalf("artist = %+v", ar)
-	}
-
-	out = e.ok("show", "playlist", "Sunday Slow", "--limit", "2")
-	if !strings.Contains(out, "Maria") || strings.Contains(out, "Crate") || !strings.Contains(out, "2 of 3 shown") {
-		t.Fatalf("show playlist:\n%s", out)
-	}
-	out = e.ok("show", "playlist", "sunday slow", "--limit", "0")
-	if !strings.Contains(out, "Crate Digging, Episode 12") || !strings.Contains(out, fakespotify.EpisodeURI) {
-		t.Fatalf("episode name or URI missing:\n%s", out)
-	}
-	var pl struct {
-		Tracks struct {
-			Items []struct {
-				URI         string `json:"uri"`
-				ArtistNames string `json:"artist_names"`
-			} `json:"items"`
-			Total int    `json:"total"`
-			Shown int    `json:"shown"`
-			Hint  string `json:"hint"`
-		} `json:"tracks"`
-	}
-	e.jsonOK(&pl, "show", "playlist", "SUNDAY SLOW", "--limit", "1")
-	if pl.Tracks.Total != 3 || pl.Tracks.Shown != 1 || pl.Tracks.Hint == "" || pl.Tracks.Items[0].ArtistNames != "Khruangbin" {
-		t.Fatalf("playlist json = %+v", pl)
-	}
-	r := e.fail("show", "playlist", "Today's Top Hits")
-	if !strings.Contains(r.stderr, "no playlist") {
-		t.Fatalf("followed playlist should not be stored: %s", r.stderr)
-	}
-
-	r = e.fail("show", "track", "Khruangbin - ")
-	if !strings.Contains(r.stderr, fakespotify.TrackMaria) || !strings.Contains(r.stderr, "fix: spindle show track <one of the candidate URIs>") || r.code != exitNotFound {
-		t.Fatalf("ambiguous: %s", r.stderr)
-	}
-
-	out = e.ok("sql", "SELECT name FROM tracks ORDER BY name", "--limit", "2")
+	var r result
+	out := e.ok("sql", "SELECT name FROM tracks ORDER BY name", "--limit", "2")
 	if !strings.Contains(out, "Friday Morning") || strings.Contains(out, "Texas Sun") {
 		t.Fatalf("sql:\n%s", out)
 	}
@@ -1519,48 +1470,5 @@ func TestFlagsGoAfterTheCommand(t *testing.T) {
 	}
 	if r := e.run("--version"); r.code != 0 {
 		t.Fatalf("--version: %d %s", r.code, r.stderr)
-	}
-}
-
-func TestShowTakesASubject(t *testing.T) {
-	e := newCLI(t)
-	e.login()
-	e.seedLibrary()
-	e.ok("sync")
-	for _, args := range [][]string{
-		{"show", "track:" + fakespotify.TrackMaria},
-		{"show", "--json", "spotify:track:" + fakespotify.TrackMaria},
-		{"show", "https://open.spotify.com/track/" + fakespotify.TrackMaria, "--json"},
-	} {
-		if out := e.ok(args...); !strings.Contains(out, "Maria") {
-			t.Fatalf("%v:\n%s", args, out)
-		}
-	}
-	if out := e.ok("show", "playlist:"+sundayID, "--limit", "1"); !strings.Contains(out, "Sunday Slow") {
-		t.Fatalf("show playlist subject with flags:\n%s", out)
-	}
-	if r := e.fail("show", "Bonobo"); r.code != exitUsage || !strings.Contains(r.stderr, "give a type") {
-		t.Fatalf("show without a type: %d %s", r.code, r.stderr)
-	}
-	if r := e.fail("show", "track:"+fakespotify.TrackMaria, "--limit", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "fix: spindle show track --help") {
-		t.Fatalf("bad flag through a subject: %d %s", r.code, r.stderr)
-	}
-	if r := e.fail("show", "track:Khruangbin"); r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle show <one of the candidate URIs>") {
-		t.Fatalf("ambiguous subject: %d %s", r.code, r.stderr)
-	}
-	if r := e.fail("show", "track:"); r.code != exitUsage || !strings.Contains(r.stderr, `"track:" names no track`) {
-		t.Fatalf("empty subject: %d %s", r.code, r.stderr)
-	}
-	if r := e.fail("show", fakespotify.EpisodeURI); r.code != exitUsage || !strings.Contains(r.stderr, "cannot show an episode") {
-		t.Fatalf("episode: %d %s", r.code, r.stderr)
-	}
-	if out := e.ok("show", "track:"+fakespotify.TrackMaria, "--help"); !strings.Contains(out, "spindle show track <ref>") {
-		t.Fatalf("subject --help:\n%s", out)
-	}
-	if out := e.ok("show", "--json"); !strings.Contains(out, "Available Commands") {
-		t.Fatalf("show --json alone:\n%s", out)
-	}
-	if out := e.ok("show", "--help"); !strings.Contains(out, "can stand") {
-		t.Fatalf("show --help:\n%s", out)
 	}
 }

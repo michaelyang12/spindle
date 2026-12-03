@@ -76,30 +76,31 @@ func TestListsBreakTiesByID(t *testing.T) {
 	wantIDs(t, "audit unplaylisted", orphans, []string{"tx", "ty"})
 	wantIDs(t, "audit stale", stale, []string{"pa", "pz"})
 
-	refIDs := func(refs []store.Ref) []string {
-		ids := make([]string, 0, len(refs))
-		for _, r := range refs {
-			ids = append(ids, r.ID)
-		}
-		return ids
-	}
-	ar, err := store.GetArtist(ctx, db, "ar_a", 0, "")
+	ar, err := store.ShowArtist(ctx, db, "ar_a", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantIDs(t, "artist tracks", refIDs(ar.Tracks.Items), []string{"tx", "ty"})
-	al, err := store.GetAlbum(ctx, db, "al1", 0, "")
+	var ids []string
+	for _, it := range ar.Tracks.Items {
+		ids = append(ids, it.Track.ID)
+	}
+	wantIDs(t, "artist tracks", ids, []string{"tx", "ty"})
+	al, err := store.ShowAlbum(ctx, db, "al1", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantIDs(t, "album tracks", refIDs(al.Tracks.Items), []string{"tx", "ty", "tz"})
-	tr, err := store.GetTrack(ctx, db, "tz")
+	ids = nil
+	for _, it := range al.Tracks.Items {
+		ids = append(ids, it.Track.ID)
+	}
+	wantIDs(t, "album tracks", ids, []string{"tx", "ty", "tz"})
+	tr, err := store.ShowTrack(ctx, db, "tz", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var pls []string
-	for _, r := range tr.Playlists {
-		pls = append(pls, r.ID)
+	for _, r := range tr.Playlists.Items {
+		pls = append(pls, r.Playlist.ID)
 	}
 	wantIDs(t, "track playlists", pls, []string{"pa", "pz"})
 }
