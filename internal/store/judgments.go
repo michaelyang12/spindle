@@ -126,14 +126,32 @@ const kindOrder = `CASE v.kind WHEN 'mood' THEN 0 WHEN 'energy' THEN 1 WHEN 'con
 // rank, then name. kind "" lists every kind; retired includes renamed and
 // dropped tags. Replaces lists the old names of tags renamed into each.
 func ListVocab(ctx context.Context, q Querier, kind string, retired bool) ([]VocabTag, error) {
+	return readVocab(ctx, q, `(?1 = '' OR v.kind = ?1) AND (?2 OR v.retired_at IS NULL)`, kind, retired)
+}
+
+// getVocab reads the stored row of one tag, retired or not.
+func getVocab(ctx context.Context, q Querier, name string) (VocabTag, error) {
+	tags, err := readVocab(ctx, q, `v.name = ?1`, name)
+	if err != nil {
+		return VocabTag{}, err
+	}
+	if len(tags) != 1 {
+		return VocabTag{}, fmt.Errorf("vocab: tag %q is not stored", name)
+	}
+	return tags[0], nil
+}
+
+// readVocab returns the tags matching where (over tag_vocab v) in ListVocab
+// order.
+func readVocab(ctx context.Context, q Querier, where string, args ...any) ([]VocabTag, error) {
 	rows, err := q.QueryContext(ctx, `WITH uses AS (SELECT tag, count(*) AS n FROM current_tags GROUP BY tag)
 		SELECT v.name, v.kind, v.rank, coalesce(v.description, ''),
 			(SELECT json_group_array(alias) FROM (SELECT alias FROM tag_alias a WHERE a.tag = v.name ORDER BY alias)),
 			(SELECT json_group_array(name) FROM (SELECT r.name FROM tag_vocab r WHERE r.replaced_by = v.name ORDER BY r.name)),
 			coalesce(u.n, 0), coalesce(v.retired_at, ''), coalesce(v.replaced_by, '')
 		FROM tag_vocab v LEFT JOIN uses u ON u.tag = v.name
-		WHERE (?1 = '' OR v.kind = ?1) AND (?2 OR v.retired_at IS NULL)
-		ORDER BY `+kindOrder+`, v.rank, v.name`, kind, retired)
+		WHERE `+where+`
+		ORDER BY `+kindOrder+`, v.rank, v.name`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +194,7 @@ func AddVocab(ctx context.Context, db *DB, name, kind string, rank *int, descrip
 	case kind != "energy" && rank != nil:
 		return VocabTag{}, &InvalidError{Msg: "--rank only applies to energy tags"}
 	}
+	var stored VocabTag
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
 		use, oldKind, err := nameUse(ctx, tx, name)
 		if err != nil {
@@ -191,15 +210,24 @@ func AddVocab(ctx context.Context, db *DB, name, kind string, rank *int, descrip
 			return err
 		}
 		if use == "retired" {
-			_, err := tx.ExecContext(ctx, `UPDATE tag_vocab SET retired_at = NULL, replaced_by = NULL, rank = ?, description = coalesce(?, description) WHERE name = ?`,
+			_, err = tx.ExecContext(ctx, `UPDATE tag_vocab SET retired_at = NULL, replaced_by = NULL, rank = ?, description = coalesce(?, description) WHERE name = ?`,
 				rank, nullString(description), name)
+		} else {
+			_, err = tx.ExecContext(ctx, `INSERT INTO tag_vocab (name, kind, rank, description, created_at) VALUES (?, ?, ?, ?, ?)`,
+				name, kind, rank, nullString(description), Now())
+		}
+		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO tag_vocab (name, kind, rank, description, created_at) VALUES (?, ?, ?, ?, ?)`,
-			name, kind, rank, nullString(description), Now())
+		// Return what was stored: a revived tag keeps its old description
+		// unless a new one is given, and may carry aliases and uses.
+		stored, err = getVocab(ctx, tx, name)
 		return err
 	})
-	return VocabTag{Name: name, Kind: kind, Rank: rank, Description: description, Aliases: []string{}, Replaces: []string{}}, err
+	if err != nil {
+		return VocabTag{}, err
+	}
+	return stored, nil
 }
 
 func rankFree(ctx context.Context, q Querier, rank *int) error {

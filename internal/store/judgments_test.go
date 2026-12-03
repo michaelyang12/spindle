@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -238,6 +239,45 @@ func TestRenameKeepsEnergyScale(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestAddVocabReturnsStoredTag(t *testing.T) {
+	ctx := context.Background()
+	db := openTemp(t)
+	seed(t, db)
+	added, err := store.AddVocab(ctx, db, "  Bittersweet ", "mood", nil, "happy and sad")
+	if err != nil || added.Name != "bittersweet" || added.Description != "happy and sad" || added.Uses != 0 ||
+		added.Aliases == nil || added.Replaces == nil || added.RetiredAt != "" {
+		t.Fatalf("add = %+v, %v", added, err)
+	}
+	s, err := store.ResolveSubject(ctx, db, "track", fakespotify.TrackMaria)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags, err := store.LookupTags(ctx, db, []string{"bittersweet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyTags(ctx, db, []store.Subject{s}, tags, "add", "why"); err != nil {
+		t.Fatal(err)
+	}
+	if ch, err := store.RetireTag(ctx, db, "bittersweet", "unused"); err != nil || ch.Action != "retired" {
+		t.Fatalf("retire = %+v, %v", ch, err)
+	}
+	// Reviving without a description keeps the stored one; the result must
+	// say so rather than echo the empty argument.
+	revived, err := store.AddVocab(ctx, db, "bittersweet", "mood", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := store.ListVocab(ctx, db, "mood", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(live, func(v store.VocabTag) bool { return v.Name == "bittersweet" })
+	if i < 0 || revived.Description != "happy and sad" || !reflect.DeepEqual(revived, live[i]) {
+		t.Fatalf("revived = %+v, stored = %+v", revived, live)
+	}
+}
 
 func TestResolveAlbum(t *testing.T) {
 	ctx := context.Background()
