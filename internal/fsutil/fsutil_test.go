@@ -64,3 +64,24 @@ func TestLockHonoursContext(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestLockWithInfoRecordsHolder(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.lock")
+	if err := os.WriteFile(p, []byte("a stale holder written long before"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := LockWithInfo(context.Background(), p, 0, []byte(`{"pid":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := ReadLockInfo(p); err != nil || string(info) != `{"pid":1}` {
+		t.Fatalf("while held: %q %v", info, err)
+	}
+	if _, err := Lock(context.Background(), p, 0); !errors.Is(err, ErrLocked) {
+		t.Fatalf("second lock: %v", err)
+	}
+	unlock()
+	if info, err := ReadLockInfo(p); err != nil || len(info) != 0 {
+		t.Fatalf("after unlock: %q %v", info, err)
+	}
+}
