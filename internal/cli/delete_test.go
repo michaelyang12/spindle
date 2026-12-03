@@ -47,8 +47,8 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 		{"op": "delete", "playlists": []string{sundayID, "Sunday Slow"}},
 	}})
 	probs := strings.Join(e.planErrors(bad), "\n")
-	for _, want := range []string{"op 2 (add): Sunday Slow", "not in your library at this op", "op 4 (delete): a plan cannot delete a playlist it creates",
-		"op 6 (restore): Sunday Slow", "is in your library at this op", "op 7 (delete): \"Sunday Slow\" is the same playlist as one listed before it"} {
+	for _, want := range []string{"op 2: Sunday Slow", "not in your library at this op", "op 4: a plan cannot delete a playlist it creates",
+		"op 6: Sunday Slow", "is in your library at this op", "op 7: \"Sunday Slow\" is the same playlist as one listed before it"} {
 		if !strings.Contains(probs, want) {
 			t.Fatalf("problems lack %q:\n%s", want, probs)
 		}
@@ -245,8 +245,8 @@ func TestPlanDeleteShape(t *testing.T) {
 		{"op": "restore", "playlists": []string{sundayID}},
 	}})
 	probs := strings.Join(e.planErrors(bad), "\n")
-	for _, want := range []string{"op 1 (delete): give playlist (one) or playlists (a list), not both", "op 2 (delete): playlists is empty",
-		`op 3 (restore): restore does not take "playlists"`} {
+	for _, want := range []string{"op 1: give playlist (one) or playlists (a list), not both", "op 2: playlists is empty",
+		`op 3: restore does not take "playlists"`} {
 		if !strings.Contains(probs, want) {
 			t.Fatalf("problems lack %q:\n%s", want, probs)
 		}

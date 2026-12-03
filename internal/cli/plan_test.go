@@ -76,10 +76,9 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	path := e.writePlan("plan.json", full)
 
 	// Unmanaged playlists are refused, with the command that opts them in.
-	var ej errorJSON
-	r := e.fail("plan", "check", path, "--json")
-	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || r.code != exitUsage || len(ej.Problems) != 4 ||
-		ej.Problems[0].Where != "op 3 (add)" || ej.Fix != "spindle playlist manage "+sundayID {
+	r, ej := e.failJSON("plan", "check", path)
+	if r.code != exitConflict || len(ej.Problems) != 4 || ej.Problems[0].Code != "not_managed" || *ej.Problems[0].Location.Pointer != "/ops/2" ||
+		*ej.Problems[0].Location.Path != path || actionText(ej.Problems[0].Actions[0]) != "spindle playlist manage "+sundayID {
 		t.Fatalf("unmanaged: %s", r.stderr)
 	}
 	out := e.ok("playlist", "manage", "Sunday Slow")
@@ -202,9 +201,8 @@ func TestUndoNamesItsTwoForms(t *testing.T) {
 		{[]string{"undo", sundayID, "--plan", "0", "-o", out}, "not both"},
 	}
 	for _, c := range cases {
-		r := e.fail(append(c.args, "--json")...)
-		var ej errorJSON
-		if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || ej.Code != exitUsage || !strings.Contains(ej.Error, c.want) || ej.Fix != "spindle undo --help" {
+		r, ej := e.failJSON(c.args...)
+		if ej.Code != "usage" || r.code != exitUsage || !strings.Contains(ej.Message, c.want) || fixArgv(ej) != "spindle undo --help" {
 			t.Errorf("%v: exit %d %s", c.args, r.code, r.stderr)
 		}
 	}
@@ -273,9 +271,8 @@ func TestPlanApplyGuardsAndResume(t *testing.T) {
 		{"op": "remove", "playlist": "Nope", "tracks": []string{uri(fakespotify.TrackMaria)}},
 		{"op": "shuffle"},
 	}})
-	var ej errorJSON
-	r = e.fail("plan", "check", path, "--json")
-	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || r.code != exitUsage || len(ej.Problems) != 1 || !strings.Contains(ej.Problems[0].Error, `unknown op "shuffle"`) {
+	r, ej := e.failJSON("plan", "check", path)
+	if r.code != exitUsage || len(ej.Problems) != 1 || !strings.Contains(ej.Problems[0].Message, `unknown op "shuffle"`) {
 		t.Fatalf("parse problems: %s", r.stderr)
 	}
 	path = e.writePlan("d.json", map[string]any{"ops": []map[string]any{
@@ -283,12 +280,12 @@ func TestPlanApplyGuardsAndResume(t *testing.T) {
 		{"op": "reorder", "playlist": "Sunday Slow", "tracks": []string{uri(fakespotify.TrackMaria)}},
 		{"op": "remove", "playlist": "Nope", "tracks": []string{uri(fakespotify.TrackMaria)}},
 	}})
-	r = e.fail("plan", "check", path, "--json")
-	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || len(ej.Problems) != 4 {
+	r, ej = e.failJSON("plan", "check", path)
+	if len(ej.Problems) != 4 {
 		t.Fatalf("problems: %s", r.stderr)
 	}
 	for i, want := range []string{"is not a track URI", "already in Sunday Slow", "must list every entry", `no playlist of yours is named "Nope"`} {
-		if !strings.Contains(ej.Problems[i].Error, want) {
+		if !strings.Contains(ej.Problems[i].Message, want) {
 			t.Fatalf("problem %d = %+v, want %q", i, ej.Problems[i], want)
 		}
 	}
@@ -378,7 +375,7 @@ func TestPlanChunksAndUnavailableEntries(t *testing.T) {
 	// No apply changed the playlist, so there is nothing to undo and no file
 	// is written. Edits made in Spotify are not undoable.
 	u := filepath.Join(t.TempDir(), "u.json")
-	if r := e.fail("undo", sundayID, "-o", u); r.code != exitError || !strings.Contains(r.stderr, "no plan apply changed Sunday Slow") {
+	if r := e.fail("undo", sundayID, "-o", u); r.code != exitNotFound || !strings.Contains(r.stderr, "no plan apply changed Sunday Slow") {
 		t.Fatalf("undo without an apply = %d %s", r.code, r.stderr)
 	}
 	if _, err := os.Stat(u); err == nil {
@@ -400,14 +397,10 @@ func managedSunday(t *testing.T) *cliEnv {
 
 func (e *cliEnv) planErrors(path string) []string {
 	e.t.Helper()
-	var ej errorJSON
-	r := e.fail("plan", "check", path, "--json")
-	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil {
-		e.t.Fatalf("%v: %s", err, r.stderr)
-	}
+	_, ej := e.failJSON("plan", "check", path)
 	var out []string
 	for _, p := range ej.Problems {
-		out = append(out, p.Where+": "+p.Error)
+		out = append(out, locationText(p.Location)+": "+p.Message)
 	}
 	return out
 }
@@ -432,12 +425,12 @@ func TestPlanSetCreateTracksAndProblems(t *testing.T) {
 		{"op": "reorder", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackKerala)}},
 	}}))
 	want := []string{
-		`op 1 (remove): Khruangbin - Maria También is in Sunday Slow 2 times (positions 0, 3)`,
-		`op 2 (add): 2 playlists are named "Chill" (0Chi11A000000000000000, 0Chi11B000000000000000) and none is managed`,
-		`op 3 (add): "spotify:track:abc-def-ghi-jkl-mno-pq" is not a track URI`,
-		`op 3 (add): Bonobo - Kerala is already in Sunday Slow (position 1)`,
-		`op 4 (rename): you already have a playlist named "CHILL" (0Chi11A000000000000000)`,
-		`op 5 (reorder): reorder must list every entry of Sunday Slow exactly once`, // the refused rename is not simulated
+		`op 1: Khruangbin - Maria También is in Sunday Slow 2 times (positions 0, 3)`,
+		`op 2: 2 playlists are named "Chill" (0Chi11A000000000000000, 0Chi11B000000000000000) and none is managed`,
+		`op 3: "spotify:track:abc-def-ghi-jkl-mno-pq" is not a track URI`,
+		`op 3: Bonobo - Kerala is already in Sunday Slow (position 1)`,
+		`op 4: you already have a playlist named "CHILL" (0Chi11A000000000000000)`,
+		`op 5: reorder must list every entry of Sunday Slow exactly once`, // the refused rename is not simulated
 	}
 	if len(probs) != len(want) {
 		t.Fatalf("problems:\n%s", strings.Join(probs, "\n"))
@@ -452,7 +445,7 @@ func TestPlanSetCreateTracksAndProblems(t *testing.T) {
 	if r := e.fail("plan", "check", syntax); !strings.Contains(r.stderr, "(line 3, column 19)") {
 		t.Fatalf("syntax error position: %s", r.stderr)
 	}
-	if r := e.fail("plan", "check", filepath.Join(t.TempDir(), "missing.json")); r.code != exitNotFound {
+	if r, ej := e.failJSON("plan", "check", filepath.Join(t.TempDir(), "missing.json")); r.code != exitUsage || ej.Code != "invalid_input" || ej.Details["reason"] != "not_found" {
 		t.Fatalf("missing plan file: %d %s", r.code, r.stderr)
 	}
 
@@ -557,7 +550,7 @@ func TestPlanApplyRecovers(t *testing.T) {
 	e.ok("plan", "check", create)
 	creates := e.fake.CountRequests("POST /v1/me/playlists")
 	e.fake.Queue("POST", "/v1/me/playlists", fakespotify.Response{Status: 502, Body: `{"error": {"status": 502, "message": "Bad gateway"}}`})
-	if r := e.fail("plan", "apply", create); r.code != exitError || !strings.Contains(r.stderr, "fix: spindle plan apply") {
+	if r := e.fail("plan", "apply", create); r.code != exitRateLimit || !strings.Contains(r.stderr, "fix: spindle plan apply") {
 		t.Fatalf("lost create: %d %s", r.code, r.stderr)
 	}
 	e.fake.Lock()

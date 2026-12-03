@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/schemas"
 	"github.com/michaelyang12/spindle/schemas/schematest"
@@ -143,5 +145,100 @@ func TestHelpDocuments(t *testing.T) {
 	}
 	if r := e.fail("help", "nope"); r.code != exitUsage {
 		t.Errorf("unknown help topic: exit %d", r.code)
+	}
+}
+
+// checkErrorDoc holds every failing --json run to the error contract: one
+// error document on stderr, valid against the error schema, whose exit code
+// is the process's, and nothing on stdout.
+func (e *cliEnv) checkErrorDoc(args []string, r result) {
+	e.t.Helper()
+	if r.stdout != "" {
+		e.t.Errorf("spindle %s failed (exit %d) but wrote stdout:\n%s", strings.Join(args, " "), r.code, r.stdout)
+	}
+	if err := schematest.Validate("error", []byte(r.stderr)); err != nil {
+		e.t.Fatalf("spindle %s: stderr is not a valid error document: %v\n%s", strings.Join(args, " "), err, r.stderr)
+	}
+	var doc contract.ErrorDocument
+	if err := json.Unmarshal([]byte(r.stderr), &doc); err != nil {
+		e.t.Fatal(err)
+	}
+	if doc.Error.ExitCode != r.code {
+		e.t.Errorf("spindle %s: exit %d, error document says %d", strings.Join(args, " "), r.code, doc.Error.ExitCode)
+	}
+}
+
+// failJSON runs a command with --json that must fail, and returns its
+// error object.
+func (e *cliEnv) failJSON(args ...string) (result, contract.Error) {
+	e.t.Helper()
+	r := e.fail(append(args, "--json")...)
+	var doc contract.ErrorDocument
+	if err := json.Unmarshal([]byte(r.stderr), &doc); err != nil {
+		e.t.Fatalf("spindle %s: %v\n%s", strings.Join(args, " "), err, r.stderr)
+	}
+	return r, doc.Error
+}
+
+// fixArgv is the argv of the error's first non-retry action, as text.
+func fixArgv(e contract.Error) string {
+	for _, act := range e.Actions {
+		if act.Kind != "retry" && act.Argv != nil {
+			return actionText(act)
+		}
+	}
+	return ""
+}
+
+// firstTag is the tag of a match result's first candidate, decoded from a
+// test's error document.
+func firstTag(m any) string {
+	var r struct {
+		Candidates struct {
+			Items []struct {
+				Entity struct{ Tag string }
+			}
+		}
+	}
+	data, _ := json.Marshal(m)
+	if json.Unmarshal(data, &r) != nil || len(r.Candidates.Items) == 0 {
+		return ""
+	}
+	return r.Candidates.Items[0].Entity.Tag
+}
+
+// partialOf decodes an error's partial result, checking its schema names
+// the command's result schema.
+func partialOf(e contract.Error, schema string, v any) bool {
+	if e.Partial == nil || e.Partial.Schema != schemas.OutputURN(schema) {
+		return false
+	}
+	data, _ := json.Marshal(e.Partial.Data)
+	return json.Unmarshal(data, v) == nil
+}
+
+// TestBareGroupIsUsage: a command group run without a subcommand is a usage
+// error naming its subcommands, for every group.
+func TestBareGroupIsUsage(t *testing.T) {
+	e := newCLI(t)
+	var groups int
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		if c.Annotations["group"] == "true" {
+			groups++
+			path := strings.Fields(c.CommandPath())[1:]
+			r, ej := e.failJSON(path...)
+			subs, _ := ej.Details["subcommands"].([]any)
+			if r.code != exitUsage || ej.Code != contract.Usage || len(subs) == 0 || fixArgv(ej) != c.CommandPath()+" --help" {
+				t.Errorf("%s: exit %d %s", c.CommandPath(), r.code, r.stderr)
+			}
+		}
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+	walk(e.app(&bytes.Buffer{}, &bytes.Buffer{}).rootCmd())
+	if groups < 5 {
+		t.Fatalf("only %d groups found", groups)
 	}
 }

@@ -72,13 +72,13 @@ refreshed automatically.`,
 			}
 			if err := a.printAuthStatus(cmd.Context(), "Logged in"); err != nil {
 				// The token is saved; checking it is advisory.
-				e := explain(err, "spindle auth login")
-				fmt.Fprintf(a.stderr, "%s logged in, but checking the account failed: %s\n", a.errColor.yellow("warning:"), e.Error)
-				if e.Note != "" {
-					fmt.Fprintf(a.stderr, "%s %s\n", a.errColor.yellow("note:"), e.Note)
+				e := a.classify(err)
+				fmt.Fprintf(a.stderr, "%s logged in, but checking the account failed: %s\n", a.errColor.yellow("warning:"), e.Message)
+				for _, act := range e.Actions {
+					fmt.Fprintf(a.stderr, "%s %s\n", a.errColor.yellow("note:"), act.Description)
 				}
 				if a.jsonOut {
-					return a.writeJSON(map[string]any{"logged_in": true, "token_file": a.paths.TokenFile(), "warning": e.Error})
+					return a.writeJSON(map[string]any{"logged_in": true, "token_file": a.paths.TokenFile(), "warning": e.Message})
 				}
 			}
 			return nil

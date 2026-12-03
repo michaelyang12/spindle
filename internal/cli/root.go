@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"io"
 	"io/fs"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -59,6 +61,19 @@ type app struct {
 	now func() time.Time
 
 	docs Docs
+
+	// argv is the invocation without the program name, for retry actions.
+	argv []string
+	// partial is the work a failing command did, reported in its error.
+	partial *contract.Partial
+	// sig is the name of the signal that interrupted the run, if one did.
+	sig atomic.Value
+}
+
+// signal names the signal that interrupted the run, or "".
+func (a *app) signal() string {
+	s, _ := a.sig.Load().(string)
+	return s
 }
 
 // Docs are the agent instructions built into the binary.
@@ -101,8 +116,21 @@ func Execute(docs Docs) int {
 		return 1
 	}
 	a.docs = docs
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	go func() {
+		if s, ok := <-sigs; ok {
+			name := "SIGINT"
+			if s == syscall.SIGTERM {
+				name = "SIGTERM"
+			}
+			a.sig.Store(name)
+			cancel()
+		}
+	}()
 	return a.run(ctx, os.Args[1:])
 }
 
@@ -129,8 +157,9 @@ func (a *app) run(ctx context.Context, args []string) int {
 	root := a.rootCmd()
 	// Errors cobra raises before parsing flags must honour --json too.
 	a.jsonOut = jsonFlag(args, a.jsonOut)
+	a.argv = slices.Clone(args)
 	if err := commandFirst(root, args); err != nil {
-		return a.printError(err, root.CommandPath())
+		return a.printError(err, nil)
 	}
 	if a.jsonOut && slices.Contains(args, "--version") {
 		if c, _, err := root.Find(args); err == nil && c == root {
@@ -151,14 +180,13 @@ func (a *app) run(ctx context.Context, args []string) int {
 	if cmd == nil {
 		cmd = root
 	}
-	path := cmd.CommandPath()
 	if se, ok := errors.AsType[*subcommandError](err); ok {
-		path, err = se.path, se.err
+		err = se.err
 	}
 	if strings.HasPrefix(err.Error(), "unknown command") {
 		err = usageError(cmd, err)
 	}
-	return a.printError(err, path)
+	return a.printError(err, a.partial)
 }
 
 // versionString is the release version set at build time, or the module
@@ -202,7 +230,7 @@ func commandFirst(root *cobra.Command, args []string) error {
 		}
 		words = append(words, store.ShellQuote(arg))
 	}
-	return &cliError{err: fmt.Errorf("put flags after the command: %s", cmd.CommandPath()), fix: strings.Join(words, " "), code: exitUsage}
+	return &cliError{err: fmt.Errorf("put flags after the command: %s", cmd.CommandPath()), fix: strings.Join(words, " "), code: contract.Usage}
 }
 
 // guardUsage makes every argument and flag error name the help command, and
@@ -228,7 +256,14 @@ func guardUsage(cmd *cobra.Command) {
 			if len(args) > 0 {
 				return usageError(c, fmt.Errorf("unknown command %q for %q", args[0], c.CommandPath()))
 			}
-			return c.Help()
+			var subs []string
+			for _, sub := range c.Commands() {
+				if sub.IsAvailableCommand() {
+					subs = append(subs, sub.Name())
+				}
+			}
+			return &cliError{err: fmt.Errorf("%s needs a subcommand: %s", c.CommandPath(), strings.Join(subs, ", ")),
+				code: contract.Usage, fix: c.CommandPath() + " --help", details: map[string]any{"subcommands": subs}}
 		}
 	}
 	for _, sub := range cmd.Commands() {

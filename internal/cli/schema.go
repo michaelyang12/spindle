@@ -32,7 +32,7 @@ func (a *app) schemaCmd() *cobra.Command {
 					}
 				}
 				if len(match) == 0 {
-					return &cliError{err: fmt.Errorf("no table or view named %q", args[0]), fix: "spindle schema", code: exitNotFound}
+					return &cliError{err: relabel(fmt.Sprintf("no table or view named %q", args[0]), &store.NotFoundError{Kind: "table", Query: args[0], ByID: true}), fix: "spindle schema"}
 				}
 				tables, showSQL = match, true
 			}

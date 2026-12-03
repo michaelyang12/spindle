@@ -85,7 +85,11 @@ func (e *cliEnv) run(args ...string) result {
 	e.t.Helper()
 	var out, errb bytes.Buffer
 	code := e.app(&out, &errb).run(context.Background(), args)
-	return result{out.String(), errb.String(), code}
+	r := result{out.String(), errb.String(), code}
+	if code != 0 && jsonFlag(args, false) {
+		e.checkErrorDoc(args, r)
+	}
+	return r
 }
 
 func (e *cliEnv) ok(args ...string) string {
@@ -232,19 +236,16 @@ func TestErrorsNameTheFix(t *testing.T) {
 	if !strings.Contains(r.stderr, "fix: spindle sync") || r.code != exitNotFound {
 		t.Fatalf("no db: %s", r.stderr)
 	}
-	r = e.fail("sync", "--only", "bogus", "--json")
-	var ej errorJSON
-	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || ej.Fix != "spindle sync --help" || ej.Code != exitUsage || !strings.Contains(ej.Error, "bogus") {
-		t.Fatalf("json error = %q (%v)", r.stderr, err)
+	r, ej := e.failJSON("sync", "--only", "bogus")
+	if fixArgv(ej) != "spindle sync --help" || ej.Code != "usage" || r.code != exitUsage || !strings.Contains(ej.Message, "bogus") {
+		t.Fatalf("json error = %q", r.stderr)
 	}
 }
 
 func TestJSONErrorsBeforeFlagParsing(t *testing.T) {
 	e := newCLI(t)
 	for _, args := range [][]string{{"bogus", "--json"}, {"sync", "--bogus", "--json"}} {
-		r := e.fail(args...)
-		var ej errorJSON
-		if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || ej.Code != exitUsage {
+		if r := e.fail(args...); r.code != exitUsage {
 			t.Errorf("%v: %q", args, r.stderr)
 		}
 	}
@@ -261,9 +262,7 @@ func TestJSONErrorsEverySpelling(t *testing.T) {
 			{spelling, "find", "foo"},
 			{"bogus", spelling},
 		} {
-			r := e.fail(args...)
-			var ej errorJSON
-			if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || ej.Code != exitUsage {
+			if r := e.fail(args...); r.code != exitUsage || !json.Valid([]byte(r.stderr)) {
 				t.Errorf("%v: exit %d, stderr not JSON: %q", args, r.code, r.stderr)
 			}
 		}
@@ -416,7 +415,7 @@ func TestSyncShowSQLSchema(t *testing.T) {
 	}
 
 	r = e.fail("show", "track", "Khruangbin - ")
-	if !strings.Contains(r.stderr, fakespotify.TrackMaria) || !strings.Contains(r.stderr, "fix: spindle show track <one of the candidate IDs>") || r.code != exitNotFound {
+	if !strings.Contains(r.stderr, fakespotify.TrackMaria) || !strings.Contains(r.stderr, "fix: spindle show track <one of the candidate URIs>") || r.code != exitNotFound {
 		t.Fatalf("ambiguous: %s", r.stderr)
 	}
 
@@ -554,7 +553,7 @@ func TestQuotaPausesOnlyItsBucket(t *testing.T) {
 	if e.fake.CountRequests("GET /v1/me/tracks") != before || !strings.Contains(res.Steps[1].Skipped, "not calling Spotify") || res.Steps[0].Skipped != "" {
 		t.Fatalf("second sync: %+v", res.Steps)
 	}
-	if r := e.fail("sync", "--only", "library"); r.code != exitRateLimit || !strings.Contains(r.stderr, "fix: spindle sync --force") {
+	if r := e.fail("sync", "--only", "library"); r.code != exitRateLimit || !strings.Contains(r.stderr, "fix: spindle sync --only library --force") {
 		t.Fatalf("sync --only library: %d %s", r.code, r.stderr)
 	}
 	var st syncer.Status
@@ -1094,7 +1093,7 @@ func TestTopTagsEnvelope(t *testing.T) {
 	e.seedLibrary()
 	e.ok("sync", "--only", "library")
 	r := e.fail("top", "tags", "--json")
-	if r.code != exitNotFound || r.stdout != "" || !strings.Contains(r.stderr, `"fix":"spindle sync --only top --full"`) {
+	if r.code != exitNotFound || r.stdout != "" || !strings.Contains(r.stderr, `"code":"no_data_yet"`) || !strings.Contains(r.stderr, `"argv":["spindle","sync","--only","top","--full","--json"]`) {
 		t.Fatalf("never captured: %d %q %s", r.code, r.stdout, r.stderr)
 	}
 	e.ok("sync", "--only", "top")
@@ -1364,10 +1363,9 @@ func TestTagNoteVocabExport(t *testing.T) {
 	if r := e.fail("tag", "add", maria, "warm"); r.code != exitUsage || !strings.Contains(r.stderr, "--reason is required") {
 		t.Fatalf("no reason: %s", r.stderr)
 	}
-	var ej errorJSON
-	r := e.fail("tag", "add", maria, "chil", "warmm", "--reason", "x", "--json")
-	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || r.code != exitNotFound || ej.Fix != "spindle vocab ls" ||
-		ej.Suggestions["chil"][0] != "calm" || ej.Suggestions["warmm"][0] != "warm" || !strings.Contains(ej.Note, "spindle vocab add chil") {
+	r, ej := e.failJSON("tag", "add", maria, "chil", "warmm", "--reason", "x")
+	if r.code != exitNotFound || ej.Code != "unknown_tag" || fixArgv(ej) != "spindle vocab ls" || len(ej.Problems) != 2 ||
+		firstTag(ej.Problems[0].Match) != "calm" || firstTag(ej.Problems[1].Match) != "warm" || !strings.Contains(r.stderr, `"spindle","vocab","add","chil"`) {
 		t.Fatalf("unknown tags with suggestions: %s", r.stderr)
 	}
 	r = e.fail("tag", "add", maria, "qwxz", "--reason", "x")
@@ -1400,7 +1398,7 @@ func TestTagNoteVocabExport(t *testing.T) {
 		t.Fatalf("type mismatch: %s", r.stderr)
 	}
 	r = e.fail("tag", "add", "track:a", "warm", "--reason", "my reason")
-	if r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle tag add track:<one of the candidate IDs> warm --reason 'my reason'") ||
+	if r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle tag add <one of the candidate URIs> warm --reason 'my reason'") ||
 		strings.Count(r.stderr, fakespotify.TrackMaria) != 1 {
 		t.Fatalf("ambiguous subject: %s", r.stderr)
 	}
@@ -1474,8 +1472,8 @@ func TestTagNoteVocabExport(t *testing.T) {
 not json
 `
 	r = e.fail("tag", "apply", "-")
-	if !strings.Contains(r.stderr, "3 of 4 lines have problems") || !strings.Contains(r.stderr, "line 2: not in the tag vocabulary: dremy\n      dremy: did you mean dreamy?") ||
-		!strings.Contains(r.stderr, "line 3: a reason is required") || !strings.Contains(r.stderr, "line 4: not a JSON object") {
+	if !strings.Contains(r.stderr, "3 of 4 lines have problems") || !strings.Contains(r.stderr, "stdin line 2: not in the tag vocabulary: dremy\n      did you mean dreamy?") ||
+		!strings.Contains(r.stderr, "stdin line 3: a reason is required") || !strings.Contains(r.stderr, "stdin line 4: not a JSON object") {
 		t.Fatalf("apply problems: %s", r.stderr)
 	}
 	e.stdin = `{"subject": "artist:Bonobo", "add": ["dreamy", "low"], "remove": ["funk"], "reason": "hazy"}` + "\n" +
@@ -1527,7 +1525,7 @@ not json
 	if added.Name != "bittersweet" || added.Kind != "mood" || added.Rank != nil {
 		t.Fatalf("vocab add = %+v", added)
 	}
-	if r := e.fail("vocab", "add", "bittersweet", "--kind", "mood"); r.code != exitUsage || !strings.Contains(r.stderr, "already a mood tag") {
+	if r := e.fail("vocab", "add", "bittersweet", "--kind", "mood"); r.code != exitConflict || !strings.Contains(r.stderr, "already a mood tag") {
 		t.Fatalf("duplicate tag: %s", r.stderr)
 	}
 	if r := e.fail("vocab", "add", "simmering", "--kind", "energy"); r.code != exitUsage || !strings.Contains(r.stderr, "need --rank") {
@@ -1552,7 +1550,7 @@ not json
 	if r := e.fail("vocab", "alias", "chill", "warm"); !strings.Contains(r.stderr, `already an alias of "calm"`) {
 		t.Fatalf("alias reuse: %s", r.stderr)
 	}
-	if r := e.fail("vocab", "alias", "x", "nonexistent"); r.code != exitUsage || !strings.Contains(r.stderr, `no tag "nonexistent"`) || strings.Contains(r.stderr, "vocab alias nonexistent") {
+	if r := e.fail("vocab", "alias", "x", "nonexistent"); r.code != exitNotFound || !strings.Contains(r.stderr, `no tag "nonexistent"`) || strings.Contains(r.stderr, "vocab alias nonexistent") {
 		t.Fatalf("alias to unknown: %s", r.stderr)
 	}
 	if r := e.fail("vocab", "add", "mellow", "--kind", "mood"); !strings.Contains(r.stderr, `already an alias of "calm"`) {
@@ -1577,7 +1575,7 @@ not json
 	if vc.Action != "merged" {
 		t.Fatalf("merge = %+v", vc)
 	}
-	if r := e.fail("vocab", "rename", "warm", "high", "--reason", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "only tags of one kind merge") {
+	if r := e.fail("vocab", "rename", "warm", "high", "--reason", "x"); r.code != exitConflict || !strings.Contains(r.stderr, "only tags of one kind merge") {
 		t.Fatalf("cross-kind merge: %s", r.stderr)
 	}
 	e.jsonOK(&vc, "vocab", "rm", "simmering", "--reason", "unused")
@@ -1675,24 +1673,21 @@ func TestSyncAndResolveDuringBackoff(t *testing.T) {
 		t.Fatalf("quota: %d %s", r.code, r.stderr)
 	}
 	before := len(e.fake.RequestLog())
-	var res struct {
-		Steps []syncer.StepResult `json:"steps"`
-	}
-	r := e.fail("sync", "--json")
-	if r.code != exitRateLimit || json.Unmarshal([]byte(r.stdout), &res) != nil || len(res.Steps) != 0 || len(e.fake.RequestLog()) != before {
+	r, ej := e.failJSON("sync")
+	if r.code != exitRateLimit || ej.Code != "backed_off" || ej.Retry == nil || len(e.fake.RequestLog()) != before {
 		t.Fatalf("sync during back-off: %d %s %s", r.code, r.stdout, r.stderr)
 	}
 
 	// resolve respects the back-off too, but still answers from the library.
-	r = e.fail("resolve", "--json", "Khruangbin - Maria También", "Leon Bridges - Coming Home")
+	r, ej = e.failJSON("resolve", "Khruangbin - Maria También", "Leon Bridges - Coming Home")
 	var rs struct {
 		Items []struct {
 			Query string `json:"query"`
 		} `json:"items"`
 		Remaining []string `json:"remaining"`
 	}
-	if r.code != exitRateLimit || !strings.Contains(r.stderr, "spindle resolve --force") || len(e.fake.RequestLog()) != before ||
-		json.Unmarshal([]byte(r.stdout), &rs) != nil || len(rs.Items) != 1 || len(rs.Remaining) != 1 || rs.Remaining[0] != "Leon Bridges - Coming Home" {
+	if r.code != exitRateLimit || !strings.Contains(r.stderr, `"spindle","resolve","Khruangbin - Maria También","Leon Bridges - Coming Home","--json","--force"`) || len(e.fake.RequestLog()) != before ||
+		!partialOf(ej, "resolve", &rs) || len(rs.Items) != 1 || len(rs.Remaining) != 1 || rs.Remaining[0] != "Leon Bridges - Coming Home" {
 		t.Fatalf("resolve during back-off: %d %s %s", r.code, r.stdout, r.stderr)
 	}
 	// When the library answers every query, nothing waited: exit 0.
@@ -1716,8 +1711,8 @@ func TestSyncWithoutSpotifyLoginStillBacksUp(t *testing.T) {
 		} `json:"backup"`
 	}
 	// The scheduled job keeps backing up while the login has expired.
-	r := e.fail("sync", "--json", "--quiet", "--backup")
-	if r.code != exitAuth || json.Unmarshal([]byte(r.stdout), &res) != nil || len(res.Steps) != 0 || !res.Backup.Made {
+	r, ej := e.failJSON("sync", "--quiet", "--backup")
+	if r.code != exitAuth || !partialOf(ej, "sync", &res) || len(res.Steps) != 0 || !res.Backup.Made {
 		t.Fatalf("logged-out sync: %d %s %s", r.code, r.stdout, r.stderr)
 	}
 }
@@ -1728,7 +1723,7 @@ func TestResolveKeepsResultsOnRateLimit(t *testing.T) {
 	e.seedLibrary()
 	e.ok("sync")
 	e.fake.Queue("GET", "/v1/search", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: map[string]string{"Retry-After": "7200"}})
-	r := e.fail("resolve", "--json", "Khruangbin - Maria También", "Leon Bridges - Coming Home", "Tycho - Awake")
+	r, ej := e.failJSON("resolve", "Khruangbin - Maria También", "Leon Bridges - Coming Home", "Tycho - Awake")
 	var out struct {
 		Items []struct {
 			Query string `json:"query"`
@@ -1737,7 +1732,7 @@ func TestResolveKeepsResultsOnRateLimit(t *testing.T) {
 		Shown     int      `json:"shown"`
 		Remaining []string `json:"remaining"`
 	}
-	if r.code != exitRateLimit || json.Unmarshal([]byte(r.stdout), &out) != nil {
+	if r.code != exitRateLimit || ej.Code != "quota_exceeded" || ej.Retry == nil || *ej.Retry.Bucket != "catalog" || !partialOf(ej, "resolve", &out) {
 		t.Fatalf("resolve: %d %q %s", r.code, r.stdout, r.stderr)
 	}
 	if len(out.Items) != 1 || out.Total != 3 || out.Shown != 1 || len(out.Remaining) != 2 || out.Remaining[0] != "Leon Bridges - Coming Home" {
@@ -1820,11 +1815,9 @@ func TestVocabMaintenanceAndBatchErrors(t *testing.T) {
 	if r := e.fail("tag", "add", "-", "-", "warm", "--reason", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "may be given once") {
 		t.Fatalf("stdin twice: %s", r.stderr)
 	}
-	var ej errorJSON
-	r = e.fail("tag", "add", "track:a", "album:Nothing Here", "artist:Bonobo", "warm", "--reason", "x", "--json")
-	if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || len(ej.Problems) != 2 || ej.Problems[0].Where != "argument 1" ||
-		!strings.HasPrefix(ej.Problems[0].Candidates[0].ID, "track:") || ej.Problems[0].Fix != "" ||
-		ej.Problems[1].Where != "argument 2" || ej.Code != exitNotFound {
+	r, ej := e.failJSON("tag", "add", "track:a", "album:Nothing Here", "artist:Bonobo", "warm", "--reason", "x")
+	if len(ej.Problems) != 2 || *ej.Problems[0].Location.Arg != 0 || ej.Problems[0].Match == nil ||
+		*ej.Problems[1].Location.Arg != 1 || ej.Code.ExitCode() != exitNotFound || r.code != exitNotFound {
 		t.Fatalf("batch subject errors: %s", r.stderr)
 	}
 	e.stdin = `{"subject": "artist:Bonobo", "add": ["warm"], "reason": "x"} trailing` + "\n"
@@ -1911,7 +1904,7 @@ func TestFlagsGoAfterTheCommand(t *testing.T) {
 	for _, args := range [][]string{{"--json", "plan", "apply", "my plan.json"}, {"plan", "--json", "apply", "my plan.json"}} {
 		r := e.run(args...)
 		if r.code != exitUsage || !strings.Contains(r.stderr, "put flags after the command: spindle plan apply") ||
-			!strings.Contains(r.stderr, `"fix":"spindle plan apply --json 'my plan.json'"`) {
+			!strings.Contains(r.stderr, `"argv":["spindle","plan","apply","--json","my plan.json"]`) {
 			t.Fatalf("%v: %d %s", args, r.code, r.stderr)
 		}
 	}
@@ -1943,7 +1936,7 @@ func TestShowTakesASubject(t *testing.T) {
 	if r := e.fail("show", "track:"+fakespotify.TrackMaria, "--limit", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "fix: spindle show track --help") {
 		t.Fatalf("bad flag through a subject: %d %s", r.code, r.stderr)
 	}
-	if r := e.fail("show", "track:Khruangbin - a"); r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle show track <one of the candidate IDs>") {
+	if r := e.fail("show", "track:Khruangbin - a"); r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle show <one of the candidate URIs>") {
 		t.Fatalf("ambiguous subject: %d %s", r.code, r.stderr)
 	}
 	if r := e.fail("show", "track:"); r.code != exitUsage || !strings.Contains(r.stderr, `"track:" names no track`) {

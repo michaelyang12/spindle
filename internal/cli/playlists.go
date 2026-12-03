@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"io"
-	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -142,12 +143,12 @@ func resolvePlaylists(cmd *cobra.Command, db *store.DB, refs []string) ([]string
 		if err != nil {
 			var nf *store.NotFoundError
 			if errors.As(err, &nf) && !nf.ByID {
-				err = &cliError{err: fmt.Errorf("you have no playlist named exactly %q", nf.Query), fix: "spindle playlist ls", code: exitNotFound}
+				err = &cliError{err: relabel(fmt.Sprintf("you have no playlist named exactly %q", nf.Query), err), fix: "spindle playlist ls"}
 			}
 			if first == nil {
 				first = err
 			}
-			problems = append(problems, newProblem("argument "+strconv.Itoa(i+1), err))
+			problems = append(problems, newProblem(contract.ArgLocation(i), err))
 			continue
 		}
 		ids = append(ids, id)
@@ -159,7 +160,7 @@ func resolvePlaylists(cmd *cobra.Command, db *store.DB, refs []string) ([]string
 		return nil, first
 	}
 	return nil, &batchError{msg: fmt.Sprintf("%d of %d playlists not found; nothing changed", len(problems), len(refs)),
-		problems: problems, fix: "spindle playlist ls", code: exitNotFound}
+		problems: problems, fix: "spindle playlist ls"}
 }
 
 func (a *app) playlistManageCmd(manage bool) *cobra.Command {
@@ -228,8 +229,7 @@ func spotifyGate(ctx context.Context, db *store.DB, force bool, fix string, buck
 	if err != nil || !ok || force {
 		return err
 	}
-	return &cliError{err: fmt.Errorf("not calling Spotify until %s (%s)", b.Until.Local().Format("2006-01-02 15:04"), b.Reason),
-		fix: fix, note: "Spotify asked spindle to back off; --force ignores that and may spend more quota", code: exitRateLimit}
+	return backedOff(b, fix)
 }
 
 // noteRateLimit records a Spotify back-off from err, if it is one, and ends
@@ -264,47 +264,20 @@ func readPlanFile(cmd *cobra.Command, file string) (*plan.Plan, error) {
 	} else {
 		data, err = os.ReadFile(file)
 	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, &cliError{err: err, fix: "spindle plan check --help", note: "no such plan file; the help shows the format", code: exitNotFound}
-	}
 	if err != nil {
-		return nil, withFix(err, cmd.CommandPath()+" <plan.json>", "")
+		return nil, withFix(inputError(file, err), "spindle plan check --help", "the help shows the plan format")
 	}
 	return plan.Parse(data)
 }
 
-// planError turns plan package errors into CLI errors with fixes.
-func planError(err error) error {
+// planError locates a refused plan's problems in file ("" or "-" when the
+// plan did not come from a file).
+func planError(file string, err error) error {
 	var ip *plan.InvalidPlanError
-	var se *plan.StateError
-	switch {
-	case errors.As(err, &ip):
-		probs := make([]problem, len(ip.Problems))
-		fixes := map[string]bool{}
-		for i, p := range ip.Problems {
-			probs[i] = problem{Where: p.Where(), Error: p.Message, Fix: p.Fix}
-			fixes[p.Fix] = true
+	if errors.As(err, &ip) && file != "" && file != "-" {
+		if abs, aerr := filepath.Abs(file); aerr == nil {
+			ip.Path = abs
 		}
-		fix := "spindle plan check --help"
-		if len(fixes) == 1 && ip.Problems[0].Fix != "" {
-			fix = ip.Problems[0].Fix
-		}
-		return &batchError{msg: fmt.Sprintf("the plan has %s; nothing was changed", plural(len(probs), "problem", "problems")), problems: probs, fix: fix,
-			note: "fix the plan file and check it again", code: exitUsage}
-	case errors.As(err, &se):
-		code := 0
-		var nf *store.NotFoundError
-		var amb *store.AmbiguousError
-		var inv *store.InvalidError
-		switch {
-		case errors.As(se.Err, &nf), errors.As(se.Err, &amb):
-			code = exitNotFound
-		case errors.As(se.Err, &inv):
-			code = exitUsage
-		case errors.Is(se.Err, plan.ErrStaleRead), errors.Is(se.Err, plan.ErrBackedOff):
-			code = exitRateLimit
-		}
-		return &cliError{err: se, fix: se.Fix, note: se.Note, code: code}
 	}
 	return err
 }
@@ -339,7 +312,7 @@ is changed. The check is recorded; plan apply runs exactly what it showed.
 			ctx := cmd.Context()
 			p, err := readPlanFile(cmd, args[0])
 			if err != nil {
-				return planError(err)
+				return planError(args[0], err)
 			}
 			db, err := a.existingDB()
 			if err != nil {
@@ -354,7 +327,7 @@ is changed. The check is recorded; plan apply runs exactly what it showed.
 			}
 			res, err := plan.Check(ctx, db, api, args[0], p, plan.CheckOptions{Force: force})
 			if err := noteRateLimit(ctx, db, api, err); err != nil {
-				return planError(err)
+				return planError(args[0], err)
 			}
 			if a.jsonOut {
 				return a.writeJSON(res)
@@ -473,7 +446,7 @@ was not made; otherwise you get a duplicate to delete).`,
 			file := args[0]
 			p, err := readPlanFile(cmd, file)
 			if err != nil {
-				return planError(err)
+				return planError(file, err)
 			}
 			db, err := a.existingDB()
 			if err != nil {
@@ -488,8 +461,7 @@ was not made; otherwise you get a duplicate to delete).`,
 			}
 			unlock, err := fsutil.Lock(ctx, a.paths.SyncLock(), lockWait)
 			if errors.Is(err, fsutil.ErrLocked) {
-				return &cliError{err: errors.New("a spindle sync or plan apply is running"), fix: "spindle plan apply " + store.ShellQuote(file),
-					note: "wait for it to finish, then rerun", code: exitRateLimit}
+				return lockedError("a spindle sync or plan apply is running")
 			}
 			if err != nil {
 				return err
@@ -505,19 +477,12 @@ was not made; otherwise you get a duplicate to delete).`,
 					err = errors.Join(err, cerr)
 				}
 				resume := "spindle plan apply " + store.ShellQuote(file)
-				note := fmt.Sprintf("%d of %d requests were made (plan %d). Rerunning %s resumes, working out whether the last request went through; to roll back instead: spindle undo --plan %d -o undo.json",
-					ae.Done, ae.Total, ae.PlanID, resume, ae.PlanID)
-				var rl *spotify.RateLimitError
-				if errors.As(err, &rl) {
-					return &cliError{err: err, fix: resume, note: note + "; " + rateLimitNote(rl), code: exitRateLimit}
-				}
-				if cause := explain(ae.Err, cmd.CommandPath()); cause.Code == exitAuth {
-					return &cliError{err: err, fix: cause.Fix, note: strings.TrimSuffix(cause.Note, ".") + ". Then: " + note, code: exitAuth}
-				}
-				return &cliError{err: err, fix: resume, note: note}
+				note := fmt.Sprintf("%d of %d requests were made (plan %d); rerunning resumes, working out whether the last request went through",
+					ae.Done, ae.Total, ae.PlanID)
+				return withFix(err, resume, note)
 			}
 			if err := noteRateLimit(ctx, db, api, err); err != nil {
-				return planError(err)
+				return planError(file, err)
 			}
 			if a.jsonOut {
 				return a.writeJSON(res)
@@ -640,7 +605,7 @@ to your library first.`,
 			retry := "spindle undo --force --plan " + strconv.FormatInt(planID, 10) + " -o " + store.ShellQuote(output)
 			if byPlan {
 				if ids, err = plan.AppliedPlaylists(ctx, db, planID); err != nil {
-					return planError(err)
+					return planError("", err)
 				}
 			} else {
 				id, err := store.ResolvePlaylist(ctx, db, stripType("playlist", args[0]))
@@ -669,7 +634,7 @@ to your library first.`,
 				p, infos, err = plan.Undo(ctx, db, ids[0])
 			}
 			if err != nil {
-				return planError(err)
+				return planError("", err)
 			}
 			data, err := json.MarshalIndent(p, "", "  ")
 			if err != nil {

@@ -40,12 +40,7 @@ func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, 
 	if b, ok, err := syncer.BackedOff(ctx, db); err != nil {
 		return err
 	} else if ok && !o.force {
-		return &cliError{
-			err:  fmt.Errorf("not calling Spotify until %s (%s)", b.Until.Local().Format("2006-01-02 15:04"), b.Reason),
-			fix:  "spindle sync --force",
-			note: "Spotify asked spindle to back off; --force ignores that and may spend more quota",
-			code: exitRateLimit,
-		}
+		return backedOff(b, "")
 	}
 	if progress != nil {
 		client.OnWait = func(d time.Duration, reason string) {
@@ -66,10 +61,6 @@ func (a *app) runSync(cmd *cobra.Command, db *store.DB, client *spotify.Client, 
 	}
 	results, runErr := s.Run(ctx, steps)
 	out["steps"] = results
-	if be := (*syncer.BackedOffError)(nil); errors.As(runErr, &be) {
-		runErr = errors.Join(runErr, &cliError{err: errors.New("Spotify asked spindle to back off"), fix: "spindle sync --force",
-			note: "--force ignores that and may spend more quota", code: exitRateLimit})
-	}
 	if o.quiet && !a.jsonOut {
 		for _, r := range results {
 			for _, w := range r.Warnings {
@@ -131,8 +122,7 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 					fmt.Fprintf(a.stderr, "%sskipped: another spindle sync is running\n", a.logStamp)
 					return nil
 				}
-				return &cliError{err: errors.New("another spindle sync is running"), fix: "spindle sync status",
-					note: "wait for the running sync to finish, then rerun", code: exitRateLimit}
+				return lockedError("another spindle sync is running")
 			}
 			if err != nil {
 				return err
@@ -171,9 +161,7 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 				}
 			}
 			if a.jsonOut {
-				if err := a.writeJSON(out); err != nil {
-					return err
-				}
+				return a.writeResult("sync", out, runErr)
 			}
 			return runErr
 		},

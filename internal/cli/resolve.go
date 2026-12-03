@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"slices"
 	"strings"
 
@@ -84,12 +85,7 @@ ends one when Spotify answers a search in its scope.`,
 				if b, ok, err := syncer.BackedOff(ctx, db, spotify.BucketCatalog); err != nil {
 					return err
 				} else if ok && !force {
-					backoff = &cliError{
-						err:  fmt.Errorf("not calling Spotify until %s (%s); queries outside your library are listed as remaining", b.Until.Local().Format("2006-01-02 15:04"), b.Reason),
-						fix:  `spindle resolve --force "<artist> - <title>"`,
-						note: "Spotify asked spindle to back off; --force ignores that and may spend more quota",
-						code: exitRateLimit,
-					}
+					backoff = backedOff(b, "")
 				}
 			}
 			out := resolveOutput{Remaining: []string{}}
@@ -145,10 +141,12 @@ ends one when Spotify answers a search in its scope.`,
 			total := len(results) + len(out.Remaining)
 			out.List = store.NewList(results, total,
 				fmt.Sprintf("%d queries were not run; rerun resolve with the remaining ones", len(out.Remaining)))
+			if runErr == nil && len(results) > 0 && out.Unresolved == len(results) {
+				runErr = &cliError{err: fmt.Errorf("no Spotify track found for %d of %d queries", out.Unresolved, len(results)),
+					fix: `spindle resolve "<artist> - <title>"`, note: "check the spelling, or drop extra words such as (Remastered)", code: contract.NotFound}
+			}
 			if a.jsonOut {
-				if err := a.writeJSON(out); err != nil {
-					return err
-				}
+				return a.writeResult("resolve", out, runErr)
 			} else {
 				rows := make([][]string, len(results))
 				for i, res := range results {
@@ -159,14 +157,7 @@ ends one when Spotify answers a search in its scope.`,
 				}
 				a.printRows([]string{"QUERY", "URI", "QUALITY", "MATCH", "ALBUM"}, rows, total, out.Hint)
 			}
-			if runErr != nil {
-				return runErr
-			}
-			if len(results) > 0 && out.Unresolved == len(results) {
-				return &cliError{err: fmt.Errorf("no Spotify track found for %d of %d queries", out.Unresolved, len(results)),
-					fix: `spindle resolve "<artist> - <title>"`, note: "check the spelling, or drop extra words such as (Remastered)", code: exitNotFound}
-			}
-			return nil
+			return runErr
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "call Spotify even while a rate-limit back-off is recorded")

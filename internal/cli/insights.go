@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"io"
 	"regexp"
 	"slices"
@@ -180,7 +181,8 @@ they have none.`,
 	cmd.PersistentFlags().IntVar(&limit, "limit", defaultLimit, "maximum rows to show (0 for all)")
 	const hint = "Pass --limit N (0 for all)."
 	neverCaptured := func(kind, r string) error {
-		return &cliError{err: fmt.Errorf("no top %ss captured yet for %s", kind, r), fix: "spindle sync --only top --full", code: exitNotFound}
+		return &cliError{err: fmt.Errorf("no top %ss captured yet for %s", kind, r), fix: "spindle sync --only top --full", code: contract.NoDataYet,
+			details: map[string]any{"kind": "top_" + kind + "s"}}
 	}
 	for _, kind := range []string{"artist", "track"} {
 		cmd.AddCommand(&cobra.Command{

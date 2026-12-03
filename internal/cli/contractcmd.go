@@ -76,7 +76,8 @@ tables; the quota model and sync policy. docs/contract explains it.`,
 				for _, s := range schemas.All() {
 					names = append(names, s.Name)
 				}
-				return &cliError{err: fmt.Errorf("no schema named %q", args[0]), fix: "spindle contract", note: "schemas: " + strings.Join(names, ", "), code: exitNotFound}
+				return &cliError{err: relabel(fmt.Sprintf("no schema named %q", args[0]), &store.NotFoundError{Kind: "schema", Query: args[0], ByID: true}),
+					fix: "spindle contract", note: "schemas: " + strings.Join(names, ", ")}
 			}
 			if !a.jsonOut {
 				_, err := a.stdout.Write(data)
@@ -393,7 +394,7 @@ func helpCmd() *cobra.Command {
 					}
 				}
 				return &cliError{err: fmt.Errorf("unknown help topic %q", strings.Join(args, " ")), fix: "spindle help",
-					note: "topics: " + strings.Join(topics, ", "), code: exitUsage}
+					note: "topics: " + strings.Join(topics, ", "), code: contract.UnknownHelpTopic, details: map[string]any{"topics": topics}}
 			}
 			return target.Help()
 		},

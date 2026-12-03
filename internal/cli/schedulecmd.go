@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,7 @@ func (a *app) requireLaunchd() (*schedule.Launchd, error) {
 			err:  fmt.Errorf("spindle schedule uses launchd and only works on macOS (this is %s)", a.goos),
 			fix:  "(crontab -l 2>/dev/null | grep -vF " + shellQuote(cronMarker) + "; echo " + shellQuote(line) + ") | crontab -",
 			note: "the fix adds an hourly cron job instead (replacing any earlier spindle line): " + line,
-			code: exitUnsupported,
+			code: contract.UnsupportedPlatform,
 		}
 	}
 	return a.launchd()
@@ -80,14 +81,14 @@ func checkProgram(program string) (string, error) {
 	fix := "spindle schedule install --program <path of an installed spindle binary>"
 	fi, err := os.Stat(abs)
 	if err != nil {
-		return "", &cliError{err: fmt.Errorf("program %s: %w", abs, err), fix: fix, code: exitUsage}
+		return "", &cliError{err: fmt.Errorf("program %s: %w", abs, err), fix: fix, code: contract.Usage}
 	}
 	if fi.IsDir() || fi.Mode().Perm()&0o111 == 0 {
-		return "", &cliError{err: fmt.Errorf("program %s is not an executable file", abs), fix: fix, code: exitUsage}
+		return "", &cliError{err: fmt.Errorf("program %s is not an executable file", abs), fix: fix, code: contract.Usage}
 	}
 	if strings.Contains(abs, string(filepath.Separator)+"go-build") {
 		return "", &cliError{err: fmt.Errorf("program %s is a temporary build that will be deleted", abs), fix: fix,
-			note: "install spindle first (go install, or brew install), or pass the path of a built binary", code: exitUsage}
+			note: "install spindle first (go install, or brew install), or pass the path of a built binary", code: contract.Usage}
 	}
 	return abs, nil
 }
@@ -170,7 +171,10 @@ func (a *app) checkUnattended() error {
 		if os.Getenv("SPINDLE_CLIENT_ID") != "" {
 			note = "SPINDLE_CLIENT_ID is set in this shell, but the scheduled job does not inherit it"
 		}
-		return &cliError{err: spotify.ErrNoClientID, fix: "spindle config set client_id <client ID of your Spotify app>", note: note, code: exitAuth}
+		if note == "" {
+			return spotify.ErrNoClientID
+		}
+		return relabel(spotify.ErrNoClientID.Error()+": "+note, spotify.ErrNoClientID)
 	}
 	if _, err := spotify.LoadToken(a.paths.TokenFile()); err != nil {
 		return err
@@ -189,7 +193,7 @@ func (a *app) scheduleUninstallCmd() *cobra.Command {
 					err:  fmt.Errorf("spindle schedule uses launchd, which %s does not have, so there is no job to uninstall", a.goos),
 					fix:  "crontab -l | grep -vF " + shellQuote(cronMarker) + " | crontab -",
 					note: "the fix removes a spindle cron line, if you added one",
-					code: exitUnsupported,
+					code: contract.UnsupportedPlatform,
 				}
 			}
 			l, err := a.launchd()
