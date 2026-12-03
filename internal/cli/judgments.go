@@ -56,7 +56,7 @@ func spotifyRef(s string) (kind, id string, ok bool) {
 }
 
 // parseSubject turns a subject argument into a library item.
-func parseSubject(cmd *cobra.Command, db *store.DB, s string) (store.Subject, error) {
+func parseSubject(cmd *cobra.Command, q store.Querier, s string) (store.Subject, error) {
 	s = strings.TrimSpace(s)
 	typ, ref := "", s
 	if t, r, ok := strings.Cut(s, ":"); ok && slices.Contains(store.SubjectTypes, t) {
@@ -69,12 +69,12 @@ func parseSubject(cmd *cobra.Command, db *store.DB, s string) (store.Subject, er
 		case typ != "" && kind != typ:
 			return store.Subject{}, usageError(cmd, fmt.Errorf("%q is a %s, not a %s", s, kind, typ))
 		}
-		return store.ResolveSubject(cmd.Context(), db, kind, "spotify:"+kind+":"+id)
+		return store.ResolveSubject(cmd.Context(), q, kind, "spotify:"+kind+":"+id)
 	}
 	if typ == "" || ref == "" {
 		return store.Subject{}, usageError(cmd, fmt.Errorf("subject %q is not a Spotify URI or URL, or <type>:<ref> such as track:\"Khruangbin - Maria También\"", s))
 	}
-	return store.ResolveSubject(cmd.Context(), db, typ, ref)
+	return store.ResolveSubject(cmd.Context(), q, typ, ref)
 }
 
 // readLines returns stdin's non-blank lines that are not # comments, with
@@ -92,13 +92,12 @@ func readLines(r io.Reader) ([]string, []int, error) {
 	return lines, nums, sc.Err()
 }
 
-// subjects parses subject arguments, reading stdin's lines for "-". retry
-// builds the command to rerun with a subject substituted, for the fix of an
-// ambiguous name. Every bad subject is reported, with its stdin line.
-func subjects(cmd *cobra.Command, db *store.DB, args []string, retry func(subject string) string) ([]store.Subject, error) {
-	var refs, where []string
+// readSubjectRefs gathers subject arguments, reading stdin's lines for "-",
+// with where each came from (argument n, stdin line n). It runs before the
+// write transaction, so the lock is never held while stdin is read.
+func readSubjectRefs(cmd *cobra.Command, args []string) (refs, where []string, err error) {
 	if stdins := len(slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s != "-" })); stdins > 1 {
-		return nil, usageError(cmd, errors.New("- (stdin) may be given once"))
+		return nil, nil, usageError(cmd, errors.New("- (stdin) may be given once"))
 	}
 	for i, arg := range args {
 		if arg != "-" {
@@ -107,21 +106,29 @@ func subjects(cmd *cobra.Command, db *store.DB, args []string, retry func(subjec
 		}
 		lines, nums, err := readLines(cmd.InOrStdin())
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if len(lines) == 0 {
-			return nil, usageError(cmd, errors.New("no subjects given (stdin was empty)"))
+			return nil, nil, usageError(cmd, errors.New("no subjects given (stdin was empty)"))
 		}
 		for j, l := range lines {
 			refs, where = append(refs, l), append(where, "stdin line "+strconv.Itoa(nums[j]))
 		}
 	}
+	return refs, where, nil
+}
+
+// resolveSubjects resolves subject refs from readSubjectRefs through q
+// (the write transaction, so what is resolved is what gets written). retry
+// builds the command to rerun with a subject substituted, for the fix of an
+// ambiguous name. Every bad subject is reported, with its stdin line.
+func resolveSubjects(cmd *cobra.Command, q store.Querier, refs, where []string, retry func(subject string) string) ([]store.Subject, error) {
 	var out []store.Subject
 	var problems []problem
 	var first error
 	code := exitNotFound
 	for i, r := range refs {
-		s, err := parseSubject(cmd, db, r)
+		s, err := parseSubject(cmd, q, r)
 		if err != nil {
 			// Only a single subject gets a full command to rerun: in a
 			// batch it would cover that subject alone.
@@ -234,22 +241,34 @@ subject its own tags and reason, use spindle tag apply.
 			if err != nil {
 				return err
 			}
-			tags, err := store.LookupTags(cmd.Context(), db, tagArgs)
-			if err != nil {
-				return err
-			}
+			// stdin is read before the transaction; a problem with it is
+			// reported after unknown tags, as before.
+			refs, where, refsErr := readSubjectRefs(cmd, subArgs)
 			retry := func(subject string) string {
 				return fmt.Sprintf("%s %s %s --reason %s", cmd.CommandPath(), subject, quoteAll(tagArgs), store.ShellQuote(reason))
 			}
-			subs, err := subjects(cmd, db, subArgs, retry)
+			var aliases map[string]string
+			// Tags and subjects resolve inside the write transaction, so a
+			// concurrent vocab change cannot slip in between.
+			changes, err := store.RecordTagOps(cmd.Context(), db, func(q store.Querier) ([]store.TagOp, error) {
+				tags, err := store.LookupTags(cmd.Context(), q, tagArgs)
+				if err != nil {
+					return nil, err
+				}
+				if refsErr != nil {
+					return nil, refsErr
+				}
+				subs, err := resolveSubjects(cmd, q, refs, where, retry)
+				if err != nil {
+					return nil, err
+				}
+				aliases = tagAliases(tags)
+				return store.TagOpsFor(subs, tags, op, reason)
+			})
 			if err != nil {
 				return err
 			}
-			changes, err := store.ApplyTags(cmd.Context(), db, subs, tags, op, reason)
-			if err != nil {
-				return err
-			}
-			return a.printTagChanges(op, reason, tagAliases(tags), changes)
+			return a.printTagChanges(op, reason, aliases, changes)
 		},
 	}
 	cmd.Flags().StringVar(&reason, "reason", "", "why (required; stored with each judgment)")
@@ -312,70 +331,83 @@ Otherwise every change is recorded in one transaction.
 			if err != nil {
 				return err
 			}
-			ctx := cmd.Context()
-			var ops []store.TagOp
-			var problems []problem
-			aliases := map[string]string{}
-			notFound := true
-			bad := func(n int, err error) {
-				var nf *store.NotFoundError
-				var amb *store.AmbiguousError
-				var ut *store.UnknownTagError
-				if !errors.As(err, &nf) && !errors.As(err, &amb) && !errors.As(err, &ut) {
-					notFound = false
-				}
-				problems = append(problems, newProblem("line "+strconv.Itoa(n), err))
-			}
-			for i, line := range lines {
-				var tl tagLine
-				dec := json.NewDecoder(strings.NewReader(line))
-				dec.DisallowUnknownFields()
-				err := dec.Decode(&tl)
-				if err == nil && dec.More() {
-					err = errors.New("more than one JSON value on the line")
-				}
-				if err != nil {
-					bad(nums[i], fmt.Errorf("not a JSON object with subject, add, remove and reason: %v", err))
-					continue
-				}
-				sub, err := parseSubject(cmd, db, tl.Subject)
-				if err != nil {
-					bad(nums[i], err)
-					continue
-				}
-				op := store.TagOp{Subject: sub, Reason: tl.Reason}
-				if op.Add, err = store.LookupTags(ctx, db, tl.Add); err != nil {
-					bad(nums[i], err)
-					continue
-				}
-				if op.Remove, err = store.LookupTags(ctx, db, tl.Remove); err != nil {
-					bad(nums[i], err)
-					continue
-				}
-				if err := store.CheckTagOp(op); err != nil {
-					bad(nums[i], err)
-					continue
-				}
-				for k, v := range tagAliases(append(slices.Clone(op.Add), op.Remove...)) {
-					aliases[k] = v
-				}
-				ops = append(ops, op)
-			}
-			if len(problems) > 0 {
-				code := exitUsage
-				if notFound {
-					code = exitNotFound
-				}
-				return &batchError{msg: fmt.Sprintf("%d of %d lines have problems; nothing was recorded", len(problems), len(lines)),
-					problems: problems, fix: "spindle tag apply --help", note: "fix those lines and rerun; subjects resolve as in spindle show, tags as in spindle vocab ls", code: code}
-			}
-			changes, err := store.ApplyTagOps(ctx, db, ops)
+			var aliases map[string]string
+			// Lines are checked inside the write transaction, so a concurrent
+			// vocab change either shows up as a problem or waits.
+			changes, err := store.RecordTagOps(cmd.Context(), db, func(q store.Querier) ([]store.TagOp, error) {
+				ops, al, err := checkTagLines(cmd, q, lines, nums)
+				aliases = al
+				return ops, err
+			})
 			if err != nil {
 				return err
 			}
 			return a.printTagChanges("apply", "", aliases, changes)
 		},
 	}
+}
+
+// checkTagLines parses and resolves tag apply's lines through q, returning
+// the ops and the aliases used, or a batch error listing every bad line.
+func checkTagLines(cmd *cobra.Command, q store.Querier, lines []string, nums []int) ([]store.TagOp, map[string]string, error) {
+	ctx := cmd.Context()
+	var ops []store.TagOp
+	var problems []problem
+	aliases := map[string]string{}
+	notFound := true
+	bad := func(n int, err error) {
+		var nf *store.NotFoundError
+		var amb *store.AmbiguousError
+		var ut *store.UnknownTagError
+		if !errors.As(err, &nf) && !errors.As(err, &amb) && !errors.As(err, &ut) {
+			notFound = false
+		}
+		problems = append(problems, newProblem("line "+strconv.Itoa(n), err))
+	}
+	for i, line := range lines {
+		var tl tagLine
+		dec := json.NewDecoder(strings.NewReader(line))
+		dec.DisallowUnknownFields()
+		err := dec.Decode(&tl)
+		if err == nil && dec.More() {
+			err = errors.New("more than one JSON value on the line")
+		}
+		if err != nil {
+			bad(nums[i], fmt.Errorf("not a JSON object with subject, add, remove and reason: %v", err))
+			continue
+		}
+		sub, err := parseSubject(cmd, q, tl.Subject)
+		if err != nil {
+			bad(nums[i], err)
+			continue
+		}
+		op := store.TagOp{Subject: sub, Reason: tl.Reason}
+		if op.Add, err = store.LookupTags(ctx, q, tl.Add); err != nil {
+			bad(nums[i], err)
+			continue
+		}
+		if op.Remove, err = store.LookupTags(ctx, q, tl.Remove); err != nil {
+			bad(nums[i], err)
+			continue
+		}
+		if err := store.CheckTagOp(op); err != nil {
+			bad(nums[i], err)
+			continue
+		}
+		for k, v := range tagAliases(append(slices.Clone(op.Add), op.Remove...)) {
+			aliases[k] = v
+		}
+		ops = append(ops, op)
+	}
+	if len(problems) > 0 {
+		code := exitUsage
+		if notFound {
+			code = exitNotFound
+		}
+		return nil, nil, &batchError{msg: fmt.Sprintf("%d of %d lines have problems; nothing was recorded", len(problems), len(lines)),
+			problems: problems, fix: "spindle tag apply --help", note: "fix those lines and rerun; subjects resolve as in spindle show, tags as in spindle vocab ls", code: code}
+	}
+	return ops, aliases, nil
 }
 
 // printTagChanges reports tag add, rm or apply: an alias line per alias, a
@@ -576,11 +608,13 @@ func (a *app) noteCmd() *cobra.Command {
 			retry := func(subject string) string {
 				return fmt.Sprintf("spindle note %s %s", subject, store.ShellQuote(text))
 			}
-			subs, err := subjects(cmd, db, args[:len(args)-1], retry)
+			refs, where, err := readSubjectRefs(cmd, args[:len(args)-1])
 			if err != nil {
 				return err
 			}
-			ids, err := store.AddNotes(cmd.Context(), db, subs, text)
+			subs, ids, err := store.AddNotes(cmd.Context(), db, text, func(q store.Querier) ([]store.Subject, error) {
+				return resolveSubjects(cmd, q, refs, where, retry)
+			})
 			if err != nil {
 				return err
 			}

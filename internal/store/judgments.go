@@ -949,66 +949,88 @@ func CheckTagOp(op TagOp) error {
 // removals, then additions. Adding an energy tag removes the subject's other
 // energy tag, since a subject sits at one point on the scale.
 func ApplyTagOps(ctx context.Context, db *DB, ops []TagOp) ([]TagChange, error) {
-	for _, op := range ops {
-		if err := CheckTagOp(op); err != nil {
-			return nil, err
-		}
-	}
-	var out []TagChange
-	err := db.Tx(ctx, func(tx *sql.Tx) error {
-		out = out[:0]
-		now := Now()
-		for _, op := range ops {
-			s, reason := op.Subject, strings.TrimSpace(op.Reason)
-			current, err := currentTagKinds(ctx, tx, s)
-			if err != nil {
-				return err
-			}
-			ch := TagChange{Subject: s, Added: []string{}, Removed: []string{}, Unchanged: []string{}, Replaced: []string{}}
-			for _, t := range op.Remove {
-				if _, has := current[t.Name]; !has {
-					ch.Unchanged = append(ch.Unchanged, t.Name)
-					continue
-				}
-				if err := insertJudgment(ctx, tx, s, "remove", t.Name, reason, now); err != nil {
-					return err
-				}
-				delete(current, t.Name)
-				ch.Removed = append(ch.Removed, t.Name)
-			}
-			for _, t := range op.Add {
-				if _, has := current[t.Name]; has {
-					ch.Unchanged = append(ch.Unchanged, t.Name)
-					continue
-				}
-				if t.Kind == "energy" {
-					for _, name := range sortedKeys(current) {
-						if current[name] != "energy" {
-							continue
-						}
-						if err := insertJudgment(ctx, tx, s, "remove", name, "replaced by "+t.Name+": "+reason, now); err != nil {
-							return err
-						}
-						delete(current, name)
-						ch.Replaced = append(ch.Replaced, name)
-					}
-				}
-				if err := insertJudgment(ctx, tx, s, "add", t.Name, reason, now); err != nil {
-					return err
-				}
-				current[t.Name] = t.Kind
-				ch.Added = append(ch.Added, t.Name)
-			}
-			out = append(out, ch)
-		}
-		return nil
-	})
-	return out, err
+	return RecordTagOps(ctx, db, func(Querier) ([]TagOp, error) { return ops, nil })
 }
 
-// ApplyTags adds (op "add") or removes (op "remove") the same tags on each
-// subject; see ApplyTagOps.
-func ApplyTags(ctx context.Context, db *DB, subjects []Subject, tags []ResolvedTag, op, reason string) ([]TagChange, error) {
+// RecordTagOps runs prepare inside the write transaction, then checks and
+// records the ops it returns as ApplyTagOps does. Subjects and tags that
+// prepare resolves through q are the ones written: a concurrent vocab
+// rename or rm either commits first, and prepare sees it, or waits for this
+// transaction. If prepare or a check fails, nothing is recorded and its
+// error is returned as is.
+func RecordTagOps(ctx context.Context, db *DB, prepare func(q Querier) ([]TagOp, error)) ([]TagChange, error) {
+	var out []TagChange
+	err := db.Tx(ctx, func(tx *sql.Tx) error {
+		ops, err := prepare(tx)
+		if err != nil {
+			return err
+		}
+		for _, op := range ops {
+			if err := CheckTagOp(op); err != nil {
+				return err
+			}
+		}
+		out, err = recordTagOps(ctx, tx, ops)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func recordTagOps(ctx context.Context, tx *sql.Tx, ops []TagOp) ([]TagChange, error) {
+	out := make([]TagChange, 0, len(ops))
+	now := Now()
+	for _, op := range ops {
+		s, reason := op.Subject, strings.TrimSpace(op.Reason)
+		current, err := currentTagKinds(ctx, tx, s)
+		if err != nil {
+			return nil, err
+		}
+		ch := TagChange{Subject: s, Added: []string{}, Removed: []string{}, Unchanged: []string{}, Replaced: []string{}}
+		for _, t := range op.Remove {
+			if _, has := current[t.Name]; !has {
+				ch.Unchanged = append(ch.Unchanged, t.Name)
+				continue
+			}
+			if err := insertJudgment(ctx, tx, s, "remove", t.Name, reason, now); err != nil {
+				return nil, err
+			}
+			delete(current, t.Name)
+			ch.Removed = append(ch.Removed, t.Name)
+		}
+		for _, t := range op.Add {
+			if _, has := current[t.Name]; has {
+				ch.Unchanged = append(ch.Unchanged, t.Name)
+				continue
+			}
+			if t.Kind == "energy" {
+				for _, name := range sortedKeys(current) {
+					if current[name] != "energy" {
+						continue
+					}
+					if err := insertJudgment(ctx, tx, s, "remove", name, "replaced by "+t.Name+": "+reason, now); err != nil {
+						return nil, err
+					}
+					delete(current, name)
+					ch.Replaced = append(ch.Replaced, name)
+				}
+			}
+			if err := insertJudgment(ctx, tx, s, "add", t.Name, reason, now); err != nil {
+				return nil, err
+			}
+			current[t.Name] = t.Kind
+			ch.Added = append(ch.Added, t.Name)
+		}
+		out = append(out, ch)
+	}
+	return out, nil
+}
+
+// TagOpsFor builds one op per subject that adds (op "add") or removes (op
+// "remove") the same tags.
+func TagOpsFor(subjects []Subject, tags []ResolvedTag, op, reason string) ([]TagOp, error) {
 	ops := make([]TagOp, len(subjects))
 	for i, s := range subjects {
 		ops[i] = TagOp{Subject: s, Reason: reason}
@@ -1020,6 +1042,16 @@ func ApplyTags(ctx context.Context, db *DB, subjects []Subject, tags []ResolvedT
 		default:
 			return nil, fmt.Errorf("unknown op %q", op)
 		}
+	}
+	return ops, nil
+}
+
+// ApplyTags adds (op "add") or removes (op "remove") the same tags on each
+// subject; see ApplyTagOps.
+func ApplyTags(ctx context.Context, db *DB, subjects []Subject, tags []ResolvedTag, op, reason string) ([]TagChange, error) {
+	ops, err := TagOpsFor(subjects, tags, op, reason)
+	if err != nil {
+		return nil, err
 	}
 	return ApplyTagOps(ctx, db, ops)
 }
@@ -1050,18 +1082,25 @@ func currentTagKinds(ctx context.Context, q Querier, s Subject) (map[string]stri
 	return out, rows.Err()
 }
 
-// AddNotes records the same free-text note on each subject, in one
-// transaction, returning the judgment IDs.
-func AddNotes(ctx context.Context, db *DB, subjects []Subject, text string) ([]int64, error) {
+// AddNotes records the same free-text note on each subject that prepare
+// resolves, in one transaction with the resolution, returning the subjects
+// and the judgment IDs. If prepare fails, nothing is recorded and its error
+// is returned as is.
+func AddNotes(ctx context.Context, db *DB, text string, prepare func(q Querier) ([]Subject, error)) ([]Subject, []int64, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return nil, &InvalidError{Msg: "the note is empty"}
+		return nil, nil, &InvalidError{Msg: "the note is empty"}
 	}
+	var subjects []Subject
 	var ids []int64
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
-		ids = ids[:0]
+		subs, err := prepare(tx)
+		if err != nil {
+			return err
+		}
 		now := Now()
-		for _, s := range subjects {
+		written := make([]int64, 0, len(subs))
+		for _, s := range subs {
 			res, err := tx.ExecContext(ctx, `INSERT INTO judgments (subject_type, subject_id, op, note, created_at) VALUES (?, ?, 'note', ?, ?)`,
 				s.Type, s.ID, text, now)
 			if err != nil {
@@ -1071,11 +1110,15 @@ func AddNotes(ctx context.Context, db *DB, subjects []Subject, text string) ([]i
 			if err != nil {
 				return err
 			}
-			ids = append(ids, id)
+			written = append(written, id)
 		}
+		subjects, ids = subs, written
 		return nil
 	})
-	return ids, err
+	if err != nil {
+		return nil, nil, err
+	}
+	return subjects, ids, nil
 }
 
 type CurrentTag struct {
