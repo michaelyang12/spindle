@@ -416,17 +416,6 @@ func TestSyncShow(t *testing.T) {
 	if !strings.Contains(r.stderr, fakespotify.TrackMaria) || !strings.Contains(r.stderr, "fix: spindle show track <one of the candidate URIs>") || r.code != exitNotFound {
 		t.Fatalf("ambiguous: %s", r.stderr)
 	}
-
-	out = e.ok("schema")
-	for _, want := range []string{"saved_tracks (table)", "playlist_current (view)", "track_id TEXT (pk, -> tracks.id)"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("schema missing %q", want)
-		}
-	}
-	out = e.ok("schema", "playlist_items")
-	if !strings.Contains(out, "CREATE TABLE playlist_items") {
-		t.Fatalf("schema table sql:\n%s", out)
-	}
 }
 
 func TestSyncLockPreventsOverlap(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/michaelyang12/spindle/internal/contract"
+	"github.com/michaelyang12/spindle/internal/store"
 )
 
 // sqlDoc is the data of a spindle sql document, with each value kept as
@@ -193,5 +194,86 @@ func TestCheckReadOnlyQuery(t *testing.T) {
 		if err := checkReadOnlyQuery(q); err == nil {
 			t.Errorf("%q accepted", q)
 		}
+	}
+}
+
+func TestSchemaDocument(t *testing.T) {
+	e := syncedCLI(t)
+	var all contract.SchemaResult
+	e.docOK("schema", &all, "schema")
+	if all.Database.Path != e.paths.DBFile() || all.Database.SchemaVersion != store.SchemaVersion() {
+		t.Errorf("database = %+v", all.Database)
+	}
+	tables := all.Tables.Items
+	if all.Tables.Total != len(tables) || !slices.Equal(all.Tables.Order, []string{"kind", "name"}) {
+		t.Errorf("tables list = total %d of %d, order %v", all.Tables.Total, len(tables), all.Tables.Order)
+	}
+	sorted := slices.IsSortedFunc(tables, func(a, b contract.SchemaTable) int {
+		return strings.Compare(a.Kind+" "+a.Name, b.Kind+" "+b.Name)
+	})
+	byName := map[string]contract.SchemaTable{}
+	for _, tb := range tables {
+		if tb.SQL != nil || tb.Description == nil {
+			t.Errorf("%s: sql %v, description %v", tb.Name, tb.SQL, tb.Description)
+		}
+		byName[tb.Name] = tb
+	}
+	if !sorted {
+		t.Errorf("tables not in kind, name order")
+	}
+	items := byName["playlist_items"]
+	if !slices.Equal(items.PrimaryKey, []string{"playlist_id", "position"}) {
+		t.Errorf("playlist_items primary key = %v", items.PrimaryKey)
+	}
+	for _, c := range items.Columns {
+		switch c.Name {
+		case "track_id":
+			if c.References == nil || *c.References != (contract.ColumnRef{Table: "tracks", Column: "id"}) || c.NotNull || *c.Type != "TEXT" {
+				t.Errorf("track_id = %+v", c)
+			}
+		case "position":
+			if c.References != nil || !c.NotNull {
+				t.Errorf("position = %+v", c)
+			}
+		}
+	}
+	if w := all.Affinity.Weights; w.Saved != 3 || w.PlayDecayDays != 30 || !strings.HasPrefix(all.Affinity.Formula, "track_affinity.score = 3*saved") {
+		t.Errorf("affinity = %+v", all.Affinity)
+	}
+
+	var one contract.SchemaResult
+	e.docOK("schema", &one, "schema", "track_affinity")
+	view := one.Tables.Items
+	if len(view) != 1 || view[0].Kind != "view" || view[0].PrimaryKey == nil || len(view[0].PrimaryKey) != 0 ||
+		view[0].SQL == nil || !strings.HasPrefix(*view[0].SQL, "CREATE VIEW track_affinity") {
+		t.Fatalf("one view = %+v", view)
+	}
+	var withSQL contract.SchemaResult
+	e.docOK("schema", &withSQL, "schema", "--sql")
+	for _, tb := range withSQL.Tables.Items {
+		if tb.SQL == nil {
+			t.Errorf("--sql: %s has no CREATE statement", tb.Name)
+		}
+	}
+	if r, ej := e.failJSON("schema", "nope"); r.code != exitNotFound || ej.Code != contract.NotFound {
+		t.Fatalf("unknown table: %s", r.stderr)
+	}
+}
+
+func TestSchemaText(t *testing.T) {
+	e := syncedCLI(t)
+	out := e.ok("schema")
+	for _, want := range []string{"saved_tracks (table)", "playlist_current (view)", "track_id TEXT (pk, -> tracks.id)",
+		"track_affinity.score = 3*saved"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("schema missing %q", want)
+		}
+	}
+	if strings.Contains(out, "CREATE TABLE") {
+		t.Errorf("schema without --sql prints CREATE statements")
+	}
+	out = e.ok("schema", "playlist_items")
+	if !strings.Contains(out, "CREATE TABLE playlist_items") {
+		t.Fatalf("schema table sql:\n%s", out)
 	}
 }
