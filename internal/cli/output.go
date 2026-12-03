@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -585,6 +586,17 @@ func explain(err error, cmdPath string) errorJSON {
 	case errors.As(err, &be):
 		out.Error, out.Problems, out.Fix, out.Note, out.Code = be.msg, be.problems, be.fix, be.note, be.code
 	case errors.As(err, &ce):
+		if ce.code == 0 {
+			// withFix only decorates: classify the wrapped error first, so
+			// its exit code survives. A known class's own fix is more
+			// specific than the wrapper's, which fills in what it leaves out.
+			if inner := explain(ce.err, cmdPath); inner.Code != exitError {
+				inner.Error = out.Error
+				inner.Fix = cmp.Or(inner.Fix, ce.fix)
+				inner.Note = cmp.Or(inner.Note, ce.note)
+				return inner
+			}
+		}
 		out.Fix, out.Note = ce.fix, ce.note
 		if ce.code != 0 {
 			out.Code = ce.code
