@@ -7,6 +7,7 @@ package planfile
 
 import (
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/jsontree"
 	"regexp"
 	"slices"
 	"strconv"
@@ -147,7 +148,7 @@ func (p *Plan) Locate(pointer string) (line, col int) {
 	}
 	for {
 		if off, ok := p.offsets[pointer]; ok {
-			return lineCol(p.data, off)
+			return jsontree.LineCol(p.data, off)
 		}
 		i := strings.LastIndexByte(pointer, '/')
 		if i < 0 {
@@ -195,9 +196,9 @@ func CanonicalPlaylist(s string) string {
 // Parse reads a plan file. A refused plan returns an *InvalidError listing
 // every problem; warnings of an accepted plan are in Plan.Warnings.
 func Parse(data []byte) (*Plan, error) {
-	root, err := parseTree(data)
+	root, err := jsontree.Parse(data)
 	if err != nil {
-		se := err.(*SyntaxError)
+		se := err.(*jsontree.SyntaxError)
 		return nil, &InvalidError{PhasesRun: []string{"syntax"}, Problems: []Problem{{Code: "json_syntax", Severity: "error",
 			Message: "not a plan file: " + se.Msg, Line: se.Line, Column: se.Column, Phase: "syntax", Details: map[string]any{},
 			Fix: "spindle plan check --help"}}}
@@ -217,12 +218,12 @@ type validator struct {
 	probs []Problem
 }
 
-func (v *validator) index(n *node, ptr string) {
-	v.plan.offsets[ptr] = n.off
-	for _, m := range n.members {
-		v.index(m.val, ptr+"/"+escape(m.key))
+func (v *validator) index(n *jsontree.Node, ptr string) {
+	v.plan.offsets[ptr] = n.Off
+	for _, m := range n.Members {
+		v.index(m.Val, ptr+"/"+escape(m.Key))
 	}
-	for i, it := range n.items {
+	for i, it := range n.Items {
 		v.index(it, ptr+"/"+strconv.Itoa(i))
 	}
 }
@@ -231,10 +232,10 @@ func escape(key string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
 }
 
-func (v *validator) add(code, ptr, msg string, n *node, details map[string]any) {
+func (v *validator) add(code, ptr, msg string, n *jsontree.Node, details map[string]any) {
 	p := v.plan.NewProblem(code, "schema", ptr, msg)
 	if n != nil {
-		p.Value = n.value()
+		p.Value = n.Value()
 	}
 	if details != nil {
 		p.Details = details
@@ -247,8 +248,8 @@ func (v *validator) add(code, ptr, msg string, n *node, details map[string]any) 
 
 // is checks n's type; want is a JSON Schema type ("integer" for numbers
 // without a fraction).
-func (v *validator) is(n *node, ptr, want string) bool {
-	got := n.typeName()
+func (v *validator) is(n *jsontree.Node, ptr, want string) bool {
+	got := n.TypeName()
 	if got == want || (want == "number" && got == "integer") {
 		return true
 	}
@@ -258,19 +259,19 @@ func (v *validator) is(n *node, ptr, want string) bool {
 }
 
 // closed reports keys of an object outside allowed.
-func (v *validator) closed(n *node, ptr string, allowed []string) {
-	for _, m := range n.members {
-		if !slices.Contains(allowed, m.key) {
-			v.add("unknown_field", ptr+"/"+escape(m.key), fmt.Sprintf("unknown key %q (allowed: %s)", m.key, strings.Join(allowed, ", ")),
-				m.val, map[string]any{"allowed": allowed})
+func (v *validator) closed(n *jsontree.Node, ptr string, allowed []string) {
+	for _, m := range n.Members {
+		if !slices.Contains(allowed, m.Key) {
+			v.add("unknown_field", ptr+"/"+escape(m.Key), fmt.Sprintf("unknown key %q (allowed: %s)", m.Key, strings.Join(allowed, ", ")),
+				m.Val, map[string]any{"allowed": allowed})
 		}
 	}
 }
 
-func (v *validator) required(n *node, ptr string, keys ...string) bool {
+func (v *validator) required(n *jsontree.Node, ptr string, keys ...string) bool {
 	ok := true
 	for _, k := range keys {
-		if n.get(k) == nil {
+		if n.Get(k) == nil {
 			where := label(ptr)
 			v.add("missing_field", ptr, fmt.Sprintf("%s needs %q", where, k), nil, map[string]any{"field": k})
 			ok = false
@@ -279,15 +280,15 @@ func (v *validator) required(n *node, ptr string, keys ...string) bool {
 	return ok
 }
 
-func (v *validator) str(n *node, ptr string) (*string, bool) {
+func (v *validator) str(n *jsontree.Node, ptr string) (*string, bool) {
 	if n == nil || !v.is(n, ptr, "string") {
 		return nil, false
 	}
-	s := n.str
+	s := n.Str
 	return &s, true
 }
 
-func (v *validator) nonBlankStr(n *node, ptr, what string) (string, bool) {
+func (v *validator) nonBlankStr(n *jsontree.Node, ptr, what string) (string, bool) {
 	s, ok := v.str(n, ptr)
 	if !ok {
 		return "", false
@@ -299,18 +300,18 @@ func (v *validator) nonBlankStr(n *node, ptr, what string) (string, bool) {
 	return *s, true
 }
 
-func (v *validator) boolean(n *node, ptr string) (bool, bool) {
+func (v *validator) boolean(n *jsontree.Node, ptr string) (bool, bool) {
 	if n == nil || !v.is(n, ptr, "boolean") {
 		return false, false
 	}
-	return n.boolean, true
+	return n.Bool, true
 }
 
-func (v *validator) intMin(n *node, ptr string, minimum int) (int, bool) {
+func (v *validator) intMin(n *jsontree.Node, ptr string, minimum int) (int, bool) {
 	if !v.is(n, ptr, "integer") {
 		return 0, false
 	}
-	i, _ := n.integer()
+	i, _ := n.Integer()
 	if i < minimum {
 		v.add("invalid_value", ptr, fmt.Sprintf("%s must be %d or more", label(ptr), minimum), n, map[string]any{"keyword": "minimum"})
 		return 0, false
@@ -318,34 +319,34 @@ func (v *validator) intMin(n *node, ptr string, minimum int) (int, bool) {
 	return i, true
 }
 
-func (v *validator) top(root *node) {
+func (v *validator) top(root *jsontree.Node) {
 	if !v.is(root, "", "object") {
 		return
 	}
 	p := v.plan
 	v.closed(root, "", []string{"$schema", "version", "description", "undoes", "ops"})
-	if n := root.get("$schema"); n != nil {
+	if n := root.Get("$schema"); n != nil {
 		v.str(n, "/$schema")
 	}
-	switch n := root.get("version"); {
+	switch n := root.Get("version"); {
 	case n == nil:
 		p.VersionMissing = true
 		w := p.NewProblem("plan_version_missing", "schema", "", `the plan has no "version"; it is read as version 1. Add "version": 1`)
 		w.Severity = "warning"
 		p.Warnings = append(p.Warnings, w)
 	case v.is(n, "/version", "integer"):
-		if i, _ := n.integer(); i != Version {
+		if i, _ := n.Integer(); i != Version {
 			v.add("version_unsupported", "/version", fmt.Sprintf("plan version %d is not supported; this spindle reads version %d", i, Version),
 				n, map[string]any{"supported": []int{Version}})
 		}
 	}
-	if n := root.get("description"); n != nil {
+	if n := root.Get("description"); n != nil {
 		p.Description, _ = v.str(n, "/description")
 	}
-	if n := root.get("undoes"); n != nil {
+	if n := root.Get("undoes"); n != nil {
 		v.undoes(n)
 	}
-	n := root.get("ops")
+	n := root.Get("ops")
 	if n == nil {
 		v.required(root, "", "ops")
 		return
@@ -353,15 +354,15 @@ func (v *validator) top(root *node) {
 	if !v.is(n, "/ops", "array") {
 		return
 	}
-	if len(n.items) == 0 {
+	if len(n.Items) == 0 {
 		v.add("invalid_value", "/ops", "ops is empty; a plan needs at least one op", n, map[string]any{"keyword": "minItems"})
 	}
-	for i, it := range n.items {
+	for i, it := range n.Items {
 		p.Ops = append(p.Ops, v.op(it, fmt.Sprintf("/ops/%d", i)))
 	}
 }
 
-func (v *validator) undoes(n *node) {
+func (v *validator) undoes(n *jsontree.Node) {
 	const ptr = "/undoes"
 	if !v.is(n, ptr, "object") {
 		return
@@ -372,13 +373,13 @@ func (v *validator) undoes(n *node) {
 	}
 	u := &Undoes{Playlists: []string{}, LaterApplies: []int64{}}
 	ok := true
-	if id, good := v.intMin(n.get("apply_id"), ptr+"/apply_id", 1); good {
+	if id, good := v.intMin(n.Get("apply_id"), ptr+"/apply_id", 1); good {
 		u.ApplyID = int64(id)
 	} else {
 		ok = false
 	}
-	if ls := n.get("playlists"); v.is(ls, ptr+"/playlists", "array") {
-		for i, it := range ls.items {
+	if ls := n.Get("playlists"); v.is(ls, ptr+"/playlists", "array") {
+		for i, it := range ls.Items {
 			if s, good := v.nonBlankStr(it, fmt.Sprintf("%s/playlists/%d", ptr, i), "a playlist reference"); good {
 				u.Playlists = append(u.Playlists, CanonicalPlaylist(s))
 			} else {
@@ -388,8 +389,8 @@ func (v *validator) undoes(n *node) {
 	} else {
 		ok = false
 	}
-	if ls := n.get("later_applies"); v.is(ls, ptr+"/later_applies", "array") {
-		for i, it := range ls.items {
+	if ls := n.Get("later_applies"); v.is(ls, ptr+"/later_applies", "array") {
+		for i, it := range ls.Items {
 			if id, good := v.intMin(it, fmt.Sprintf("%s/later_applies/%d", ptr, i), 1); good {
 				u.LaterApplies = append(u.LaterApplies, int64(id))
 			} else {
@@ -404,12 +405,12 @@ func (v *validator) undoes(n *node) {
 	}
 }
 
-func (v *validator) op(n *node, ptr string) Op {
+func (v *validator) op(n *jsontree.Node, ptr string) Op {
 	var o Op
 	if !v.is(n, ptr, "object") {
 		return o
 	}
-	opN := n.get("op")
+	opN := n.Get("op")
 	if opN == nil {
 		v.required(n, ptr, "op")
 		return o
@@ -426,23 +427,23 @@ func (v *validator) op(n *node, ptr string) Op {
 	}
 	o.Op = *s
 	v.closed(n, ptr, append([]string{"op", "why"}, keys...))
-	if w := n.get("why"); w != nil {
+	if w := n.Get("why"); w != nil {
 		o.Why, _ = v.str(w, ptr+"/why")
 	}
 	switch o.Op {
 	case "create":
 		if v.required(n, ptr, "name") {
-			o.Name, _ = v.nonBlankStr(n.get("name"), ptr+"/name", "a playlist name")
+			o.Name, _ = v.nonBlankStr(n.Get("name"), ptr+"/name", "a playlist name")
 		}
 	case "rename":
-		if n.get("name") == nil && n.get("description") == nil {
+		if n.Get("name") == nil && n.Get("description") == nil {
 			v.add("rename_without_change", ptr, "rename needs a name, a description, or both", nil, nil)
 		}
-		if nm := n.get("name"); nm != nil {
+		if nm := n.Get("name"); nm != nil {
 			o.Name, _ = v.nonBlankStr(nm, ptr+"/name", "a playlist name")
 		}
 	case "delete", "restore":
-		one, many := n.get("playlist"), n.get("playlists")
+		one, many := n.Get("playlist"), n.Get("playlists")
 		switch {
 		case one != nil && many != nil:
 			v.add("invalid_value", ptr, o.Op+` takes "playlist" (one) or "playlists" (a list), not both`, nil, map[string]any{"keyword": "oneOf"})
@@ -455,44 +456,44 @@ func (v *validator) op(n *node, ptr string) Op {
 	default:
 		v.required(n, ptr, "playlist", "tracks")
 	}
-	if pl := n.get("playlist"); pl != nil {
+	if pl := n.Get("playlist"); pl != nil {
 		o.Playlist, _ = v.nonBlankStr(pl, ptr+"/playlist", "a playlist reference")
 	}
-	if d := n.get("description"); d != nil {
+	if d := n.Get("description"); d != nil {
 		o.Description, _ = v.str(d, ptr+"/description")
 	}
-	if pb := n.get("public"); pb != nil {
+	if pb := n.Get("public"); pb != nil {
 		if b, ok := v.boolean(pb, ptr+"/public"); ok {
 			o.Public = &b
 		}
 	}
-	if b := n.get("allow_duplicates"); b != nil {
+	if b := n.Get("allow_duplicates"); b != nil {
 		o.AllowDuplicates, _ = v.boolean(b, ptr+"/allow_duplicates")
 	}
-	if b := n.get("all_copies"); b != nil {
+	if b := n.Get("all_copies"); b != nil {
 		o.AllCopies, _ = v.boolean(b, ptr+"/all_copies")
 	}
-	if pos := n.get("position"); pos != nil {
+	if pos := n.Get("position"); pos != nil {
 		if i, ok := v.intMin(pos, ptr+"/position", 0); ok {
 			o.Position = &i
 		}
 	}
-	if t := n.get("tracks"); t != nil {
+	if t := n.Get("tracks"); t != nil {
 		o.Tracks, o.TrackWhy = v.tracks(t, ptr+"/tracks", o.Op == "add" || o.Op == "remove")
 	}
 	return o
 }
 
-func (v *validator) playlistList(n *node, ptr string) []string {
+func (v *validator) playlistList(n *jsontree.Node, ptr string) []string {
 	if !v.is(n, ptr, "array") {
 		return nil
 	}
-	if len(n.items) == 0 {
+	if len(n.Items) == 0 {
 		v.add("invalid_value", ptr, "playlists is empty; list at least one", n, map[string]any{"keyword": "minItems"})
 	}
 	out := []string{}
 	first := map[string]int{}
-	for i, it := range n.items {
+	for i, it := range n.Items {
 		at := fmt.Sprintf("%s/%d", ptr, i)
 		s, ok := v.nonBlankStr(it, at, "a playlist reference")
 		if !ok {
@@ -510,30 +511,30 @@ func (v *validator) playlistList(n *node, ptr string) []string {
 	return out
 }
 
-func (v *validator) tracks(n *node, ptr string, nonEmpty bool) ([]string, []*string) {
+func (v *validator) tracks(n *jsontree.Node, ptr string, nonEmpty bool) ([]string, []*string) {
 	if !v.is(n, ptr, "array") {
 		return nil, nil
 	}
-	if nonEmpty && len(n.items) == 0 {
+	if nonEmpty && len(n.Items) == 0 {
 		v.add("invalid_value", ptr, "tracks is empty; list at least one", n, map[string]any{"keyword": "minItems"})
 	}
 	uris, whys := []string{}, []*string{}
-	for i, it := range n.items {
+	for i, it := range n.Items {
 		at := fmt.Sprintf("%s/%d", ptr, i)
 		uriN, why := it, (*string)(nil)
 		uriPtr := at
-		if it.kind == kObject {
+		if it.Kind == jsontree.Object {
 			v.closed(it, at, []string{"uri", "why"})
 			if !v.required(it, at, "uri") {
 				continue
 			}
-			if w := it.get("why"); w != nil {
+			if w := it.Get("why"); w != nil {
 				why, _ = v.str(w, at+"/why")
 			}
-			uriN, uriPtr = it.get("uri"), at+"/uri"
-		} else if it.kind != kString {
+			uriN, uriPtr = it.Get("uri"), at+"/uri"
+		} else if it.Kind != jsontree.String {
 			v.add("invalid_type", at, "a track must be a URI string or {\"uri\": ..., \"why\": ...}", it,
-				map[string]any{"expected": "string", "got": it.typeName()})
+				map[string]any{"expected": "string", "got": it.TypeName()})
 			continue
 		}
 		s, ok := v.str(uriN, uriPtr)

@@ -1,4 +1,8 @@
-package planfile
+// Package jsontree parses one JSON value into a tree that keeps each
+// value's byte offset, so a problem can name its line and column. It
+// refuses a byte-order mark, invalid UTF-8, duplicate keys and trailing
+// values, which encoding/json accepts or reports without a position.
+package jsontree
 
 import (
 	"bytes"
@@ -11,85 +15,86 @@ import (
 	"unicode/utf8"
 )
 
-// kind is a JSON type, named as JSON Schema names them.
-type kind string
+// Kind is a JSON type, named as JSON Schema names them.
+type Kind string
 
 const (
-	kObject  kind = "object"
-	kArray   kind = "array"
-	kString  kind = "string"
-	kNumber  kind = "number"
-	kBoolean kind = "boolean"
-	kNull    kind = "null"
+	Object  Kind = "object"
+	Array   Kind = "array"
+	String  Kind = "string"
+	Number  Kind = "number"
+	Boolean Kind = "boolean"
+	Null    Kind = "null"
 )
 
-// node is a parsed JSON value with the byte offset where it starts, so a
+// Node is a parsed JSON value with the byte offset where it starts, so a
 // problem can name its line and column.
-type node struct {
-	kind    kind
-	off     int
-	members []member // objects, in document order
-	items   []*node  // arrays
-	str     string
-	num     json.Number
-	boolean bool
+type Node struct {
+	Kind    Kind
+	Off     int
+	Members []Member // objects, in document order
+	Items   []*Node  // arrays
+	Str     string
+	Num     json.Number
+	Bool    bool
 }
 
-type member struct {
-	key string
-	val *node
+// Member is one key of an object.
+type Member struct {
+	Key string
+	Val *Node
 }
 
-// get is the value of key, or nil.
-func (n *node) get(key string) *node {
-	for _, m := range n.members {
-		if m.key == key {
-			return m.val
+// Get is the value of key, or nil.
+func (n *Node) Get(key string) *Node {
+	for _, m := range n.Members {
+		if m.Key == key {
+			return m.Val
 		}
 	}
 	return nil
 }
 
-// integer reports the value of a number without a fraction or exponent.
-func (n *node) integer() (int, bool) {
-	if n.kind != kNumber {
+// Integer reports the value of a number without a fraction or exponent.
+func (n *Node) Integer() (int, bool) {
+	if n.Kind != Number {
 		return 0, false
 	}
-	i, err := strconv.Atoi(n.num.String())
+	i, err := strconv.Atoi(n.Num.String())
 	return i, err == nil
 }
 
-// typeName is the JSON type of n; integers are "integer".
-func (n *node) typeName() string {
-	if _, ok := n.integer(); ok {
+// TypeName is the JSON type of n; integers are "integer".
+func (n *Node) TypeName() string {
+	if _, ok := n.Integer(); ok {
 		return "integer"
 	}
-	return string(n.kind)
+	return string(n.Kind)
 }
 
-// value is n as plain Go data, for a problem's value.
-func (n *node) value() any {
-	switch n.kind {
-	case kString:
-		return n.str
-	case kNumber:
-		if i, ok := n.integer(); ok {
+// Value is n as plain Go data, for a problem's value.
+func (n *Node) Value() any {
+	switch n.Kind {
+	case String:
+		return n.Str
+	case Number:
+		if i, ok := n.Integer(); ok {
 			return i
 		}
-		f, _ := n.num.Float64()
+		f, _ := n.Num.Float64()
 		return f
-	case kBoolean:
-		return n.boolean
-	case kArray:
-		out := make([]any, len(n.items))
-		for i, it := range n.items {
-			out[i] = it.value()
+	case Boolean:
+		return n.Bool
+	case Array:
+		out := make([]any, len(n.Items))
+		for i, it := range n.Items {
+			out[i] = it.Value()
 		}
 		return out
-	case kObject:
-		out := make(map[string]any, len(n.members))
-		for _, m := range n.members {
-			out[m.key] = m.val.value()
+	case Object:
+		out := make(map[string]any, len(n.Members))
+		for _, m := range n.Members {
+			out[m.Key] = m.Val.Value()
 		}
 		return out
 	}
@@ -106,8 +111,8 @@ func (e *SyntaxError) Error() string {
 	return fmt.Sprintf("line %d, column %d: %s", e.Line, e.Column, e.Msg)
 }
 
-// parseTree reads exactly one JSON value.
-func parseTree(data []byte) (*node, error) {
+// Parse reads exactly one JSON value.
+func Parse(data []byte) (*Node, error) {
 	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) {
 		return nil, &SyntaxError{Msg: "the file starts with a byte-order mark; save it as UTF-8 without one", Line: 1, Column: 1}
 	}
@@ -120,17 +125,17 @@ func parseTree(data []byte) (*node, error) {
 			}
 			off += size
 		}
-		line, col := lineCol(data, off)
+		line, col := LineCol(data, off)
 		return nil, &SyntaxError{Msg: "invalid UTF-8", Line: line, Column: col}
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	t := &treeReader{dec: dec, data: data}
-	root, err := t.value()
+	root, err := t.Value()
 	if err == nil {
 		if _, err2 := dec.Token(); err2 != io.EOF {
 			off := skipSpace(data, int(dec.InputOffset()))
-			line, col := lineCol(data, off)
+			line, col := LineCol(data, off)
 			return nil, &SyntaxError{Msg: "more than one JSON value", Line: line, Column: col}
 		}
 		return root, nil
@@ -148,7 +153,7 @@ func parseTree(data []byte) (*node, error) {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		msg, off = "unexpected end of the file", len(data)
 	}
-	line, col := lineCol(data, off)
+	line, col := LineCol(data, off)
 	return nil, &SyntaxError{Msg: msg, Line: line, Column: col}
 }
 
@@ -157,18 +162,18 @@ type treeReader struct {
 	data []byte
 }
 
-func (t *treeReader) value() (*node, error) {
+func (t *treeReader) Value() (*Node, error) {
 	start := skipSpace(t.data, int(t.dec.InputOffset()))
 	tok, err := t.dec.Token()
 	if err != nil {
 		return nil, err
 	}
-	n := &node{off: start}
+	n := &Node{Off: start}
 	switch v := tok.(type) {
 	case json.Delim:
 		switch v {
 		case '{':
-			n.kind = kObject
+			n.Kind = Object
 			seen := map[string]bool{}
 			for t.dec.More() {
 				keyOff := skipSpace(t.data, int(t.dec.InputOffset()))
@@ -178,41 +183,41 @@ func (t *treeReader) value() (*node, error) {
 				}
 				key := kt.(string)
 				if seen[key] {
-					line, col := lineCol(t.data, keyOff)
+					line, col := LineCol(t.data, keyOff)
 					return nil, &SyntaxError{Msg: fmt.Sprintf("key %q appears twice in one object", key), Line: line, Column: col}
 				}
 				seen[key] = true
-				val, err := t.value()
+				val, err := t.Value()
 				if err != nil {
 					return nil, err
 				}
-				n.members = append(n.members, member{key, val})
+				n.Members = append(n.Members, Member{key, val})
 			}
 		case '[':
-			n.kind = kArray
-			n.items = []*node{}
+			n.Kind = Array
+			n.Items = []*Node{}
 			for t.dec.More() {
-				it, err := t.value()
+				it, err := t.Value()
 				if err != nil {
 					return nil, err
 				}
-				n.items = append(n.items, it)
+				n.Items = append(n.Items, it)
 			}
 		default:
-			line, col := lineCol(t.data, start)
+			line, col := LineCol(t.data, start)
 			return nil, &SyntaxError{Msg: fmt.Sprintf("unexpected %q", rune(v)), Line: line, Column: col}
 		}
 		if _, err := t.dec.Token(); err != nil {
 			return nil, err
 		}
 	case string:
-		n.kind, n.str = kString, v
+		n.Kind, n.Str = String, v
 	case json.Number:
-		n.kind, n.num = kNumber, v
+		n.Kind, n.Num = Number, v
 	case bool:
-		n.kind, n.boolean = kBoolean, v
+		n.Kind, n.Bool = Boolean, v
 	case nil:
-		n.kind = kNull
+		n.Kind = Null
 	}
 	return n, nil
 }
@@ -230,8 +235,8 @@ func skipSpace(data []byte, off int) int {
 	return off
 }
 
-// lineCol is the 1-based line and column (in code points) of a byte offset.
-func lineCol(data []byte, off int) (int, int) {
+// LineCol is the 1-based line and column (in code points) of a byte offset.
+func LineCol(data []byte, off int) (int, int) {
 	off = min(max(off, 0), len(data))
 	before := data[:off]
 	line := bytes.Count(before, []byte("\n")) + 1
