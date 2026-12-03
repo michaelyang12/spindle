@@ -646,6 +646,52 @@ func TestSuccessfulRunClearsRateLimit(t *testing.T) {
 	}
 }
 
+// EndBackoffs ends a back-off at the first answer in its scope (any answer,
+// /me included, for the app-wide one) but keeps the one the command's own
+// 429 recorded, and leaves buckets no request reached.
+func TestEndBackoffsFollowsScope(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	record := func(bucket string) {
+		t.Helper()
+		rl := &spotify.RateLimitError{RetryAfter: time.Hour, Quota: bucket != "", Bucket: bucket}
+		if err := syncer.RecordRateLimit(ctx, e.db, rl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("")
+	record(spotify.BucketLibrary)
+	if _, err := e.s.API.Me(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncer.EndBackoffs(ctx, e.db, e.s.API, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := backedOff(t, e.db, spotify.BucketCatalog); ok {
+		t.Fatal("an answered /me did not end the app-wide back-off")
+	}
+	if _, ok := backedOff(t, e.db, spotify.BucketLibrary); !ok {
+		t.Fatal("an answer outside the library bucket ended its back-off")
+	}
+
+	// The 429 that ended the command came after its answers: its back-off
+	// stays, while the answers end the others.
+	if err := e.s.API.Do(ctx, "GET", "/me/tracks", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	record("")
+	quota := &spotify.RateLimitError{Quota: true, Bucket: spotify.BucketLibrary}
+	if err := syncer.EndBackoffs(ctx, e.db, e.s.API, fmt.Errorf("sync: %w", quota)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := backedOff(t, e.db, spotify.BucketPlays); ok {
+		t.Fatal("app-wide back-off survived an answered request")
+	}
+	if _, ok := backedOff(t, e.db, spotify.BucketLibrary); !ok {
+		t.Fatal("the back-off the command recorded was ended")
+	}
+}
+
 func TestEmptyGenresStopLookupsUnlessForced(t *testing.T) {
 	e := newEnv(t)
 	ids := e.fake.AddSynthTracks(30)

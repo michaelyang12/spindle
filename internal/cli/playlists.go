@@ -232,15 +232,16 @@ func spotifyGate(ctx context.Context, db *store.DB, force bool, fix string, buck
 		fix: fix, note: "Spotify asked spindle to back off; --force ignores that and may spend more quota", code: exitRateLimit}
 }
 
-// noteRateLimit records a Spotify back-off from err, if it is one. After a
-// success with requests made, a recorded back-off is over.
+// noteRateLimit records a Spotify back-off from err, if it is one, and ends
+// the recorded back-offs that the requests Spotify answered show to be over,
+// whether or not the command succeeded.
 func noteRateLimit(ctx context.Context, db *store.DB, api *spotify.Client, err error) error {
 	var rl *spotify.RateLimitError
-	switch {
-	case errors.As(err, &rl):
-		return errors.Join(err, syncer.RecordRateLimit(ctx, db, rl))
-	case err == nil:
-		return syncer.ClearRateLimits(ctx, db, api)
+	if errors.As(err, &rl) {
+		err = errors.Join(err, syncer.RecordRateLimit(ctx, db, rl))
+	}
+	if cerr := syncer.EndBackoffs(ctx, db, api, err); cerr != nil {
+		return errors.Join(err, cerr)
 	}
 	return err
 }
@@ -497,6 +498,12 @@ was not made; otherwise you get a duplicate to delete).`,
 			res, err := plan.Apply(ctx, db, api, file, p, plan.ApplyOptions{ResendCreate: resendCreate})
 			var ae *plan.ApplyError
 			if errors.As(err, &ae) {
+				// Apply recorded any rate limit itself; the requests Spotify
+				// answered before it stopped still end back-offs (even after
+				// an interrupt).
+				if cerr := syncer.EndBackoffs(context.WithoutCancel(ctx), db, api, err); cerr != nil {
+					err = errors.Join(err, cerr)
+				}
 				resume := "spindle plan apply " + store.ShellQuote(file)
 				note := fmt.Sprintf("%d of %d requests were made (plan %d). Rerunning %s resumes, working out whether the last request went through; to roll back instead: spindle undo --plan %d -o undo.json",
 					ae.Done, ae.Total, ae.PlanID, resume, ae.PlanID)

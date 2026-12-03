@@ -3,6 +3,7 @@ package syncer
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 	"time"
 
@@ -83,6 +84,20 @@ func BackedOff(ctx context.Context, db *store.DB, buckets ...string) (b Backoff,
 		}
 	}
 	return b, ok, nil
+}
+
+// EndBackoffs ends the back-offs that api's requests show to be over, for a
+// command that called Spotify and finished with err (nil on success). A
+// back-off ends at the first response other than a 429 in its scope (any
+// response ends the app-wide one), whichever command receives it. The
+// back-off a rate limit in err records stays: its 429 came last.
+func EndBackoffs(ctx context.Context, db *store.DB, api *spotify.Client, err error) error {
+	var keep []string
+	var rl *spotify.RateLimitError
+	if errors.As(err, &rl) {
+		keep = append(keep, rl.Bucket)
+	}
+	return ClearRateLimits(ctx, db, api, keep...)
 }
 
 // ClearRateLimits forgets the back-offs Spotify has since shown to be over:

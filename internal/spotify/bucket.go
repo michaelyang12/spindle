@@ -65,9 +65,9 @@ func (b *bucketCounts) get(bucket string) int64 {
 func (c *Client) Answered(bucket string) int64 { return c.answered.get(bucket) }
 
 // AnsweredAny reports how many requests Spotify answered without a rate
-// limit, in any bucket.
+// limit, in any bucket or none (/me).
 func (c *Client) AnsweredAny() int64 {
-	var n int64
+	n := c.answered.get("")
 	for _, b := range Buckets {
 		n += c.answered.get(b)
 	}

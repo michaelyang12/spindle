@@ -45,7 +45,8 @@ artists ([{id, name}] in credit order) and album ({id, name}), as in find.
 Pass - to read queries from stdin, one per line.
 
 Like sync, resolve does not call Spotify while a rate-limit back-off is
-recorded (override with --force), and records one when it is rate-limited.`,
+recorded (override with --force), records one when it is rate-limited, and
+ends one when Spotify answers a search in its scope.`,
 		Example: `  spindle resolve "Men I Trust - Show Me How"
   printf 'Tycho - Awake\nFour Tet - Baby\n' | spindle resolve - --json`,
 		Args: cobra.MinimumNArgs(1),
@@ -128,6 +129,13 @@ recorded (override with --force), and records one when it is rate-limited.`,
 					out.Unresolved++
 				}
 				results = append(results, res)
+			}
+			// Searches Spotify answered end the back-offs they show to be
+			// over, as in every command that calls Spotify.
+			if r.DB != nil {
+				if cerr := syncer.EndBackoffs(ctx, db, client, runErr); cerr != nil {
+					runErr = errors.Join(runErr, cerr)
+				}
 			}
 			// The back-off is an error only when it held a query back.
 			if len(waiting) > 0 {

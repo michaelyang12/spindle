@@ -1746,6 +1746,42 @@ func TestResolveKeepsResultsOnRateLimit(t *testing.T) {
 	}
 }
 
+// A search Spotify answers ends the back-offs it shows to be over, as in
+// sync: after a catalog quota or a rate limit, resolve --force unblocks plain
+// resolve. A quota on another bucket stays.
+func TestResolveAnswerEndsBackoff(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	const query = "Leon Bridges - Coming Home"
+	for _, body := range []string{string(fakespotify.Fixture("error_429_quota.json")), rateLimit429} {
+		e.fake.Queue("GET", "/v1/search", fakespotify.Response{Status: 429, Body: body, Header: map[string]string{"Retry-After": "7200"}})
+		if r := e.fail("resolve", query); r.code != exitRateLimit {
+			t.Fatalf("429: %d %s", r.code, r.stderr)
+		}
+		if r := e.fail("resolve", query); r.code != exitRateLimit || !strings.Contains(r.stderr, "not calling Spotify") {
+			t.Fatalf("back-off not recorded: %d %s", r.code, r.stderr)
+		}
+		e.ok("resolve", "--force", query)
+		before := e.fake.CountRequests("GET /v1/search")
+		e.ok("resolve", query)
+		if e.fake.CountRequests("GET /v1/search") == before {
+			t.Fatalf("resolve still backed off after a forced search was answered (%s)", body)
+		}
+	}
+	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: map[string]string{"Retry-After": "7200"}})
+	if r := e.fail("sync", "--only", "library"); r.code != exitRateLimit {
+		t.Fatalf("library quota: %d %s", r.code, r.stderr)
+	}
+	e.ok("resolve", query)
+	var st syncer.Status
+	e.jsonOK(&st, "sync", "status")
+	if len(st.Backoffs) != 1 || st.Backoffs[0].Bucket != spotify.BucketLibrary {
+		t.Fatalf("a search ended another bucket's back-off: %+v", st.Backoffs)
+	}
+}
+
 func TestVocabMaintenanceAndBatchErrors(t *testing.T) {
 	e := newCLI(t)
 
