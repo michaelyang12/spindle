@@ -64,9 +64,13 @@ func TestTrackAffinityWeights(t *testing.T) {
 	if got := affinity(t, db, fakespotify.TrackBreak); got != 5 {
 		t.Fatalf("play cap = %v, want 0.5*10", got)
 	}
-	f, err := store.AffinityFormula(context.Background(), db)
-	if err != nil || f == "" {
+	m, err := store.AffinityModel(context.Background(), db)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if w := m.Weights; w.Saved != 3 || w.PlaylistCap != 5 || w.PerPlay != 0.5 || w.PlayCap != 10 || w.PlayDecayDays != 30 ||
+		!strings.HasPrefix(m.Formula, "track_affinity.score = 3*saved + 1*min(playlists, 5)") {
+		t.Fatalf("affinity model = %+v", m)
 	}
 }
 

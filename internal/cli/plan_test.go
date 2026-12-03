@@ -169,17 +169,11 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	// The apply keeps Sunday's entries from before it, for undo, and the
 	// plan's checks are kept (the one it ran, for replay; the other is
 	// recent).
-	var row struct {
-		Items []struct {
-			Before string  `json:"before"`
-			Checks float64 `json:"checks"`
-		} `json:"items"`
-	}
-	e.jsonOK(&row, "sql", fmt.Sprintf(`SELECT json_extract(state, '$.before.%s.items') AS before,
+	rows := e.sqlRows(fmt.Sprintf(`SELECT json_extract(state, '$.before.%s.items') AS before,
 		(SELECT count(*) FROM plan_log c WHERE c.action = 'check' AND c.plan_hash = plan_log.plan_hash) AS checks
 		FROM plan_log WHERE id = %d`, sundayID, app.ApplyID))
-	if len(row.Items) != 1 || row.Items[0].Checks != 2 || !strings.Contains(row.Items[0].Before, uri(fakespotify.TrackKerala)) {
-		t.Fatalf("apply row = %+v", row.Items)
+	if len(rows) != 1 || rows[0][1] != 2.0 || !strings.Contains(fmt.Sprint(rows[0][0]), uri(fakespotify.TrackKerala)) {
+		t.Fatalf("apply row = %+v", rows)
 	}
 
 	// Undo writes a plan that restores the playlist; applying it does.

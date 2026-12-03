@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/fakespotify"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
@@ -283,12 +285,26 @@ func TestDescribeCoversAllTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	byName := map[string]contract.SchemaTable{}
 	for _, tb := range tables {
-		if tb.Description == "" {
+		if tb.Description == nil || *tb.Description == "" {
 			t.Errorf("%s has no description", tb.Name)
 		}
 		if len(tb.Columns) == 0 {
 			t.Errorf("%s has no columns", tb.Name)
 		}
+		byName[tb.Name] = tb
+	}
+	items := byName["playlist_items"]
+	if !slices.Equal(items.PrimaryKey, []string{"playlist_id", "position"}) {
+		t.Errorf("playlist_items primary key = %v", items.PrimaryKey)
+	}
+	for _, c := range items.Columns {
+		if c.Name == "track_id" && (c.References == nil || *c.References != contract.ColumnRef{Table: "tracks", Column: "id"}) {
+			t.Errorf("playlist_items.track_id references %+v", c.References)
+		}
+	}
+	if v := byName["track_affinity"]; v.Kind != "view" || len(v.PrimaryKey) != 0 || v.PrimaryKey == nil {
+		t.Errorf("track_affinity = %+v", v)
 	}
 }

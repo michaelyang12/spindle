@@ -350,7 +350,7 @@ func TestAuthLoginStatusLogout(t *testing.T) {
 	}
 }
 
-func TestSyncShowSQLSchema(t *testing.T) {
+func TestSyncShow(t *testing.T) {
 	e := newCLI(t)
 	e.login()
 	e.seedLibrary()
@@ -365,79 +365,6 @@ func TestSyncShowSQLSchema(t *testing.T) {
 	e.jsonOK(&res, "sync")
 	if len(res.Steps) != 4 || res.Steps[0].Step != "plays" || res.Steps[1].Counts["tracks"] != 4 || res.Steps[2].Counts["playlists"] != 1 {
 		t.Fatalf("sync = %+v", res)
-	}
-
-	var r result
-	out := e.ok("sql", "SELECT name FROM tracks ORDER BY name", "--limit", "2")
-	if !strings.Contains(out, "Friday Morning") || strings.Contains(out, "Texas Sun") {
-		t.Fatalf("sql:\n%s", out)
-	}
-	if !strings.Contains(out, "2 of 5 shown") || !strings.Contains(out, "Add WHERE or LIMIT") {
-		t.Fatalf("sql footer missing:\n%s", out)
-	}
-	var q struct {
-		Columns []string         `json:"columns"`
-		Items   []map[string]any `json:"items"`
-		Total   int              `json:"total"`
-	}
-	var counted struct{ Total, Shown int }
-	for query, shown := range map[string]int{
-		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n":                   20,
-		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n LIMIT 30;":         30,
-		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n limit 30 offset 5": 30,
-		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n -- LIMIT 5":        20,
-		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) SELECT i FROM n LIMIT 30 -- top":   30,
-	} {
-		e.jsonOK(&counted, "sql", query)
-		if counted.Shown != shown {
-			t.Fatalf("%s: shown %d, want %d", query, counted.Shown, shown)
-		}
-	}
-	if e.jsonOK(&counted, "sql", "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 LIMIT 3", "--limit", "2"); counted.Shown != 2 {
-		t.Fatalf("--limit with LIMIT: %+v", counted)
-	}
-	e.jsonOK(&q, "sql", "SELECT count(*) AS n, 'x' AS s FROM saved_tracks")
-	if len(q.Columns) != 2 || q.Columns[0] != "n" || q.Items[0]["n"].(float64) != 4 {
-		t.Fatalf("sql json = %+v", q)
-	}
-	for _, q := range []string{
-		"DELETE FROM saved_tracks",
-		"VACUUM INTO '" + filepath.Join(t.TempDir(), "copy.db") + "'",
-		"ATTACH '" + filepath.Join(t.TempDir(), "x.db") + "' AS x",
-		"SELECT 1; DELETE FROM saved_tracks",
-		"/* hi */ PRAGMA writable_schema = 1",
-	} {
-		r = e.fail("sql", q)
-		if r.code != exitUsage {
-			t.Errorf("%q not rejected up front: %d %s", q, r.code, r.stderr)
-		}
-	}
-	e.ok("sql", "SELECT ';' AS semi; -- trailing comment")
-	r = e.fail("sql", "WITH x AS (SELECT 1) DELETE FROM saved_tracks")
-	if !strings.Contains(r.stderr, "readonly") && !strings.Contains(r.stderr, "read-only") {
-		t.Fatalf("write not rejected: %s", r.stderr)
-	}
-	var dup struct {
-		Columns []string         `json:"columns"`
-		Items   []map[string]any `json:"items"`
-	}
-	e.jsonOK(&dup, "sql", "SELECT 1 AS name, 2 AS name, 3 AS name_2")
-	if strings.Join(dup.Columns, ",") != "name,name_3,name_2" || dup.Items[0]["name_3"].(float64) != 2 || dup.Items[0]["name_2"].(float64) != 3 {
-		t.Fatalf("duplicate columns = %+v", dup)
-	}
-	if n := e.ok("sql", "SELECT count(*) FROM saved_tracks"); !strings.Contains(n, "4") {
-		t.Fatalf("rows deleted? %s", n)
-	}
-
-	out = e.ok("schema")
-	for _, want := range []string{"saved_tracks (table)", "playlist_current (view)", "track_id TEXT (pk, -> tracks.id)"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("schema missing %q", want)
-		}
-	}
-	out = e.ok("schema", "playlist_items")
-	if !strings.Contains(out, "CREATE TABLE playlist_items") {
-		t.Fatalf("schema table sql:\n%s", out)
 	}
 }
 
@@ -552,21 +479,6 @@ func TestJSONIsCompact(t *testing.T) {
 	out := e.ok("config", "--json")
 	if strings.Count(out, "\n") != 1 {
 		t.Fatalf("json spans lines:\n%s", out)
-	}
-}
-
-func TestCheckReadOnlyQuery(t *testing.T) {
-	ok := []string{"SELECT 1", " select 1 ;", "(SELECT 1)", "WITH a AS (SELECT 1) SELECT * FROM a", "VALUES (1)", "EXPLAIN SELECT 1", "SELECT 'a;b'", "SELECT 1 -- ; trailing"}
-	for _, q := range ok {
-		if err := checkReadOnlyQuery(q); err != nil {
-			t.Errorf("%q rejected: %v", q, err)
-		}
-	}
-	bad := []string{"", ";", "SELECT 1; SELECT 2", "PRAGMA foo", "ATTACH 'x' AS y", "VACUUM", "SELECT 'unterminated", "/* x", "INSERT INTO t VALUES (1)"}
-	for _, q := range bad {
-		if err := checkReadOnlyQuery(q); err == nil {
-			t.Errorf("%q accepted", q)
-		}
 	}
 }
 
