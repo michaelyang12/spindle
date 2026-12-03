@@ -11,21 +11,15 @@ import (
 	"github.com/michaelyang12/spindle/internal/syncer"
 )
 
-// countNames names sync counts for people (one, many). Counts named by a
-// flag are 1 when something happened and print without a number.
+// countNames names sync counts for people (one, many).
 var countNames = map[string][2]string{
-	"plays":                  {"play", "plays"},
-	"tracks":                 {"liked song", "liked songs"},
-	"albums":                 {"saved album", "saved albums"},
-	"followed":               {"followed artist", "followed artists"},
-	"playlists":              {"playlist", "playlists"},
-	"playlist_errors":        {"playlist unreadable", "playlists unreadable"},
-	"artist_lookups":         {"artist looked up", "artists looked up"},
-	"artists_pending":        {"artist left to look up", "artists left to look up"},
-	"top_captures":           {"ranking changed", "rankings changed"},
-	"plays_maybe_missed":     {"some plays may be missing"},
-	"top_skipped":            {"checked within the last 20h"},
-	"artist_lookups_skipped": {"artist lookups paused"},
+	"plays":           {"play", "plays"},
+	"tracks":          {"liked song", "liked songs"},
+	"albums":          {"saved album", "saved albums"},
+	"followed":        {"followed artist", "followed artists"},
+	"playlists":       {"playlist", "playlists"},
+	"playlist_errors": {"playlist unreadable", "playlists unreadable"},
+	"top_captures":    {"ranking changed", "rankings changed"},
 }
 
 // countsText renders a step's non-zero counts for people, in the step's
@@ -78,27 +72,27 @@ func countsText(step string, counts map[string]int) string {
 // requests it made and how long it took.
 func stepLine(s style, r syncer.StepResult) string {
 	name := s.bold(pad(r.Step, 10, false))
-	if r.Skipped != "" {
-		return name + " " + s.dim("skipped: "+r.Skipped)
+	if r.Skip != nil {
+		return name + " " + s.dim("skipped: "+syncer.SkipText(*r.Skip))
 	}
 	what := countsText(r.Step, r.Counts)
 	if what == "" {
 		what = "nothing to do"
 	}
 	var cost []string
-	if r.Requests > 0 {
-		cost = append(cost, plural(int(r.Requests), "request", "requests"))
+	if r.Requests.Sent > 0 {
+		cost = append(cost, plural(int(r.Requests.Sent), "request", "requests"))
 	}
-	cost = append(cost, r.Duration)
+	cost = append(cost, r.Duration.Round(time.Millisecond).String())
 	line := name + " " + what + s.dim(" · "+strings.Join(cost, ", "))
-	if r.Error != "" {
-		line = s.red(pad(r.Step, 10, false)) + " " + s.red("error: "+r.Error)
+	if r.Err != nil {
+		line = s.red(pad(r.Step, 10, false)) + " " + s.red("error: "+r.Err.Error())
 		if what != "nothing to do" {
 			line += s.dim("  (" + what + ")")
 		}
 	}
 	for _, w := range r.Warnings {
-		line += "\n" + strings.Repeat(" ", 11) + s.yellow("warning:") + " " + w
+		line += "\n" + strings.Repeat(" ", 11) + s.yellow("warning:") + " " + w.Message
 	}
 	return line
 }

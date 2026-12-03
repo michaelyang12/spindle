@@ -5,8 +5,18 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/store"
 )
+
+// localTime renders a stored timestamp in local time for messages.
+func localTime(s string) string {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return s
+	}
+	return t.Local().Format("2006-01-02 15:04")
+}
 
 // syncPlays stores the recently-played list. Spotify only exposes the last
 // 50 plays and paging back further is not possible, so one request is all
@@ -22,6 +32,7 @@ func (s *Syncer) syncPlays(ctx context.Context, st *step) error {
 		return err
 	}
 	newest, oldest := last, ""
+	st.counts["plays_added"] = 0
 	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		for i := range page.Items {
 			h := &page.Items[i]
@@ -60,8 +71,10 @@ func (s *Syncer) syncPlays(ctx context.Context, st *step) error {
 		return err
 	}
 	if last != "" && oldest > last && len(page.Items) >= 50 {
-		st.counts["plays_maybe_missed"] = 1
-		st.warn("50 or more plays since the last sync and Spotify only returns the last 50, so plays between %s and %s may be missing (sync more often: spindle schedule install)", last, oldest)
+		st.warnCode(contract.PlaysMaybeMissed,
+			map[string]any{"step": st.name, "after": contract.StoredTime(last), "before": contract.StoredTime(oldest)},
+			"50 or more plays since the last sync and Spotify only returns the last 50, so plays between %s and %s (local time) may be missing",
+			localTime(last), localTime(oldest))
 		if err := store.RecordPlayGap(ctx, s.DB, last, oldest); err != nil {
 			return err
 		}
@@ -71,24 +84,11 @@ func (s *Syncer) syncPlays(ctx context.Context, st *step) error {
 	return err
 }
 
-// TopEvery is how often top items are captured; Spotify recomputes them
-// roughly daily.
-const TopEvery = 20 * time.Hour
-
-// syncTop captures the top 50 artists and tracks for each time range, at most
-// once per TopEvery unless Full or Explicit (sync --only top), storing a
-// capture only when the ranking moved.
+// syncTop captures the top 50 artists and tracks for each time range,
+// storing a capture only when the ranking moved. Spotify recomputes them
+// roughly daily, so a plain sync runs the step at most every TopEvery.
 func (s *Syncer) syncTop(ctx context.Context, st *step) error {
-	if !s.Full && !s.Explicit {
-		last, err := s.DB.GetState(ctx, "top.captured_at")
-		if err != nil {
-			return err
-		}
-		if t, err := time.Parse(time.RFC3339, last); err == nil && time.Since(t) < TopEvery {
-			st.counts["top_skipped"] = 1
-			return nil
-		}
-	}
+	st.counts["top_captures"] = 0
 	// Milliseconds keep two captures (say, two --full runs) apart.
 	now := time.Now().UTC().Format(store.MilliTime)
 	for _, r := range store.TopRanges {
@@ -137,5 +137,5 @@ func (s *Syncer) syncTop(ctx context.Context, st *step) error {
 			return err
 		}
 	}
-	return store.SetState(ctx, s.DB, "top.captured_at", now)
+	return store.SetState(ctx, s.DB, store.TopCapturedKey, now)
 }

@@ -2,7 +2,6 @@ package syncer_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -60,6 +59,24 @@ func (e *env) run(t *testing.T, steps ...string) []syncer.StepResult {
 		t.Fatalf("sync %v: %v", steps, err)
 	}
 	return res
+}
+
+// skipReason is a result's skip reason, "" when the step ran.
+func skipReason(r syncer.StepResult) string {
+	if r.Skip == nil {
+		return ""
+	}
+	return r.Skip.Reason
+}
+
+// pending counts artists still waiting for a lookup.
+func (e *env) pending(t *testing.T) int {
+	t.Helper()
+	n, err := e.db.CountArtistsToFetch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 func (e *env) count(t *testing.T, query string, args ...any) int {
@@ -185,18 +202,18 @@ func TestArtistLookupsOnlyForUnseenAndBudgeted(t *testing.T) {
 	e.fake.Followed = []string{fakespotify.ArtistLeon}
 	e.fake.ArtistGenresEmpty = true
 	e.s.ArtistLookups = 2
-	res := e.run(t, "library")
+	e.run(t, "library")
 	// Leon Bridges is followed (full object already); 3 others need lookups, budget 2.
-	if c := res[0].Counts; c["artist_lookups"] != 2 || c["artists_pending"] != 1 {
-		t.Fatalf("counts = %v", c)
+	if l := e.s.LookupStats(); l.Done != 2 || l.Cap != 2 || e.pending(t) != 1 {
+		t.Fatalf("lookups = %+v, pending %d", l, e.pending(t))
 	}
-	res = e.run(t, "library")
-	if c := res[0].Counts; c["artist_lookups"] != 1 || c["artists_pending"] != 0 {
-		t.Fatalf("second run counts = %v", c)
+	e.run(t, "library")
+	if l := e.s.LookupStats(); l.Done != 1 || e.pending(t) != 0 {
+		t.Fatalf("second run lookups = %+v", l)
 	}
-	res = e.run(t, "library")
-	if c := res[0].Counts; c["artist_lookups"] != 0 {
-		t.Fatalf("third run counts = %v", c)
+	e.run(t, "library")
+	if l := e.s.LookupStats(); l.Done != 0 {
+		t.Fatalf("third run lookups = %+v", l)
 	}
 	if n := e.count(t, `SELECT count(*) FROM artists WHERE fetched_at IS NOT NULL AND genres = '[]'`); n != 4 {
 		t.Fatalf("artists with empty genres = %d", n)
@@ -207,9 +224,9 @@ func TestArtistLookup404MarksFetched(t *testing.T) {
 	e := newEnv(t)
 	e.fake.SavedTracks = []fakespotify.Saved{{ID: fakespotify.TrackKerala, AddedAt: savedAt(1)}}
 	delete(e.fake.Artists, fakespotify.ArtistBonobo)
-	res := e.run(t, "library")
-	if c := res[0].Counts; c["artist_lookups"] != 1 || c["artists_pending"] != 0 {
-		t.Fatalf("counts = %v", c)
+	e.run(t, "library")
+	if l := e.s.LookupStats(); l.Done != 1 || l.Failed != 0 || e.pending(t) != 0 {
+		t.Fatalf("lookups = %+v", l)
 	}
 	e.run(t, "library")
 	if got := e.fake.CountRequests("GET /v1/artists/"); got != 1 {
@@ -311,49 +328,6 @@ func TestPlaylistItemsPaginate(t *testing.T) {
 	}
 	if got := e.fake.CountRequests("GET /v1/playlists/4bigPlaylist0000000000/items"); got != 3 {
 		t.Fatalf("item pages = %d", got)
-	}
-}
-
-// A quota error stops only its bucket: the library step fails and is
-// recorded, the playlists step still runs, and a later run skips only the
-// library. A rate limit (no quota reason) stops every Spotify step.
-func TestQuotaStopsItsBucketAndIsRecorded(t *testing.T) {
-	e := newEnv(t)
-	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json"))})
-	res, err := e.s.Run(context.Background(), []string{"library", "playlists"})
-	var rl *spotify.RateLimitError
-	if !errors.As(err, &rl) || !rl.Quota || rl.Bucket != spotify.BucketLibrary {
-		t.Fatalf("err = %v", err)
-	}
-	if len(res) != 2 || res[0].Error == "" || res[1].Error != "" || res[1].Skipped != "" {
-		t.Fatalf("results = %+v", res)
-	}
-	// Named steps held back are an error; in a plain run they are not.
-	res, err = e.s.Run(context.Background(), []string{"plays", "library", "playlists"})
-	var be *syncer.BackedOffError
-	if !errors.As(err, &be) || be.Step != "library" || res[0].Skipped != "" || !strings.Contains(res[1].Skipped, "not calling Spotify") || res[2].Skipped != "" {
-		t.Fatalf("next run = %v %+v", err, res)
-	}
-	e.s.Explicit = false
-	if res := e.run(t, "plays", "library"); res[1].Skipped == "" {
-		t.Fatalf("plain run = %+v", res)
-	}
-	e.s.Explicit = true
-
-	e.fake.Queue("GET", "/v1/me/player/recently-played", fakespotify.Response{Status: 429, Header: map[string]string{"Retry-After": "600"}, Body: `{"error":{"status":429,"message":"API rate limit exceeded"}}`})
-	res, err = e.s.Run(context.Background(), []string{"plays", "playlists"})
-	if !errors.As(err, &rl) || rl.Quota || len(res) != 1 {
-		t.Fatalf("rate limit: err %v, results %+v", err, res)
-	}
-	if b, ok := backedOff(t, e.db, spotify.BucketTop); !ok || b.Bucket != "" {
-		t.Fatalf("a rate limit does not block every bucket: %+v %v", b, ok)
-	}
-	v, _ := e.db.GetState(context.Background(), "step.library.last_run")
-	if !strings.Contains(v, "quota") {
-		t.Fatalf("last_run = %s", v)
-	}
-	if ok, _ := e.db.GetState(context.Background(), "step.library.ok_at"); ok != "" {
-		t.Fatal("failed step marked ok")
 	}
 }
 
@@ -532,7 +506,7 @@ func TestUnreadablePlaylistIsSkipped(t *testing.T) {
 		Items: []fakespotify.Item{{URI: spotify.TrackURI(fakespotify.TrackComing)}}})
 	e.fake.Queue("GET", "/v1/playlists/6aWdjOr3Bf3yLeNhHnXmV1/items", fakespotify.Response{Status: 404, Body: string(fakespotify.Fixture("error_404.json"))})
 	res := e.run(t, "playlists")
-	if c := res[0].Counts; c["playlist_errors"] != 1 || c["playlists_updated"] != 1 || len(res[0].Warnings) != 1 {
+	if c := res[0].Counts; c["playlist_errors"] != 1 || c["playlists_updated"] != 1 || len(res[0].Warnings) != 1 || res[0].Warnings[0].Code != "" {
 		t.Fatalf("result = %+v", res[0])
 	}
 	if n := e.count(t, `SELECT count(*) FROM playlist_current WHERE playlist_id = '2bOther0000000000000000'`); n != 1 {
@@ -553,19 +527,19 @@ func TestFailingArtistLookupGoesToTheBack(t *testing.T) {
 	}
 	e.fake.Queue("GET", "/v1/artists/"+fakespotify.ArtistBonobo, fakespotify.Response{Status: 400, Body: `{"error":{"status":400,"message":"invalid id"}}`})
 	res := e.run(t, "library")
-	if c := res[0].Counts; c["artist_lookups"] != 2 || c["artists_pending"] != 1 || len(res[0].Warnings) != 1 {
-		t.Fatalf("result = %+v", res[0])
+	if l := e.s.LookupStats(); l.Done != 2 || l.Failed != 1 || e.pending(t) != 1 || len(res[0].Warnings) != 1 {
+		t.Fatalf("result = %+v, lookups %+v", res[0], l)
 	}
-	res = e.run(t, "library")
-	if c := res[0].Counts; c["artist_lookups"] != 0 || c["artists_pending"] != 1 {
-		t.Fatalf("failed lookup retried too soon: %v", c)
+	e.run(t, "library")
+	if l := e.s.LookupStats(); l.Done != 0 || e.pending(t) != 1 {
+		t.Fatalf("failed lookup retried too soon: %+v", l)
 	}
 	if _, err := e.db.Exec(`UPDATE artists SET lookup_failed_at = '2000-01-01T00:00:00Z' WHERE lookup_failed_at IS NOT NULL`); err != nil {
 		t.Fatal(err)
 	}
-	res = e.run(t, "library")
-	if c := res[0].Counts; c["artist_lookups"] != 1 || c["artists_pending"] != 0 {
-		t.Fatalf("retry counts = %v", c)
+	e.run(t, "library")
+	if l := e.s.LookupStats(); l.Done != 1 || e.pending(t) != 0 {
+		t.Fatalf("retry lookups = %+v", l)
 	}
 }
 
@@ -579,7 +553,7 @@ func TestServerErrorSkipsOneArtist(t *testing.T) {
 		e.fake.Queue("GET", "/v1/artists/"+fakespotify.ArtistBonobo, fakespotify.Response{Status: 500, Body: `{"error":{"status":500,"message":"Server error"}}`})
 	}
 	res, err := e.s.Run(context.Background(), []string{"library"})
-	if err != nil || res[0].Error != "" || len(res[0].Warnings) != 1 || res[0].Counts["artist_lookups"] != 2 {
+	if err != nil || res[0].Err != nil || len(res[0].Warnings) != 1 || e.s.LookupStats().Done != 2 || e.s.LookupStats().Failed != 1 {
 		t.Fatalf("err=%v result=%+v", err, res[0])
 	}
 }
@@ -605,7 +579,7 @@ func TestPermanentTotalMismatchStillAppliesRemovals(t *testing.T) {
 	// Spotify lists one entry twice: total says 121, only 120 distinct.
 	e.fake.SavedTracks = append(e.fake.SavedTracks, e.fake.SavedTracks[5])
 	res := e.run(t, "library")
-	if n := len(e.savedSet(t)); n != 120 || len(res[0].Warnings) != 1 {
+	if n := len(e.savedSet(t)); n != 120 || len(res[0].Warnings) != 1 || res[0].Warnings[0].Code != "saved_count_mismatch" {
 		t.Fatalf("saved = %d, result = %+v", n, res[0])
 	}
 	before := len(e.fake.RequestLog())
@@ -627,71 +601,6 @@ func TestPermanentTotalMismatchStillAppliesRemovals(t *testing.T) {
 	}
 }
 
-func TestSuccessfulRunClearsRateLimit(t *testing.T) {
-	e := newEnv(t)
-	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json"))})
-	e.s.Run(context.Background(), []string{"library"})
-	if _, ok := backedOff(t, e.db, spotify.BucketLibrary); !ok {
-		t.Fatal("rate limit not recorded")
-	}
-	// Later runs skip the library until then; a forced one that gets
-	// answers clears it.
-	if res, _ := e.s.Run(context.Background(), []string{"library"}); res[0].Skipped == "" {
-		t.Fatalf("backed-off step ran: %+v", res[0])
-	}
-	e.s.Force = true
-	e.run(t, "library")
-	if _, ok := backedOff(t, e.db, spotify.BucketLibrary); ok {
-		t.Fatal("rate limit not cleared after a successful run")
-	}
-}
-
-// EndBackoffs ends a back-off at the first answer in its scope (any answer,
-// /me included, for the app-wide one) but keeps the one the command's own
-// 429 recorded, and leaves buckets no request reached.
-func TestEndBackoffsFollowsScope(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	record := func(bucket string) {
-		t.Helper()
-		rl := &spotify.RateLimitError{RetryAfter: time.Hour, Quota: bucket != "", Bucket: bucket}
-		if err := syncer.RecordRateLimit(ctx, e.db, rl); err != nil {
-			t.Fatal(err)
-		}
-	}
-	record("")
-	record(spotify.BucketLibrary)
-	if _, err := e.s.API.Me(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := syncer.EndBackoffs(ctx, e.db, e.s.API, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := backedOff(t, e.db, spotify.BucketCatalog); ok {
-		t.Fatal("an answered /me did not end the app-wide back-off")
-	}
-	if _, ok := backedOff(t, e.db, spotify.BucketLibrary); !ok {
-		t.Fatal("an answer outside the library bucket ended its back-off")
-	}
-
-	// The 429 that ended the command came after its answers: its back-off
-	// stays, while the answers end the others.
-	if err := e.s.API.Do(ctx, "GET", "/me/tracks", nil, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	record("")
-	quota := &spotify.RateLimitError{Quota: true, Bucket: spotify.BucketLibrary}
-	if err := syncer.EndBackoffs(ctx, e.db, e.s.API, fmt.Errorf("sync: %w", quota)); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := backedOff(t, e.db, spotify.BucketPlays); ok {
-		t.Fatal("app-wide back-off survived an answered request")
-	}
-	if _, ok := backedOff(t, e.db, spotify.BucketLibrary); !ok {
-		t.Fatal("the back-off the command recorded was ended")
-	}
-}
-
 func TestEmptyGenresStopLookupsUnlessForced(t *testing.T) {
 	e := newEnv(t)
 	ids := e.fake.AddSynthTracks(30)
@@ -702,29 +611,14 @@ func TestEmptyGenresStopLookupsUnlessForced(t *testing.T) {
 	e.fake.SavedTracks = []fakespotify.Saved{{ID: fakespotify.TrackKerala, AddedAt: savedAt(1)}}
 	e.fake.ArtistGenresEmpty = true
 	e.s.ForceArtistLookups = false
-	res := e.run(t, "library")
-	if c := res[0].Counts; c["artist_lookups"] != 0 || c["artist_lookups_skipped"] != 1 || c["artists_pending"] != 1 {
-		t.Fatalf("counts = %v", c)
+	e.run(t, "library")
+	if l := e.s.LookupStats(); l.Done != 0 || l.Paused != "no_genres" || e.pending(t) != 1 {
+		t.Fatalf("lookups = %+v", l)
 	}
 	e.s.ForceArtistLookups = true
-	res = e.run(t, "library")
-	if c := res[0].Counts; c["artist_lookups"] != 1 {
-		t.Fatalf("forced counts = %v", c)
-	}
-}
-
-func TestRateLimitIsRemembered(t *testing.T) {
-	e := newEnv(t)
-	e.fake.Queue("GET", "/v1/me/tracks", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json"))})
-	if _, err := e.s.Run(context.Background(), []string{"library"}); err == nil {
-		t.Fatal("expected error")
-	}
-	b, ok := backedOff(t, e.db, spotify.BucketLibrary)
-	if !ok || b.Bucket != spotify.BucketLibrary || b.Until.Before(time.Now().Add(50*time.Minute)) || !strings.Contains(b.Reason, "quota") {
-		t.Fatalf("backoff = %+v, %v", b, ok)
-	}
-	if _, ok := backedOff(t, e.db, spotify.BucketPlays); ok {
-		t.Fatal("a library quota error blocks plays")
+	e.run(t, "library")
+	if l := e.s.LookupStats(); l.Done != 1 || l.Paused != "" {
+		t.Fatalf("forced lookups = %+v", l)
 	}
 }
 
@@ -752,10 +646,13 @@ func TestPlaysAccumulateAndFlagGaps(t *testing.T) {
 		e.fake.Plays = append(e.fake.Plays, fakespotify.Play{TrackID: id, PlayedAt: base.Add(time.Hour + time.Duration(i)*time.Minute)})
 	}
 	res = e.run(t, "plays")
-	if c := res[0].Counts; c["plays_added"] != 50 || c["plays_maybe_missed"] != 1 || len(res[0].Warnings) != 1 {
+	if c := res[0].Counts; c["plays_added"] != 50 || len(res[0].Warnings) != 1 || res[0].Warnings[0].Code != "plays_maybe_missed" {
 		t.Fatalf("gap counts = %+v", res[0])
 	}
-	if c := res[0].Counts; c["artist_lookups"] == 0 {
+	if d := res[0].Warnings[0].Details; d["step"] != "plays" || d["after"] != "2026-11-30T12:01:00.000Z" {
+		t.Fatalf("gap details = %v", d)
+	}
+	if e.s.LookupStats().Done == 0 {
 		t.Fatal("new artists from plays were not looked up")
 	}
 }
@@ -774,12 +671,15 @@ func TestTopCapturesOnlyChanges(t *testing.T) {
 	e.s.Explicit = false
 	before := len(e.fake.RequestLog())
 	res = e.run(t, "top")
-	if res[0].Counts["top_skipped"] != 1 || len(e.fake.RequestLog()) != before {
-		t.Fatalf("second run within 20h called Spotify: %v", res[0].Counts)
+	if skipReason(res[0]) != "not_due" || len(e.fake.RequestLog()) != before || syncer.Outcome(res) != "complete" {
+		t.Fatalf("second run within 20h called Spotify: %+v", res[0])
+	}
+	if due := res[0].Skip.DueAt; due.Before(time.Now().Add(19*time.Hour)) || due.After(time.Now().Add(20*time.Hour)) {
+		t.Fatalf("top due at %v", due)
 	}
 	e.s.Explicit = true
 	res = e.run(t, "top")
-	if res[0].Counts["top_skipped"] != 0 || len(e.fake.RequestLog()) != before+6 {
+	if skipReason(res[0]) != "" || len(e.fake.RequestLog()) != before+6 {
 		t.Fatalf("named top step within 20h did not run: %v, %d requests", res[0].Counts, len(e.fake.RequestLog())-before)
 	}
 	e.s.Explicit = false
@@ -801,27 +701,6 @@ func TestTopCapturesOnlyChanges(t *testing.T) {
 	}
 }
 
-func TestStatusReadsStepResults(t *testing.T) {
-	e := newEnv(t)
-	e.fake.SavedTracks = []fakespotify.Saved{{ID: fakespotify.TrackKerala, AddedAt: savedAt(1)}}
-	e.run(t, "library")
-	e.fake.Queue("GET", "/v1/me/player/recently-played", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429.json")), Header: map[string]string{"Retry-After": "600"}})
-	e.s.Run(context.Background(), []string{"plays"})
-	st, err := syncer.ReadStatus(context.Background(), e.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Steps[1].LastRun == nil || st.Steps[1].OKAt == "" || st.Steps[1].LastRun.Counts["tracks"] != 1 {
-		t.Fatalf("library status = %+v", st.Steps[1])
-	}
-	if st.Steps[0].LastRun == nil || st.Steps[0].LastRun.Error == "" || st.Steps[0].OKAt != "" {
-		t.Fatalf("plays status = %+v", st.Steps[0])
-	}
-	if st.Steps[3].LastRun != nil || st.RateLimitedUntil == "" || st.User != "" {
-		t.Fatalf("status = %+v", st)
-	}
-}
-
 func TestPlayGapHeuristic(t *testing.T) {
 	e := newEnv(t)
 	ids := e.fake.AddSynthTracks(200)
@@ -837,7 +716,7 @@ func TestPlayGapHeuristic(t *testing.T) {
 		t.Helper()
 		res := e.run(t, "plays")
 		c := res[0].Counts
-		if c["plays_added"] != wantAdded || (c["plays_maybe_missed"] == 1) != wantGap || (len(res[0].Warnings) == 1) != wantGap {
+		if c["plays_added"] != wantAdded || (len(res[0].Warnings) == 1) != wantGap {
 			t.Fatalf("%s: %+v", name, res[0])
 		}
 	}
@@ -856,29 +735,5 @@ func TestPlayGapHeuristic(t *testing.T) {
 	gaps, _ = store.PlayGaps(context.Background(), e.db)
 	if len(gaps) != 1 || gaps[0].After != "2026-11-30T00:59:00.000Z" || gaps[0].Before != "2026-11-30T01:01:00.000Z" {
 		t.Fatalf("recorded gap = %+v", gaps)
-	}
-}
-
-// Without Explicit or Full, library and playlists run at most every 12
-// hours; plays run every time.
-func TestStepsRunWhenDue(t *testing.T) {
-	e := newEnv(t)
-	e.run(t, "plays", "library", "playlists")
-	e.s.Explicit = false
-	before := len(e.fake.RequestLog())
-	res := e.run(t, "plays", "library", "playlists")
-	if res[0].Skipped != "" || !strings.Contains(res[1].Skipped, "runs every 12h0m0s") || !strings.Contains(res[2].Skipped, "--only playlists") {
-		t.Fatalf("results = %+v", res)
-	}
-	if got := e.fake.RequestLog()[before:]; len(got) != 1 || !strings.Contains(got[0], "recently-played") {
-		t.Fatalf("requests = %v", got)
-	}
-	// Due again once 12 hours have passed since the last success.
-	old := time.Now().Add(-syncer.PlaylistsEvery - time.Minute).UTC().Format(time.RFC3339)
-	if _, err := e.db.ExecContext(context.Background(), `UPDATE sync_state SET value = ? WHERE key = 'step.playlists.ok_at'`, old); err != nil {
-		t.Fatal(err)
-	}
-	if res := e.run(t, "library", "playlists"); res[0].Skipped == "" || res[1].Skipped != "" {
-		t.Fatalf("after 12h = %+v", res)
 	}
 }

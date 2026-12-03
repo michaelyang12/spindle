@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 )
@@ -42,6 +44,11 @@ func (s *Syncer) syncPlaylists(ctx context.Context, st *step) error {
 		offset += len(page.Items)
 	}
 
+	if err := store.SetState(ctx, s.DB, store.PlaylistListReadKey, time.Now().UTC().Format(store.MilliTime)); err != nil {
+		return err
+	}
+	st.counts["playlists"] = len(owned)
+	st.counts["playlists_updated"], st.counts["playlist_errors"] = 0, 0
 	keep := make([]string, 0, len(owned))
 	for i := range owned {
 		p := &owned[i]
@@ -73,9 +80,8 @@ func (s *Syncer) syncPlaylists(ctx context.Context, st *step) error {
 		}
 		st.counts["playlists_updated"]++
 	}
-	st.counts["playlists"] = len(owned)
 	if firstTotal != lastTotal || listed != lastTotal {
-		st.warn("playlist list changed while syncing; removed playlists will be checked next run")
+		st.warnCode(contract.ChangedDuringRead, nil, "playlist list changed while syncing; removed playlists will be checked next run")
 		return nil
 	}
 	removed, err := store.MarkPlaylistsRemoved(ctx, s.DB, keep)

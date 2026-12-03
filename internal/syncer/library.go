@@ -6,6 +6,7 @@ import (
 	"maps"
 	"strconv"
 
+	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 )
@@ -108,6 +109,7 @@ type passResult struct {
 func (s *Syncer) syncSaved(ctx context.Context, st *step, src savedSource) error {
 	totalKey := "saved." + src.name + ".total"
 	gapKey := "saved." + src.name + ".gap"
+	st.counts[src.name+"_added"] = 0
 	if !s.Full {
 		storedTotal, ok, err := s.intState(ctx, totalKey)
 		if err != nil {
@@ -122,6 +124,7 @@ func (s *Syncer) syncSaved(ctx context.Context, st *step, src savedSource) error
 				if err := store.SetState(ctx, s.DB, totalKey, strconv.Itoa(pass.firstTotal)); err != nil {
 					return err
 				}
+				st.counts[src.name+"_removed"] = 0
 				return s.countSaved(ctx, st, src)
 			}
 		}
@@ -148,7 +151,8 @@ func (s *Syncer) syncSaved(ctx context.Context, st *step, src savedSource) error
 		}
 		if observedGap != gap {
 			gap = observedGap
-			st.warn("Spotify reports %d saved %s but lists %d; treating the difference as permanent", pass.firstTotal, src.name, len(seen)+pass.skipped)
+			st.warnCode(contract.SavedCountMismatch, nil, "Spotify reports %d saved %s but lists %d; treating the difference as permanent",
+				pass.firstTotal, src.name, len(seen)+pass.skipped)
 		}
 		ids, err := s.DB.SavedIDs(ctx, src.kind)
 		if err != nil {
@@ -172,10 +176,10 @@ func (s *Syncer) syncSaved(ctx context.Context, st *step, src savedSource) error
 		if err != nil {
 			return err
 		}
-		st.counts[src.name+"_removed"] += len(gone)
+		st.counts[src.name+"_removed"] = len(gone)
 		return s.countSaved(ctx, st, src)
 	}
-	st.warn("saved %s changed while syncing; removals will be checked next run", src.name)
+	st.warnCode(contract.ChangedDuringRead, nil, "saved %s changed while syncing; removals will be checked next run", src.name)
 	return s.countSaved(ctx, st, src)
 }
 
@@ -298,7 +302,7 @@ func (s *Syncer) syncFollowed(ctx context.Context, st *step) error {
 	}
 	st.counts["followed"] = len(seen)
 	if firstTotal != lastTotal || raw != lastTotal {
-		st.warn("followed artists changed while syncing; unfollows will be checked next run")
+		st.warnCode(contract.ChangedDuringRead, nil, "followed artists changed while syncing; unfollows will be checked next run")
 		return nil
 	}
 	ids, err := s.DB.FollowedIDs(ctx)
