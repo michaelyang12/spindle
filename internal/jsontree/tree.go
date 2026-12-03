@@ -147,7 +147,14 @@ func Parse(data []byte) (*Node, error) {
 	off := int(dec.InputOffset())
 	var jse *json.SyntaxError
 	if errors.As(err, &jse) {
-		off = int(jse.Offset)
+		// The streaming decoder's offsets vary by error; a whole-document
+		// check reports the bytes read up to and including the bad one.
+		var v any
+		if uerr := json.Unmarshal(data, &v); errors.As(uerr, &jse) && jse.Offset > 0 {
+			err, off = uerr, int(jse.Offset)-1
+		} else {
+			off = int(jse.Offset)
+		}
 	}
 	msg := strings.TrimPrefix(err.Error(), "json: ")
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
