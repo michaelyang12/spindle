@@ -184,6 +184,35 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	}
 }
 
+// TestUndoNamesItsTwoForms: undo needs exactly one of a playlist and
+// --plan, and says which forms it takes; --plan 0 is an ID, not absent.
+func TestUndoNamesItsTwoForms(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	out := filepath.Join(t.TempDir(), "u.json")
+	forms := "spindle undo <playlist> -o <plan.json>, or spindle undo --plan <apply id> -o <plan.json>"
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"undo", "-o", out}, "name what to undo: " + forms},
+		{[]string{"undo", sundayID, "--plan", "1", "-o", out}, "give a playlist or --plan <apply id>, not both: " + forms},
+		{[]string{"undo", sundayID, "--plan", "0", "-o", out}, "not both"},
+	}
+	for _, c := range cases {
+		r := e.fail(append(c.args, "--json")...)
+		var ej errorJSON
+		if err := json.Unmarshal([]byte(r.stderr), &ej); err != nil || ej.Code != exitUsage || !strings.Contains(ej.Error, c.want) || ej.Fix != "spindle undo --help" {
+			t.Errorf("%v: exit %d %s", c.args, r.code, r.stderr)
+		}
+	}
+	if r := e.fail("undo", "--plan", "0", "-o", out); r.code == exitUsage || !strings.Contains(r.stderr, "there is no plan 0") {
+		t.Errorf("undo --plan 0: exit %d %s", r.code, r.stderr)
+	}
+}
+
 type undoJSON struct {
 	Path      string          `json:"path"`
 	Plan      plan.Plan       `json:"plan"`

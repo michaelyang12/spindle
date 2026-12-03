@@ -613,13 +613,17 @@ to your library first.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
+			// --plan 0 is a plan ID like any other (there is none), not "absent".
+			byPlan := cmd.Flags().Changed("plan")
 			switch {
 			case output == "":
 				return usageError(cmd, errors.New("--output is required: undo writes a plan file to review and apply"))
 			case output == "-":
 				return usageError(cmd, errors.New("-o - is not supported: undo writes a plan file to check and then apply"))
-			case (len(args) == 1) == (planID != 0):
-				return usageError(cmd, errors.New("give a playlist or --plan <id>, not both"))
+			case len(args) == 0 && !byPlan:
+				return usageError(cmd, errors.New("name what to undo: spindle undo <playlist> -o <plan.json>, or spindle undo --plan <apply id> -o <plan.json>"))
+			case len(args) == 1 && byPlan:
+				return usageError(cmd, errors.New("give a playlist or --plan <apply id>, not both: spindle undo <playlist> -o <plan.json>, or spindle undo --plan <apply id> -o <plan.json>"))
 			}
 			db, err := a.existingDB()
 			if err != nil {
@@ -627,7 +631,7 @@ to your library first.`,
 			}
 			var ids []string
 			retry := "spindle undo --force --plan " + strconv.FormatInt(planID, 10) + " -o " + store.ShellQuote(output)
-			if planID != 0 {
+			if byPlan {
 				if ids, err = plan.AppliedPlaylists(ctx, db, planID); err != nil {
 					return planError(err)
 				}
@@ -652,7 +656,7 @@ to your library first.`,
 			}
 			var p *plan.Plan
 			var infos []plan.UndoInfo
-			if planID != 0 {
+			if byPlan {
 				p, infos, err = plan.UndoApply(ctx, db, planID)
 			} else {
 				p, infos, err = plan.Undo(ctx, db, ids[0])
