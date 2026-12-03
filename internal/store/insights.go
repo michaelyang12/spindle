@@ -49,18 +49,19 @@ func TopItems(ctx context.Context, q Querier, kind, rng string, limit int, hint 
 		name, detail = `tr.name`, `coalesce(`+TrackArtistsSQL("tr.id")+`, '')`
 		join = `JOIN tracks tr ON tr.id = t.item_id`
 	}
+	// total counts the same rows the list reads, so an item whose artist or
+	// track row is missing is left out of both.
+	from := ` FROM top_items t ` + join + ` WHERE t.kind = ?1 AND t.range = ?2 AND t.captured_at = ?4`
 	var total int
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM top_items WHERE kind = ? AND range = ? AND captured_at = ?`,
-		kind, rng, latest.String).Scan(&total); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT count(*)`+from, kind, rng, prev.String, latest.String).Scan(&total); err != nil {
 		return nil, err
 	}
 	if limit <= 0 {
 		limit = -1
 	}
 	rows, err := q.QueryContext(ctx, `SELECT t.rank, t.item_id, `+name+`, `+detail+`,
-			(SELECT p.rank FROM top_items p WHERE p.kind = t.kind AND p.range = t.range AND p.captured_at = ?3 AND p.item_id = t.item_id)
-		FROM top_items t `+join+`
-		WHERE t.kind = ?1 AND t.range = ?2 AND t.captured_at = ?4 ORDER BY t.rank LIMIT ?5`,
+			(SELECT p.rank FROM top_items p WHERE p.kind = t.kind AND p.range = t.range AND p.captured_at = ?3 AND p.item_id = t.item_id)`+
+		from+` ORDER BY t.rank LIMIT ?5`,
 		kind, rng, prev.String, latest.String, limit)
 	if err != nil {
 		return nil, err

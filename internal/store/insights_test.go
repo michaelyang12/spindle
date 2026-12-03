@@ -235,6 +235,38 @@ func TestProfileOnEmptyAndSeededLibrary(t *testing.T) {
 	}
 }
 
+// TestTopTotalCountsListedRows checks that a top item whose artist or track
+// row is missing is left out of total as well as items, so total never
+// promises rows that no limit can list.
+func TestTopTotalCountsListedRows(t *testing.T) {
+	ctx := context.Background()
+	db := openTemp(t)
+	seed(t, db)
+	exec(t, db, `INSERT INTO top_items (kind, range, rank, item_id, captured_at) VALUES
+		('artist', 'short_term', 1, ?1, '2026-11-02T00:00:00.000Z'), ('artist', 'short_term', 2, 'gone', '2026-11-02T00:00:00.000Z'),
+		('track', 'short_term', 1, 'gone', '2026-11-02T00:00:00.000Z'), ('track', 'short_term', 2, ?2, '2026-11-02T00:00:00.000Z')`,
+		fakespotify.ArtistBonobo, fakespotify.TrackKerala)
+	recordCaptures(t, db)
+	for _, kind := range []string{"artist", "track"} {
+		top, err := store.TopItems(ctx, db, kind, "short_term", 0, "narrow it")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if top.Total != 1 || top.Shown != 1 || top.Hint != "" {
+			t.Errorf("%s: total %d, shown %d, hint %q; want 1, 1 and no hint", kind, top.Total, top.Shown, top.Hint)
+		}
+	}
+	p, err := store.BuildProfile(ctx, db, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for label, sec := range map[string]store.Section{"top_artists": p.TopArtists["short_term"], "top_tracks": p.TopTracks["short_term"]} {
+		if sec.Total != 1 || len(sec.Items) != 1 {
+			t.Errorf("profile %s: total %d, items %d; want 1 and 1", label, sec.Total, len(sec.Items))
+		}
+	}
+}
+
 // recordCaptures adds the top_captures rows for top_items inserted directly.
 func recordCaptures(t *testing.T, db *store.DB) {
 	t.Helper()

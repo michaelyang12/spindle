@@ -165,13 +165,13 @@ func BuildProfile(ctx context.Context, q Querier, n int) (*Profile, error) {
 	var err error
 	for _, r := range TopRanges {
 		if p.TopArtists[r], err = section(ctx, q, asRank,
-			`SELECT count(*) FROM top_current WHERE kind = 'artist' AND range = ?`,
+			`SELECT count(*) FROM top_current t JOIN artists a ON a.id = t.item_id WHERE t.kind = 'artist' AND t.range = ?`,
 			`SELECT a.id, a.name, `+artistTagsSQL+`, t.rank FROM top_current t JOIN artists a ON a.id = t.item_id
 			WHERE t.kind = 'artist' AND t.range = ? ORDER BY t.rank LIMIT ?`, n, r); err != nil {
 			return nil, err
 		}
 		if p.TopTracks[r], err = section(ctx, q, asRank,
-			`SELECT count(*) FROM top_current WHERE kind = 'track' AND range = ?`,
+			`SELECT count(*) FROM top_current t JOIN tracks tr ON tr.id = t.item_id WHERE t.kind = 'track' AND t.range = ?`,
 			`SELECT tr.id, tr.name, `+TrackArtistsSQL("tr.id")+`, t.rank FROM top_current t JOIN tracks tr ON tr.id = t.item_id
 			WHERE t.kind = 'track' AND t.range = ? ORDER BY t.rank LIMIT ?`, n, r); err != nil {
 			return nil, err
