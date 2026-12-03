@@ -1,0 +1,73 @@
+{
+  "$schema": "urn:spindle:plan:1",
+  "version": 1,
+  "description": "every op",
+  "undoes": {
+    "apply_id": 12,
+    "playlists": [
+      "37i9dQZF1DXcBWIGoYBM5M"
+    ],
+    "later_applies": []
+  },
+  "ops": [
+    {
+      "op": "create",
+      "name": "New",
+      "public": true,
+      "description": "d",
+      "tracks": [
+        "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+        {
+          "uri": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+          "why": "twice on purpose"
+        }
+      ]
+    },
+    {
+      "op": "add",
+      "playlist": "New",
+      "tracks": [
+        "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+      ],
+      "position": 0,
+      "allow_duplicates": true
+    },
+    {
+      "op": "remove",
+      "playlist": "Sunday Slow",
+      "tracks": [
+        "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+      ],
+      "all_copies": true
+    },
+    {
+      "op": "reorder",
+      "playlist": "Sunday Slow",
+      "tracks": [
+        "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+      ]
+    },
+    {
+      "op": "set",
+      "playlist": "Sunday Slow",
+      "tracks": []
+    },
+    {
+      "op": "rename",
+      "playlist": "Sunday Slow",
+      "description": ""
+    },
+    {
+      "op": "delete",
+      "playlist": "Old"
+    },
+    {
+      "op": "restore",
+      "playlists": [
+        "5ABHKGoOzxkaa28ttQV9sE"
+      ],
+      "public": false,
+      "why": "brought back"
+    }
+  ]
+}

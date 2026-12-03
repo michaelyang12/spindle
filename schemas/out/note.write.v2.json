@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:note.write:2",
+  "title": "spindle note",
+  "description": "Notes recorded by note, the same text on every subject, in one transaction (G8). Local; never calls Spotify. A note equal to the subject's latest note records nothing and reports already_noted with that note.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:note.write:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "$ref": "urn:spindle:common:2#/$defs/Meta"
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "text",
+        "recorded_at",
+        "results",
+        "counts",
+        "warnings"
+      ],
+      "properties": {
+        "text": {
+          "description": "The note text, as stored.",
+          "type": "string",
+          "minLength": 1
+        },
+        "recorded_at": {
+          "description": "The time stored on every note this run recorded; null when every subject was already_noted.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "results": {
+          "description": "Complete array, not a List: a write's record cannot be paged. One entry per distinct subject, in input order (index ascending).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NoteResult"
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": [
+            "subject_count",
+            "recorded_count",
+            "already_noted_count"
+          ],
+          "properties": {
+            "subject_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "recorded_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "already_noted_count": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "warnings": {
+          "description": "Warning problems, ordered by location: edition_match when an edition match decided a subject.",
+          "type": "array",
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/Warning"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "NoteResult": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/WriteItem"
+        }
+      ],
+      "required": [
+        "status",
+        "note"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "recorded",
+            "already_noted"
+          ]
+        },
+        "note": {
+          "description": "The note recorded now, or for already_noted the existing latest note it equals.",
+          "$ref": "urn:spindle:common:2#/$defs/NoteEntry"
+        }
+      },
+      "unevaluatedProperties": false
+    }
+  }
+}

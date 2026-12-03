@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:find:2",
+  "title": "spindle find",
+  "description": "A library lookup. Local; never calls Spotify. Exit 0 whatever the status. See docs/contract/matching.md.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:find:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": { "$ref": "urn:spindle:common:2#/$defs/MatchResult" }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,13 @@
+{
+  "schema": "urn:spindle:export.write:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.131Z", "freshness": null},
+  "data": {
+    "path": "/home/user/backups/spindle-judgments-2026-12-03.json",
+    "format": "json",
+    "bytes": 48213,
+    "sha256": "3f1c9a7be2d04c5f8e61b0a9d27c4e15f6a8b3d9c0e7f2a1b4c5d6e7f8091a2b",
+    "vocab_tag_count": 41,
+    "judgment_count": 342
+  }
+}

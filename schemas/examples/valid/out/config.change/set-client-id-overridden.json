@@ -1,0 +1,15 @@
+{
+  "schema": "urn:spindle:config.change:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.006Z", "freshness": null},
+  "data": {
+    "op": "set",
+    "key": "client_id",
+    "changed": true,
+    "previous_file_value": null,
+    "entry": {"key": "client_id", "type": "string", "description": "Client ID of your Spotify developer app", "env": "SPINDLE_CLIENT_ID",
+              "value": "9c0b6f2e4d8a41f7b3e5a1c2d4f6e8a0", "source": "env", "file_value": "5d7e1a3c9b2f4e6a8c0d2b4f6a8e1c3d",
+              "default": null, "secret": false, "redacted": false},
+    "config_file": "/home/u/.config/spindle/config.json"
+  }
+}

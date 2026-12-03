@@ -1,0 +1,20 @@
+{
+  "schema": "urn:spindle:version:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.001Z", "freshness": null},
+  "data": {
+    "version": "v2.0.0",
+    "commit": "d2c9695376be",
+    "go_version": "go1.26.0",
+    "platform": {"os": "linux", "arch": "amd64"},
+    "contract": "2.0.0",
+    "database": {"path": "/home/u/.local/share/spindle/spindle.db", "exists": true, "schema_version": 10, "supported_version": 12, "status": "migration_required"},
+    "input_formats": [
+      {"name": "plan", "urn": "urn:spindle:plan:1", "major": 1, "accepted_majors": [1], "read_by": ["plan apply", "plan check"]},
+      {"name": "resolve-line", "urn": "urn:spindle:resolve-line:1", "major": 1, "accepted_majors": [1], "read_by": ["resolve"]},
+      {"name": "subject-line", "urn": "urn:spindle:subject-line:1", "major": 1, "accepted_majors": [1], "read_by": ["note", "tag add", "tag rm"]},
+      {"name": "tag-apply-line", "urn": "urn:spindle:tag-apply-line:1", "major": 1, "accepted_majors": [1], "read_by": ["tag apply"]}
+    ],
+    "match_key_version": 2
+  }
+}

@@ -1,0 +1,66 @@
+{
+  "schema": "urn:spindle:error:2",
+  "contract": "2.0.0",
+  "error": {
+    "code": "backed_off",
+    "exit_code": 75,
+    "message": "not calling Spotify until 2026-12-03 17:20 (local time): its library quota is used up",
+    "details": {
+      "step": "library"
+    },
+    "retry": {
+      "not_before": "2026-12-03T17:20:08.000Z",
+      "retry_after_seconds": 7200,
+      "scope": "bucket",
+      "bucket": "library",
+      "cause": "quota_exceeded",
+      "source": "recorded"
+    },
+    "match": null,
+    "problems": [],
+    "actions": [
+      {
+        "kind": "retry",
+        "description": "rerun after the back-off ends",
+        "argv": [
+          "spindle",
+          "sync",
+          "--only",
+          "library",
+          "--json"
+        ],
+        "params": {},
+        "not_before": "2026-12-03T17:20:08.000Z",
+        "requires_confirmation": false,
+        "spends_quota": [
+          "library",
+          "catalog"
+        ],
+        "shell": null,
+        "url": null
+      },
+      {
+        "kind": "override",
+        "description": "ignore Spotify's back-off and call it now",
+        "argv": [
+          "spindle",
+          "sync",
+          "--only",
+          "library",
+          "--force",
+          "--json"
+        ],
+        "params": {},
+        "not_before": null,
+        "requires_confirmation": true,
+        "spends_quota": [
+          "library",
+          "catalog"
+        ],
+        "shell": null,
+        "url": null
+      }
+    ],
+    "partial": null
+  }
+}

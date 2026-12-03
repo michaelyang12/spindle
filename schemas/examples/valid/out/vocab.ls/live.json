@@ -1,0 +1,139 @@
+{
+  "schema": "urn:spindle:vocab.ls:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.040Z",
+    "freshness": null
+  },
+  "data": {
+    "items": [
+      {
+        "name": "calm",
+        "kind": "mood",
+        "rank": null,
+        "description": "settled, unhurried",
+        "aliases": [
+          "chill",
+          "mellow"
+        ],
+        "replaces": [],
+        "use_count": 58,
+        "retired_at": null,
+        "replaced_by": null
+      },
+      {
+        "name": "warm",
+        "kind": "mood",
+        "rank": null,
+        "description": "rich, inviting, close",
+        "aliases": [],
+        "replaces": [],
+        "use_count": 44,
+        "retired_at": null,
+        "replaced_by": null
+      },
+      {
+        "name": "low",
+        "kind": "energy",
+        "rank": 10,
+        "description": "barely moving",
+        "aliases": [],
+        "replaces": [],
+        "use_count": 37,
+        "retired_at": null,
+        "replaced_by": null
+      },
+      {
+        "name": "mid",
+        "kind": "energy",
+        "rank": 20,
+        "description": null,
+        "aliases": [],
+        "replaces": [],
+        "use_count": 61,
+        "retired_at": null,
+        "replaced_by": null
+      },
+      {
+        "name": "high",
+        "kind": "energy",
+        "rank": 30,
+        "description": null,
+        "aliases": [],
+        "replaces": [],
+        "use_count": 29,
+        "retired_at": null,
+        "replaced_by": null
+      },
+      {
+        "name": "peak",
+        "kind": "energy",
+        "rank": 40,
+        "description": "all-out",
+        "aliases": [],
+        "replaces": [],
+        "use_count": 8,
+        "retired_at": null,
+        "replaced_by": null
+      },
+      {
+        "name": "after hours",
+        "kind": "context",
+        "rank": null,
+        "description": "late at night, winding down",
+        "aliases": [],
+        "replaces": [
+          "late night"
+        ],
+        "use_count": 12,
+        "retired_at": null,
+        "replaced_by": null
+      },
+      {
+        "name": "dinner",
+        "kind": "context",
+        "rank": null,
+        "description": "background for a meal and talk",
+        "aliases": [],
+        "replaces": [],
+        "use_count": 31,
+        "retired_at": null,
+        "replaced_by": null
+      },
+      {
+        "name": "funk",
+        "kind": "genre",
+        "rank": null,
+        "description": null,
+        "aliases": [
+          "groovy"
+        ],
+        "replaces": [],
+        "use_count": 19,
+        "retired_at": null,
+        "replaced_by": null
+      },
+      {
+        "name": "trip hop",
+        "kind": "genre",
+        "rank": null,
+        "description": null,
+        "aliases": [],
+        "replaces": [],
+        "use_count": 7,
+        "retired_at": null,
+        "replaced_by": null
+      }
+    ],
+    "total": 10,
+    "limit": 0,
+    "offset": 0,
+    "next_offset": null,
+    "order": [
+      "kind",
+      "rank",
+      "name"
+    ]
+  }
+}

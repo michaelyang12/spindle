@@ -1,0 +1,406 @@
+{
+  "schema": "urn:spindle:plan.check:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.733Z",
+    "freshness": {
+      "kinds": {
+        "playlists": {
+          "read_at": "2026-12-03T09:00:00.000Z",
+          "due_at": "2026-12-03T21:00:00.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T09:00:00.000Z",
+          "oldest_item_read_at": "2026-12-02T21:00:00.000Z"
+        }
+      }
+    }
+  },
+  "data": {
+    "check_id": 12,
+    "checked_at": "2026-12-03T15:20:08.000Z",
+    "expires_at": "2027-01-02T15:20:08.000Z",
+    "source": {
+      "kind": "file",
+      "path": "/home/u/.local/share/spindle/plans/thursday-dinner.json"
+    },
+    "plan_hash": "4f1c2a9b7d3e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8",
+    "document_hash": "9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9",
+    "description": "Thursday dinner: warm, unhurried, a lift near the end",
+    "undoes": null,
+    "normalized_plan": {
+      "version": 1,
+      "ops": [
+        {
+          "op": "create",
+          "name": "Thursday Dinner",
+          "description": "warm and unhurried",
+          "tracks": [
+            "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+            "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"
+          ]
+        },
+        {
+          "op": "add",
+          "playlist": "Sunday Slow",
+          "position": 0,
+          "tracks": [
+            "spotify:track:1ZFQgnSr4abu0fHJLOMLHj"
+          ]
+        }
+      ]
+    },
+    "playlists": [
+      {
+        "key": "/ops/0",
+        "id": null,
+        "name": "Thursday Dinner",
+        "created": true,
+        "deleted": false,
+        "restored": false,
+        "base_snapshot_id": null,
+        "before_track_count": null,
+        "after_track_count": 2,
+        "changes": {
+          "name": {
+            "from": null,
+            "to": "Thursday Dinner",
+            "source": "/ops/0",
+            "why": "the user asked for a warm, unhurried dinner playlist"
+          },
+          "description": {
+            "from": null,
+            "to": "warm and unhurried",
+            "source": "/ops/0",
+            "why": "the user asked for a warm, unhurried dinner playlist"
+          },
+          "public": {
+            "from": null,
+            "to": false,
+            "source": "/ops/0",
+            "why": "the user asked for a warm, unhurried dinner playlist"
+          }
+        },
+        "added": [
+          {
+            "position": 0,
+            "uri": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+            "item_type": "track",
+            "name": "Friday Morning",
+            "track": {
+              "type": "track",
+              "id": "2V5VQIpKLaIAuuKfWcl9Sq",
+              "uri": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+              "name": "Friday Morning",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "2mVVjNmdjXZZDvhgQWiakk",
+                  "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                  "name": "Khruangbin"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "6mMfpDHrPquBl4D2XhVwFC",
+                "uri": "spotify:album:6mMfpDHrPquBl4D2XhVwFC",
+                "name": "Con Todo El Mundo",
+                "year": 2018
+              },
+              "duration_ms": 245000
+            },
+            "source": "/ops/0/tracks/0",
+            "why": "the user asked for a warm, unhurried dinner playlist"
+          },
+          {
+            "position": 1,
+            "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+            "item_type": "track",
+            "name": "Maria También",
+            "track": {
+              "type": "track",
+              "id": "6Ga9n1uOhK1T1F1oTeNFMw",
+              "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+              "name": "Maria También",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "2mVVjNmdjXZZDvhgQWiakk",
+                  "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                  "name": "Khruangbin"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "6mMfpDHrPquBl4D2XhVwFC",
+                "uri": "spotify:album:6mMfpDHrPquBl4D2XhVwFC",
+                "name": "Con Todo El Mundo",
+                "year": 2018
+              },
+              "duration_ms": 191000
+            },
+            "source": "/ops/0/tracks/1",
+            "why": "downtempo; sits in the user's Sunday Slow"
+          }
+        ],
+        "removed": [],
+        "result": [
+          {
+            "position": 0,
+            "uri": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+            "item_type": "track",
+            "name": "Friday Morning",
+            "track": {
+              "type": "track",
+              "id": "2V5VQIpKLaIAuuKfWcl9Sq",
+              "uri": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+              "name": "Friday Morning",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "2mVVjNmdjXZZDvhgQWiakk",
+                  "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                  "name": "Khruangbin"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "6mMfpDHrPquBl4D2XhVwFC",
+                "uri": "spotify:album:6mMfpDHrPquBl4D2XhVwFC",
+                "name": "Con Todo El Mundo",
+                "year": 2018
+              },
+              "duration_ms": 245000
+            },
+            "source": "/ops/0/tracks/0",
+            "why": "the user asked for a warm, unhurried dinner playlist"
+          },
+          {
+            "position": 1,
+            "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+            "item_type": "track",
+            "name": "Maria También",
+            "track": {
+              "type": "track",
+              "id": "6Ga9n1uOhK1T1F1oTeNFMw",
+              "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+              "name": "Maria También",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "2mVVjNmdjXZZDvhgQWiakk",
+                  "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                  "name": "Khruangbin"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "6mMfpDHrPquBl4D2XhVwFC",
+                "uri": "spotify:album:6mMfpDHrPquBl4D2XhVwFC",
+                "name": "Con Todo El Mundo",
+                "year": 2018
+              },
+              "duration_ms": 191000
+            },
+            "source": "/ops/0/tracks/1",
+            "why": "downtempo; sits in the user's Sunday Slow"
+          }
+        ],
+        "move_count": 0,
+        "progress": {
+          "steps": {
+            "done": 0,
+            "total": 2
+          },
+          "spotify_requests": {
+            "done": 0,
+            "total": 2
+          }
+        }
+      },
+      {
+        "key": "6aWdjOr3Bf3yLeNhHnXmV1",
+        "id": "6aWdjOr3Bf3yLeNhHnXmV1",
+        "name": "Sunday Slow",
+        "created": false,
+        "deleted": false,
+        "restored": false,
+        "base_snapshot_id": "AAAAB3mT0bXk0Yd9zHqv5Q0uYjY1NjcwN2Y5ZjE4",
+        "before_track_count": 3,
+        "after_track_count": 4,
+        "changes": {
+          "name": null,
+          "description": null,
+          "public": null
+        },
+        "added": [
+          {
+            "position": 0,
+            "uri": "spotify:track:1ZFQgnSr4abu0fHJLOMLHj",
+            "item_type": "track",
+            "name": "Kerala",
+            "track": {
+              "type": "track",
+              "id": "1ZFQgnSr4abu0fHJLOMLHj",
+              "uri": "spotify:track:1ZFQgnSr4abu0fHJLOMLHj",
+              "name": "Kerala",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "0cmWgDlu9CwTgxPhf403hb",
+                  "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+                  "name": "Bonobo"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "7tWn7Qv1Fr1JYM5qTdljOs",
+                "uri": "spotify:album:7tWn7Qv1Fr1JYM5qTdljOs",
+                "name": "Migration",
+                "year": 2017
+              },
+              "duration_ms": 250000
+            },
+            "source": "/ops/1/tracks/0",
+            "why": "the user's most-played Bonobo track this month"
+          }
+        ],
+        "removed": [],
+        "result": [
+          {
+            "position": 0,
+            "uri": "spotify:track:1ZFQgnSr4abu0fHJLOMLHj",
+            "item_type": "track",
+            "name": "Kerala",
+            "track": {
+              "type": "track",
+              "id": "1ZFQgnSr4abu0fHJLOMLHj",
+              "uri": "spotify:track:1ZFQgnSr4abu0fHJLOMLHj",
+              "name": "Kerala",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "0cmWgDlu9CwTgxPhf403hb",
+                  "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+                  "name": "Bonobo"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "7tWn7Qv1Fr1JYM5qTdljOs",
+                "uri": "spotify:album:7tWn7Qv1Fr1JYM5qTdljOs",
+                "name": "Migration",
+                "year": 2017
+              },
+              "duration_ms": 250000
+            },
+            "source": "/ops/1/tracks/0",
+            "why": "the user's most-played Bonobo track this month"
+          },
+          {
+            "position": 1,
+            "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+            "item_type": "track",
+            "name": "Maria También",
+            "track": {
+              "type": "track",
+              "id": "6Ga9n1uOhK1T1F1oTeNFMw",
+              "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+              "name": "Maria También",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "2mVVjNmdjXZZDvhgQWiakk",
+                  "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                  "name": "Khruangbin"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "6mMfpDHrPquBl4D2XhVwFC",
+                "uri": "spotify:album:6mMfpDHrPquBl4D2XhVwFC",
+                "name": "Con Todo El Mundo",
+                "year": 2018
+              },
+              "duration_ms": 191000
+            },
+            "source": null,
+            "why": null
+          },
+          {
+            "position": 2,
+            "uri": "spotify:track:6Xs5zHSAsLkOgbZXyqMMgt",
+            "item_type": "track",
+            "name": "Cirrus",
+            "track": {
+              "type": "track",
+              "id": "6Xs5zHSAsLkOgbZXyqMMgt",
+              "uri": "spotify:track:6Xs5zHSAsLkOgbZXyqMMgt",
+              "name": "Cirrus",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "0cmWgDlu9CwTgxPhf403hb",
+                  "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+                  "name": "Bonobo"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "1tGiTJdEnpvXgNOdBGisVZ",
+                "uri": "spotify:album:1tGiTJdEnpvXgNOdBGisVZ",
+                "name": "The North Borders",
+                "year": 2013
+              },
+              "duration_ms": 348000
+            },
+            "source": null,
+            "why": null
+          },
+          {
+            "position": 3,
+            "uri": "spotify:local:Nils+Frahm:Spaces:Says:490",
+            "item_type": "local",
+            "name": "Says",
+            "track": null,
+            "source": null,
+            "why": null
+          }
+        ],
+        "move_count": 0,
+        "progress": {
+          "steps": {
+            "done": 0,
+            "total": 1
+          },
+          "spotify_requests": {
+            "done": 0,
+            "total": 1
+          }
+        }
+      }
+    ],
+    "progress": {
+      "steps": {
+        "done": 0,
+        "total": 3
+      },
+      "spotify_requests": {
+        "done": 0,
+        "total": 3
+      }
+    },
+    "shared_spotify_requests": {
+      "done": 0,
+      "total": 0
+    },
+    "requests": {
+      "sent": 2,
+      "by_bucket": {
+        "playlists": 2
+      }
+    },
+    "warnings": []
+  }
+}

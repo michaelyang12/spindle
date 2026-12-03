@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:show.track:2",
+  "title": "spindle show track",
+  "description": "One library track with its library context, plays, affinity and judgments. Local; never calls Spotify. --limit (default 20) and --offset page data.playlists; tags and notes are always complete.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:show.track:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": { "$ref": "#/$defs/TrackDetail" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Complete": {
+      "description": "A List not governed by --limit or --offset: it always holds every item, so total equals the number of items.",
+      "properties": { "limit": { "const": 0 }, "offset": { "const": 0 }, "next_offset": { "type": "null" } }
+    },
+    "TagEntries": {
+      "description": "The subject's current tags, at most one per vocabulary tag. Ordered by kind (mood, energy, context, genre), then tag.",
+      "type": "array",
+      "items": { "$ref": "urn:spindle:common:2#/$defs/TagEntry" }
+    },
+    "Notes": {
+      "description": "Every note on the subject, newest first. Order: -judgment_id.",
+      "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }, { "$ref": "#/$defs/Complete" }],
+      "properties": {
+        "items": { "items": { "$ref": "urn:spindle:common:2#/$defs/NoteEntry" } },
+        "order": { "const": ["-judgment_id"] }
+      }
+    },
+    "TrackDetail": {
+      "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/TrackRef" }],
+      "required": [
+        "release",
+        "explicit",
+        "isrc",
+        "saved_at",
+        "play_count",
+        "last_played_at",
+        "affinity",
+        "tags",
+        "notes",
+        "playlists"
+      ],
+      "properties": {
+        "release": {
+          "description": "The album's release date; null when the track has no stored album.",
+          "anyOf": [{ "$ref": "urn:spindle:common:2#/$defs/Release" }, { "type": "null" }]
+        },
+        "explicit": { "type": "boolean" },
+        "isrc": { "type": ["string", "null"], "minLength": 1 },
+        "saved_at": {
+          "description": "When the track was added to Liked Songs; null when it is not liked.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "play_count": { "description": "Plays spindle recorded since its first sync.", "type": "integer", "minimum": 0 },
+        "last_played_at": { "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull" },
+        "affinity": { "$ref": "urn:spindle:common:2#/$defs/Affinity" },
+        "tags": { "$ref": "#/$defs/TagEntries" },
+        "notes": { "$ref": "#/$defs/Notes" },
+        "playlists": {
+          "description": "Every entry of this track in the user's playlists still in the library; a playlist holding the track twice appears twice. Order: playlist.name_key, playlist.id, position.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/PlaylistPosition" } },
+            "order": { "const": ["playlist.name_key", "playlist.id", "position"] }
+          }
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "PlaylistPosition": {
+      "type": "object",
+      "required": ["playlist", "position"],
+      "properties": {
+        "playlist": { "$ref": "urn:spindle:common:2#/$defs/PlaylistRefClosed" },
+        "position": { "description": "0-based, the same base as a plan's position.", "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

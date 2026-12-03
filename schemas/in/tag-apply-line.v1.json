@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:tag-apply-line:1",
+  "title": "spindle tag apply line, format 1",
+  "description": "One line of tag apply input (JSON Lines). See docs/contract/inputs.md.",
+  "type": "object",
+  "required": ["subject", "reason"],
+  "properties": {
+    "version": { "const": 1 },
+    "subject": { "$ref": "urn:spindle:subject-line:1" },
+    "add": { "$ref": "#/$defs/Tags" },
+    "remove": { "$ref": "#/$defs/Tags" },
+    "reason": { "type": "string", "minLength": 1, "pattern": "\\S" }
+  },
+  "anyOf": [
+    { "required": ["add"], "properties": { "add": { "minItems": 1 } } },
+    { "required": ["remove"], "properties": { "remove": { "minItems": 1 } } }
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Tags": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1, "pattern": "\\S" } }
+  }
+}

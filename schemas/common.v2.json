@@ -1,0 +1,3763 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:common:2",
+  "title": "spindle contract 2: shared definitions",
+  "description": "Definitions shared by every spindle 2.x output schema. See docs/contract/README.md.",
+  "$defs": {
+    "ContractVersion": {
+      "description": "The semver of the machine contract the binary implements.",
+      "type": "string",
+      "pattern": "^2\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "Timestamp": {
+      "description": "RFC 3339 UTC, exactly three fractional digits, Z.",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "TimestampOrNull": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Timestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "Release": {
+      "description": "A date of variable precision (album releases).",
+      "type": "object",
+      "required": [
+        "date",
+        "precision"
+      ],
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$"
+        },
+        "precision": {
+          "enum": [
+            "year",
+            "month",
+            "day"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Pointer": {
+      "description": "An RFC 6901 JSON Pointer.",
+      "type": "string",
+      "pattern": "^(/([^~/]|~[01])*)*$"
+    },
+    "AbsolutePath": {
+      "type": "string",
+      "pattern": "^/"
+    },
+    "SpotifyID": {
+      "description": "A bare Spotify ID.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[0-9A-Za-z]+$"
+    },
+    "TrackURI": {
+      "type": "string",
+      "pattern": "^spotify:(track|episode):[0-9A-Za-z]+$|^spotify:local:"
+    },
+    "Bucket": {
+      "description": "spindle's quota bucket model, version 1.",
+      "enum": [
+        "playlists",
+        "library",
+        "plays",
+        "top",
+        "catalog",
+        "account"
+      ]
+    },
+    "DataKind": {
+      "enum": [
+        "plays",
+        "saved_tracks",
+        "saved_albums",
+        "followed_artists",
+        "playlists",
+        "top",
+        "artist_details"
+      ]
+    },
+    "SyncStep": {
+      "enum": [
+        "plays",
+        "library",
+        "playlists",
+        "top"
+      ]
+    },
+    "TopRange": {
+      "enum": [
+        "short_term",
+        "medium_term",
+        "long_term"
+      ]
+    },
+    "TagKind": {
+      "enum": [
+        "mood",
+        "energy",
+        "context",
+        "genre"
+      ]
+    },
+    "SubjectType": {
+      "enum": [
+        "track",
+        "artist",
+        "album",
+        "playlist"
+      ]
+    },
+    "Meta": {
+      "description": "Evaluation context. generated_at is volatile.",
+      "type": "object",
+      "required": [
+        "as_of",
+        "generated_at",
+        "freshness"
+      ],
+      "properties": {
+        "as_of": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "generated_at": {
+          "$ref": "#/$defs/Timestamp",
+          "x-volatile": true
+        },
+        "freshness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Freshness"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Freshness": {
+      "description": "Per data kind, how old the data is (guarantee G1). Only the kinds a result draws on are present.",
+      "type": "object",
+      "required": [
+        "kinds"
+      ],
+      "properties": {
+        "kinds": {
+          "type": "object",
+          "properties": {
+            "plays": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/FreshnessKind"
+                }
+              ],
+              "properties": {
+                "newest_item_at": {
+                  "$ref": "#/$defs/TimestampOrNull"
+                }
+              },
+              "required": [
+                "newest_item_at"
+              ],
+              "unevaluatedProperties": false
+            },
+            "saved_tracks": {
+              "$ref": "#/$defs/FreshnessKindClosed"
+            },
+            "saved_albums": {
+              "$ref": "#/$defs/FreshnessKindClosed"
+            },
+            "followed_artists": {
+              "$ref": "#/$defs/FreshnessKindClosed"
+            },
+            "playlists": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/FreshnessKind"
+                }
+              ],
+              "properties": {
+                "list_read_at": {
+                  "$ref": "#/$defs/TimestampOrNull"
+                },
+                "oldest_item_read_at": {
+                  "$ref": "#/$defs/TimestampOrNull"
+                }
+              },
+              "required": [
+                "list_read_at",
+                "oldest_item_read_at"
+              ],
+              "unevaluatedProperties": false
+            },
+            "top": {
+              "$ref": "#/$defs/FreshnessKindClosed"
+            },
+            "artist_details": {
+              "type": "object",
+              "required": [
+                "pending",
+                "paused"
+              ],
+              "properties": {
+                "pending": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "paused": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "FreshnessKind": {
+      "type": "object",
+      "required": [
+        "read_at",
+        "due_at",
+        "blocked_until",
+        "last_error"
+      ],
+      "properties": {
+        "read_at": {
+          "$ref": "#/$defs/TimestampOrNull"
+        },
+        "due_at": {
+          "$ref": "#/$defs/TimestampOrNull"
+        },
+        "blocked_until": {
+          "$ref": "#/$defs/TimestampOrNull"
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FreshnessKindClosed": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/FreshnessKind"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "ArtistRef": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "uri",
+        "name"
+      ],
+      "properties": {
+        "type": {
+          "const": "artist"
+        },
+        "id": {
+          "$ref": "#/$defs/SpotifyID"
+        },
+        "uri": {
+          "type": "string",
+          "pattern": "^spotify:artist:"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "ArtistRefClosed": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/ArtistRef"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "AlbumBrief": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "uri",
+        "name",
+        "year"
+      ],
+      "properties": {
+        "type": {
+          "const": "album"
+        },
+        "id": {
+          "$ref": "#/$defs/SpotifyID"
+        },
+        "uri": {
+          "type": "string",
+          "pattern": "^spotify:album:"
+        },
+        "name": {
+          "type": "string"
+        },
+        "year": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "AlbumBriefClosed": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/AlbumBrief"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "AlbumRef": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/AlbumBrief"
+        }
+      ],
+      "required": [
+        "artists"
+      ],
+      "properties": {
+        "artists": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArtistRefClosed"
+          }
+        }
+      }
+    },
+    "AlbumRefClosed": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/AlbumRef"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "TrackRef": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "uri",
+        "name",
+        "artists",
+        "album",
+        "duration_ms"
+      ],
+      "properties": {
+        "type": {
+          "const": "track"
+        },
+        "id": {
+          "$ref": "#/$defs/SpotifyID"
+        },
+        "uri": {
+          "type": "string",
+          "pattern": "^spotify:track:"
+        },
+        "name": {
+          "type": "string"
+        },
+        "artists": {
+          "description": "Credited artists, in credit order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArtistRefClosed"
+          }
+        },
+        "album": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AlbumBriefClosed"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "TrackRefClosed": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/TrackRef"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "PlaylistRef": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "uri",
+        "name",
+        "managed",
+        "track_count",
+        "public"
+      ],
+      "properties": {
+        "type": {
+          "const": "playlist"
+        },
+        "id": {
+          "$ref": "#/$defs/SpotifyID"
+        },
+        "uri": {
+          "type": "string",
+          "pattern": "^spotify:playlist:"
+        },
+        "name": {
+          "type": "string"
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "track_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "public": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "PlaylistRefClosed": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/PlaylistRef"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "Subject": {
+      "description": "A judged entity, discriminated by type.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/TrackRefClosed"
+        },
+        {
+          "$ref": "#/$defs/ArtistRefClosed"
+        },
+        {
+          "$ref": "#/$defs/AlbumRefClosed"
+        },
+        {
+          "$ref": "#/$defs/PlaylistRefClosed"
+        }
+      ]
+    },
+    "TagRef": {
+      "type": "object",
+      "required": [
+        "tag",
+        "kind"
+      ],
+      "properties": {
+        "tag": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/TagKind"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Affinity": {
+      "description": "spindle's blend of likes, playlists, top ranks and decayed plays (spindle schema track_affinity). Components sum to score up to rounding.",
+      "type": "object",
+      "required": [
+        "score",
+        "max",
+        "components"
+      ],
+      "properties": {
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24,
+          "description": "Rounded to 3 decimal places."
+        },
+        "max": {
+          "const": 24
+        },
+        "components": {
+          "type": "object",
+          "required": [
+            "saved",
+            "playlists",
+            "saved_album",
+            "followed_artist",
+            "top_short",
+            "top_medium",
+            "top_long",
+            "plays"
+          ],
+          "properties": {
+            "saved": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 3
+            },
+            "playlists": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 5
+            },
+            "saved_album": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "followed_artist": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "top_short": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "top_medium": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 3
+            },
+            "top_long": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 4
+            },
+            "plays": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 5
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "TagEntry": {
+      "description": "A tag a subject currently carries.",
+      "type": "object",
+      "required": [
+        "tag",
+        "kind",
+        "tagged_at",
+        "reason",
+        "judgment_id"
+      ],
+      "properties": {
+        "tag": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TagKind"
+        },
+        "tagged_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "judgment_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "NoteEntry": {
+      "type": "object",
+      "required": [
+        "judgment_id",
+        "text",
+        "created_at"
+      ],
+      "properties": {
+        "judgment_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "additionalProperties": false
+    },
+    "VocabTag": {
+      "type": "object",
+      "required": [
+        "name",
+        "kind",
+        "rank",
+        "description",
+        "aliases",
+        "replaces",
+        "use_count",
+        "retired_at",
+        "replaced_by"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/TagKind"
+        },
+        "rank": {
+          "description": "Energy tags only: low < mid < high < peak.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "replaces": {
+          "description": "Names this tag replaced through renames or merges.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "use_count": {
+          "description": "Subjects currently carrying the tag.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "retired_at": {
+          "$ref": "#/$defs/TimestampOrNull"
+        },
+        "replaced_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "JudgmentCause": {
+      "description": "Why spindle recorded a judgment: requested by the caller, or generated.",
+      "enum": [
+        "requested",
+        "energy_replaced",
+        "vocab_renamed",
+        "vocab_merged",
+        "vocab_retired"
+      ]
+    },
+    "JudgmentRecord": {
+      "description": "One judgment row as written.",
+      "type": "object",
+      "required": [
+        "id",
+        "op",
+        "tag",
+        "cause",
+        "cause_ref"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "op": {
+          "enum": [
+            "add",
+            "remove",
+            "note"
+          ]
+        },
+        "tag": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cause": {
+          "$ref": "#/$defs/JudgmentCause"
+        },
+        "cause_ref": {
+          "description": "For a generated judgment, the other tag involved: on the remove side, the tag that replaced, renamed or absorbed this one; on the add side, the tag it replaced or was renamed from. Null when cause is requested.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ListBase": {
+      "description": "A list page. total counts every matching item; next_offset is null on the last page; order echoes the effective sort keys (a leading - is descending) and ends in a unique key.",
+      "type": "object",
+      "required": [
+        "items",
+        "total",
+        "limit",
+        "offset",
+        "next_offset",
+        "order"
+      ],
+      "properties": {
+        "items": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "description": "Effective --limit; 0 means no cap; null only for sql when the query's own LIMIT governs.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "next_offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^-?[a-z_][a-z0-9_.]*$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Query": {
+      "type": "object",
+      "required": [
+        "raw",
+        "type",
+        "key",
+        "match_key_version",
+        "interpretations"
+      ],
+      "properties": {
+        "raw": {
+          "type": "string"
+        },
+        "type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubjectType"
+            },
+            {
+              "const": "tag"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "type": "string"
+        },
+        "match_key_version": {
+          "const": 2
+        },
+        "interpretations": {
+          "description": "For track and album queries, the artist/title readings tried; null otherwise.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "required": [
+              "artists",
+              "title"
+            ],
+            "properties": {
+              "artists": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "MatchType": {
+      "enum": [
+        "id",
+        "plan_ref",
+        "exact",
+        "alias",
+        "renamed",
+        "edition",
+        "version",
+        "prefix",
+        "word",
+        "stem",
+        "typo",
+        "description",
+        "fuzzy"
+      ]
+    },
+    "CandidateEntity": {
+      "oneOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/TrackRef"
+            }
+          ],
+          "required": [
+            "saved",
+            "affinity"
+          ],
+          "properties": {
+            "saved": {
+              "type": "boolean"
+            },
+            "affinity": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 24
+            }
+          },
+          "unevaluatedProperties": false
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ArtistRef"
+            }
+          ],
+          "required": [
+            "followed",
+            "saved_track_count"
+          ],
+          "properties": {
+            "followed": {
+              "type": "boolean"
+            },
+            "saved_track_count": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "unevaluatedProperties": false
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/AlbumRef"
+            }
+          ],
+          "required": [
+            "saved"
+          ],
+          "properties": {
+            "saved": {
+              "type": "boolean"
+            }
+          },
+          "unevaluatedProperties": false
+        },
+        {
+          "$ref": "#/$defs/PlaylistRefClosed"
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "tag",
+            "kind",
+            "description"
+          ],
+          "properties": {
+            "type": {
+              "const": "tag"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/TagKind"
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Candidate": {
+      "type": "object",
+      "required": [
+        "rank",
+        "score",
+        "match_type",
+        "matched_fields",
+        "source",
+        "source_rank",
+        "retrieved_at",
+        "entity"
+      ],
+      "properties": {
+        "rank": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Rounded to 3 decimal places."
+        },
+        "match_type": {
+          "$ref": "#/$defs/MatchType"
+        },
+        "matched_fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z_]+(/[a-z0-9_]+)*$"
+          }
+        },
+        "source": {
+          "enum": [
+            "library",
+            "plan",
+            "vocab",
+            "spotify"
+          ]
+        },
+        "source_rank": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "retrieved_at": {
+          "$ref": "#/$defs/TimestampOrNull"
+        },
+        "entity": {
+          "$ref": "#/$defs/CandidateEntity"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CandidateList": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/ListBase"
+        }
+      ],
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/Candidate"
+          }
+        }
+      }
+    },
+    "MatchResult": {
+      "type": "object",
+      "required": [
+        "query",
+        "status",
+        "top",
+        "tie_break",
+        "candidates"
+      ],
+      "properties": {
+        "query": {
+          "$ref": "#/$defs/Query"
+        },
+        "status": {
+          "enum": [
+            "unique",
+            "ambiguous",
+            "none"
+          ]
+        },
+        "top": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Candidate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tie_break": {
+          "enum": [
+            "managed",
+            null
+          ]
+        },
+        "candidates": {
+          "$ref": "#/$defs/CandidateList"
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "status": {
+            "const": "unique"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "top": {
+            "$ref": "#/$defs/Candidate"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "top": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "Location": {
+      "type": "object",
+      "required": [
+        "source",
+        "path",
+        "line",
+        "column",
+        "arg",
+        "pointer"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "file",
+            "stdin",
+            "args"
+          ]
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AbsolutePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "arg": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "pointer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pointer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Param": {
+      "type": "object",
+      "required": [
+        "type",
+        "from",
+        "must_not_exist",
+        "default",
+        "description"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "path"
+          ]
+        },
+        "from": {
+          "description": "JSON Pointer into the error document; * in place of an array index means choose one element. Null when the value comes from the person.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^(/([^~/]|~[01])*)*$"
+        },
+        "must_not_exist": {
+          "type": "boolean"
+        },
+        "default": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Action": {
+      "type": "object",
+      "required": [
+        "kind",
+        "description",
+        "argv",
+        "params",
+        "not_before",
+        "requires_confirmation",
+        "spends_quota",
+        "shell",
+        "url"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "run",
+            "rerun_with",
+            "retry",
+            "override",
+            "inspect",
+            "help",
+            "user_only",
+            "external"
+          ],
+          "x-open-enum": true
+        },
+        "description": {
+          "type": "string"
+        },
+        "argv": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "prefixItems": [
+            {
+              "const": "spindle"
+            }
+          ],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2
+        },
+        "params": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z_]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/Param"
+          }
+        },
+        "not_before": {
+          "$ref": "#/$defs/TimestampOrNull"
+        },
+        "requires_confirmation": {
+          "type": "boolean"
+        },
+        "spends_quota": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Bucket"
+          },
+          "uniqueItems": true
+        },
+        "shell": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "external"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "argv": {
+                "type": "null"
+              },
+              "requires_confirmation": {
+                "const": true
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "argv": {
+                "type": "array"
+              },
+              "shell": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "override",
+                  "user_only"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "requires_confirmation": {
+                "const": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Retry": {
+      "type": "object",
+      "required": [
+        "not_before",
+        "retry_after_seconds",
+        "scope",
+        "bucket",
+        "cause",
+        "source"
+      ],
+      "properties": {
+        "not_before": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "retry_after_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "scope": {
+          "enum": [
+            "all",
+            "bucket",
+            "local"
+          ]
+        },
+        "bucket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bucket"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cause": {
+          "enum": [
+            "rate_limited",
+            "quota_exceeded",
+            "locked",
+            "busy",
+            "stale_read",
+            "spotify_unavailable",
+            "create_pending",
+            "run_cap",
+            "interrupted"
+          ]
+        },
+        "source": {
+          "enum": [
+            "header",
+            "default",
+            "recorded",
+            "heuristic"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "scope": {
+            "const": "bucket"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "bucket": {
+            "$ref": "#/$defs/Bucket"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "bucket": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "LockHolder": {
+      "type": "object",
+      "required": [
+        "command",
+        "argv",
+        "pid",
+        "started_at"
+      ],
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pid": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "started_at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Backoff": {
+      "type": "object",
+      "required": [
+        "scope",
+        "bucket",
+        "cause",
+        "until",
+        "recorded_at",
+        "retry_after_seconds",
+        "source",
+        "blocks"
+      ],
+      "properties": {
+        "scope": {
+          "enum": [
+            "all",
+            "bucket"
+          ]
+        },
+        "bucket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bucket"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cause": {
+          "enum": [
+            "rate_limited",
+            "quota_exceeded",
+            null
+          ]
+        },
+        "until": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "recorded_at": {
+          "$ref": "#/$defs/TimestampOrNull"
+        },
+        "retry_after_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "source": {
+          "enum": [
+            "header",
+            "default",
+            "recorded"
+          ]
+        },
+        "blocks": {
+          "type": "object",
+          "required": [
+            "steps",
+            "commands"
+          ],
+          "properties": {
+            "steps": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SyncStep"
+              }
+            },
+            "commands": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Backup": {
+      "type": "object",
+      "required": [
+        "path",
+        "date",
+        "made_at",
+        "bytes"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "made_at": {
+          "$ref": "#/$defs/TimestampOrNull"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Progress": {
+      "description": "Plan apply progress in two units: steps (spindle's resume cursor) and spotify_requests (HTTP requests after batching).",
+      "type": "object",
+      "required": [
+        "steps",
+        "spotify_requests"
+      ],
+      "properties": {
+        "steps": {
+          "$ref": "#/$defs/DoneTotal"
+        },
+        "spotify_requests": {
+          "$ref": "#/$defs/DoneTotal"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DoneTotal": {
+      "type": "object",
+      "required": [
+        "done",
+        "total"
+      ],
+      "properties": {
+        "done": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RequestCounts": {
+      "description": "HTTP requests sent to Spotify, every attempt counted, by quota bucket. Volatile.",
+      "type": "object",
+      "required": [
+        "sent",
+        "by_bucket"
+      ],
+      "x-volatile": true,
+      "properties": {
+        "sent": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_bucket": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/Bucket"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ErrorCode": {
+      "description": "Every error and problem code of contract 2.0. Open enum: newer minors may add codes; handle an unknown code by its exit_code.",
+      "x-open-enum": true,
+      "enum": [
+        "internal",
+        "usage",
+        "unknown_help_topic",
+        "kind_mismatch",
+        "invalid_input",
+        "invalid_query",
+        "json_syntax",
+        "unknown_field",
+        "missing_field",
+        "invalid_type",
+        "invalid_value",
+        "comment_not_allowed",
+        "line_too_long",
+        "version_unsupported",
+        "version_mixed",
+        "invalid_uri",
+        "local_track_not_allowed",
+        "duplicate_track",
+        "duplicate_playlist",
+        "duplicate_subject",
+        "position_out_of_range",
+        "position_with_unavailable",
+        "reorder_mismatch",
+        "copies_need_all_copies",
+        "track_not_in_playlist",
+        "rename_without_change",
+        "op_on_deleted_playlist",
+        "op_on_created_playlist",
+        "not_deleted",
+        "reason_required",
+        "no_changes",
+        "multiple_energy",
+        "add_remove_overlap",
+        "invalid_tag_name",
+        "no_database",
+        "not_found",
+        "ambiguous",
+        "unknown_tag",
+        "no_data_yet",
+        "nothing_to_undo",
+        "no_apply_changed_playlist",
+        "auth_required",
+        "config_missing",
+        "config_invalid",
+        "forbidden",
+        "conflict",
+        "output_exists",
+        "not_checked",
+        "check_superseded",
+        "check_expired",
+        "check_mismatch",
+        "playlist_changed_since_check",
+        "resume_conflict",
+        "not_managed",
+        "playlist_not_in_library",
+        "playlist_deleted",
+        "create_name_taken",
+        "db_schema_newer",
+        "db_migration_required",
+        "unsupported_platform",
+        "rate_limited",
+        "quota_exceeded",
+        "backed_off",
+        "locked",
+        "busy",
+        "stale_read",
+        "spotify_unavailable",
+        "create_pending",
+        "run_cap",
+        "interrupted"
+      ]
+    },
+    "WarningCode": {
+      "x-open-enum": true,
+      "enum": [
+        "plan_version_missing",
+        "noop_reorder",
+        "noop_rename",
+        "plan_changes_nothing",
+        "many_requests",
+        "readback_stale",
+        "result_mismatch",
+        "prune_failed",
+        "artist_lookups_paused",
+        "plays_maybe_missed",
+        "edition_match",
+        "saved_count_mismatch",
+        "changed_during_read",
+        "backup_failed"
+      ]
+    },
+    "CodeExit": {
+      "description": "exit_code is a pure function of code (docs/contract/errors.md).",
+      "oneOf": [
+        {
+          "properties": {
+            "code": {
+              "const": "internal"
+            },
+            "exit_code": {
+              "const": 1
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "enum": [
+                "usage",
+                "unknown_help_topic",
+                "kind_mismatch",
+                "invalid_input",
+                "invalid_query",
+                "json_syntax",
+                "unknown_field",
+                "missing_field",
+                "invalid_type",
+                "invalid_value",
+                "comment_not_allowed",
+                "line_too_long",
+                "version_unsupported",
+                "version_mixed",
+                "invalid_uri",
+                "local_track_not_allowed",
+                "duplicate_track",
+                "duplicate_playlist",
+                "duplicate_subject",
+                "position_out_of_range",
+                "position_with_unavailable",
+                "reorder_mismatch",
+                "copies_need_all_copies",
+                "track_not_in_playlist",
+                "rename_without_change",
+                "op_on_deleted_playlist",
+                "op_on_created_playlist",
+                "not_deleted",
+                "reason_required",
+                "no_changes",
+                "multiple_energy",
+                "add_remove_overlap",
+                "invalid_tag_name"
+              ]
+            },
+            "exit_code": {
+              "const": 2
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "enum": [
+                "no_database",
+                "not_found",
+                "ambiguous",
+                "unknown_tag",
+                "no_data_yet",
+                "nothing_to_undo",
+                "no_apply_changed_playlist"
+              ]
+            },
+            "exit_code": {
+              "const": 3
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "enum": [
+                "auth_required",
+                "config_missing",
+                "config_invalid",
+                "forbidden"
+              ]
+            },
+            "exit_code": {
+              "const": 4
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "enum": [
+                "conflict",
+                "output_exists",
+                "not_checked",
+                "check_superseded",
+                "check_expired",
+                "check_mismatch",
+                "playlist_changed_since_check",
+                "resume_conflict",
+                "not_managed",
+                "playlist_not_in_library",
+                "playlist_deleted",
+                "create_name_taken"
+              ]
+            },
+            "exit_code": {
+              "const": 5
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "enum": [
+                "db_schema_newer",
+                "db_migration_required"
+              ]
+            },
+            "exit_code": {
+              "const": 6
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": "unsupported_platform"
+            },
+            "exit_code": {
+              "const": 69
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "enum": [
+                "rate_limited",
+                "quota_exceeded",
+                "backed_off",
+                "locked",
+                "busy",
+                "stale_read",
+                "spotify_unavailable",
+                "create_pending",
+                "run_cap"
+              ]
+            },
+            "exit_code": {
+              "const": 75
+            }
+          }
+        },
+        {
+          "properties": {
+            "code": {
+              "const": "interrupted"
+            },
+            "exit_code": {
+              "const": 130
+            }
+          }
+        }
+      ]
+    },
+    "Problem": {
+      "type": "object",
+      "required": [
+        "code",
+        "exit_code",
+        "severity",
+        "message",
+        "location",
+        "related",
+        "phase",
+        "value",
+        "match",
+        "details",
+        "actions"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "severity": {
+          "enum": [
+            "error",
+            "warning"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Location"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "related": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Location"
+          }
+        },
+        "phase": {
+          "enum": [
+            "syntax",
+            "schema",
+            "resolve",
+            "simulate",
+            "apply",
+            null
+          ]
+        },
+        "value": {},
+        "match": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MatchResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "details": {
+          "type": "object"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Action"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "severity": {
+            "const": "warning"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/WarningCode"
+          },
+          "exit_code": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/ErrorCode"
+          }
+        },
+        "$ref": "#/$defs/CodeExit"
+      }
+    },
+    "Warning": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/Problem"
+        }
+      ],
+      "properties": {
+        "severity": {
+          "const": "warning"
+        }
+      }
+    },
+    "Error": {
+      "type": "object",
+      "required": [
+        "code",
+        "exit_code",
+        "message",
+        "details",
+        "retry",
+        "match",
+        "problems",
+        "actions",
+        "partial"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "exit_code": {
+          "enum": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            69,
+            75,
+            130
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object"
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Retry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "match": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MatchResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Problem"
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Action"
+          }
+        },
+        "partial": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "schema",
+                "data"
+              ],
+              "properties": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^urn:spindle:[a-z.-]+:2$"
+                },
+                "data": {
+                  "type": "object"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/CodeExit"
+        },
+        {
+          "if": {
+            "properties": {
+              "exit_code": {
+                "const": 75
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "retry": {
+                "$ref": "#/$defs/Retry"
+              }
+            }
+          }
+        },
+        {
+          "$ref": "#/$defs/ErrorDetails"
+        }
+      ]
+    },
+    "ErrorDetails": {
+      "description": "details per code. Codes not listed here have details {} or the shape documented in errors.md.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "kind_mismatch"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": [
+                  "expected",
+                  "got"
+                ],
+                "properties": {
+                  "expected": {
+                    "$ref": "#/$defs/SubjectType"
+                  },
+                  "got": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "output_exists"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "$ref": "#/$defs/AbsolutePath"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "enum": [
+                  "db_schema_newer",
+                  "db_migration_required"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": [
+                  "db_version",
+                  "supported_version"
+                ],
+                "properties": {
+                  "db_version": {
+                    "type": "integer"
+                  },
+                  "supported_version": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "check_superseded"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": [
+                  "check_id",
+                  "latest_check_id"
+                ],
+                "properties": {
+                  "check_id": {
+                    "type": "integer"
+                  },
+                  "latest_check_id": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "check_mismatch"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": [
+                  "check_id",
+                  "check_plan_hash",
+                  "file_plan_hash"
+                ],
+                "properties": {
+                  "check_id": {
+                    "type": "integer"
+                  },
+                  "check_plan_hash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "file_plan_hash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "config_invalid"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": [
+                  "source",
+                  "name",
+                  "value"
+                ],
+                "properties": {
+                  "source": {
+                    "enum": [
+                      "file",
+                      "env"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "locked"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": [
+                  "lock",
+                  "holder"
+                ],
+                "properties": {
+                  "lock": {
+                    "enum": [
+                      "sync",
+                      "token"
+                    ]
+                  },
+                  "holder": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/LockHolder"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "interrupted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": [
+                  "signal"
+                ],
+                "properties": {
+                  "signal": {
+                    "enum": [
+                      "SIGINT",
+                      "SIGTERM"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "enum": [
+                  "not_found",
+                  "ambiguous"
+                ]
+              },
+              "problems": {
+                "maxItems": 0
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "match": {
+                "$ref": "#/$defs/MatchResult"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "WriteItem": {
+      "description": "Where a written item came from and what it resolved to. Shared by tag.write and note.write.",
+      "type": "object",
+      "required": [
+        "index",
+        "location",
+        "subject",
+        "match"
+      ],
+      "properties": {
+        "index": {
+          "description": "0-based position among the subjects of the input: argument order for tag add, tag rm and note, line order (blank lines not counted) for stdin and tag apply. A subject given twice in arguments is written once, at its first index.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "location": {
+          "description": "The subject in the input: arg for arguments, line (and pointer /subject for tag apply) for JSON Lines.",
+          "$ref": "#/$defs/Location"
+        },
+        "subject": {
+          "$ref": "#/$defs/Subject"
+        },
+        "match": {
+          "$ref": "#/$defs/UniqueMatch"
+        }
+      }
+    },
+    "UniqueMatch": {
+      "description": "The lookup that chose a write's subject; writes act only on status unique (matching.md).",
+      "allOf": [
+        {
+          "$ref": "#/$defs/MatchResult"
+        }
+      ],
+      "properties": {
+        "status": {
+          "const": "unique"
+        }
+      }
+    },
+    "PlaylistEntry": {
+      "description": "One position of a playlist. kind track has a stored track; episode and local entries have only a URI and a name; unavailable entries (Spotify returned no item) have neither.",
+      "type": "object",
+      "required": [
+        "position",
+        "kind",
+        "uri",
+        "track",
+        "name",
+        "added_at"
+      ],
+      "properties": {
+        "position": {
+          "description": "0-based, the same base as a plan's position.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "enum": [
+            "track",
+            "episode",
+            "local",
+            "unavailable"
+          ]
+        },
+        "uri": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^spotify:(track|episode):[0-9A-Za-z]+$|^spotify:local:"
+        },
+        "track": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrackRefClosed"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "description": "The name Spotify gave the entry (a track's title, an episode's or local file's name); null for unavailable entries.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "added_at": {
+          "description": "When the entry was added; null when Spotify gives no date (local files, some old entries).",
+          "$ref": "#/$defs/TimestampOrNull"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "track"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "uri": {
+                "type": "string",
+                "pattern": "^spotify:track:"
+              },
+              "track": {
+                "$ref": "#/$defs/TrackRefClosed"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "episode"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "uri": {
+                "type": "string",
+                "pattern": "^spotify:episode:"
+              },
+              "track": {
+                "type": "null"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "local"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "uri": {
+                "type": "string",
+                "pattern": "^spotify:local:"
+              },
+              "track": {
+                "type": "null"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "unavailable"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "uri": {
+                "type": "null"
+              },
+              "track": {
+                "type": "null"
+              },
+              "name": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "EmbeddedError": {
+      "description": "Why a step failed: the same code, exit code and retry an error document would carry.",
+      "type": "object",
+      "required": [
+        "code",
+        "exit_code",
+        "message",
+        "retry"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "exit_code": {
+          "enum": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            69,
+            75,
+            130
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Retry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/CodeExit"
+        },
+        {
+          "if": {
+            "properties": {
+              "exit_code": {
+                "const": 75
+              }
+            },
+            "required": [
+              "exit_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "retry": {
+                "$ref": "#/$defs/Retry"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "retry": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PlaylistKey": {
+      "description": "Identifies a playlist across plan check, plan apply and undo output: its Spotify ID, or for a playlist the plan creates, the JSON Pointer of the creating op (/ops/0).",
+      "type": "string",
+      "pattern": "^([0-9A-Za-z]+|/ops/(0|[1-9][0-9]*))$"
+    },
+    "PlanSource": {
+      "description": "Where the plan was read from. Paths are recorded absolute; a plan read from stdin has no path.",
+      "type": "object",
+      "required": [
+        "kind",
+        "path"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "file",
+            "stdin"
+          ]
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AbsolutePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "file"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "path": {
+            "$ref": "#/$defs/AbsolutePath"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "path": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "SyncOutcome": {
+      "enum": [
+        "complete",
+        "partial",
+        "none"
+      ]
+    },
+    "SyncStepResult": {
+      "description": "One requested step. ok: it read what it was asked to. error: it started and failed. skipped: it did not call Spotify for its own data.",
+      "type": "object",
+      "required": [
+        "step",
+        "status",
+        "skip",
+        "error",
+        "counts",
+        "requests",
+        "duration_ms",
+        "finished_at"
+      ],
+      "properties": {
+        "step": {
+          "$ref": "#/$defs/SyncStep"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "error",
+            "skipped"
+          ]
+        },
+        "skip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepSkip"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmbeddedError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "counts": {
+          "description": "Typed per step; null for a skipped step. A count the step did not reach before failing is null, never 0.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlaysCounts"
+            },
+            {
+              "$ref": "#/$defs/LibraryCounts"
+            },
+            {
+              "$ref": "#/$defs/PlaylistsCounts"
+            },
+            {
+              "$ref": "#/$defs/TopCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requests": {
+          "description": "HTTP attempts the step sent, its artist lookups included; null for a skipped step.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestCounts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-volatile": true
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "x-volatile": true
+        },
+        "finished_at": {
+          "$ref": "#/$defs/TimestampOrNull",
+          "x-volatile": true
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "ok"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "skip": {
+                "type": "null"
+              },
+              "error": {
+                "type": "null"
+              },
+              "counts": {
+                "type": "object"
+              },
+              "requests": {
+                "type": "object"
+              },
+              "finished_at": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "error"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "skip": {
+                "type": "null"
+              },
+              "error": {
+                "type": "object"
+              },
+              "counts": {
+                "type": "object"
+              },
+              "requests": {
+                "type": "object"
+              },
+              "finished_at": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "skipped"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "skip": {
+                "type": "object"
+              },
+              "error": {
+                "type": "null"
+              },
+              "counts": {
+                "type": "null"
+              },
+              "requests": {
+                "type": "null"
+              },
+              "duration_ms": {
+                "type": "null"
+              },
+              "finished_at": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "step": {
+                "const": "plays"
+              }
+            },
+            "required": [
+              "step"
+            ]
+          },
+          "then": {
+            "properties": {
+              "counts": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PlaysCounts"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "step": {
+                "const": "library"
+              }
+            },
+            "required": [
+              "step"
+            ]
+          },
+          "then": {
+            "properties": {
+              "counts": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/LibraryCounts"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "step": {
+                "const": "playlists"
+              }
+            },
+            "required": [
+              "step"
+            ]
+          },
+          "then": {
+            "properties": {
+              "counts": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PlaylistsCounts"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "step": {
+                "const": "top"
+              }
+            },
+            "required": [
+              "step"
+            ]
+          },
+          "then": {
+            "properties": {
+              "counts": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TopCounts"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "TopCounts": {
+      "type": "object",
+      "required": [
+        "captured_count"
+      ],
+      "properties": {
+        "captured_count": {
+          "description": "Top-item rankings captured (one per item type and range read).",
+          "$ref": "#/$defs/CountOrNull"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CountOrNull": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "PlaylistsCounts": {
+      "type": "object",
+      "required": [
+        "total_count",
+        "updated_count",
+        "removed_count",
+        "failed_count"
+      ],
+      "properties": {
+        "total_count": {
+          "description": "The user's playlists after the step.",
+          "$ref": "#/$defs/CountOrNull"
+        },
+        "updated_count": {
+          "description": "Playlists re-read because their snapshot changed.",
+          "$ref": "#/$defs/CountOrNull"
+        },
+        "removed_count": {
+          "$ref": "#/$defs/CountOrNull"
+        },
+        "failed_count": {
+          "description": "Playlists whose read failed and were skipped (one bad playlist does not fail the step).",
+          "$ref": "#/$defs/CountOrNull"
+        }
+      },
+      "additionalProperties": false
+    },
+    "LibraryCounts": {
+      "type": "object",
+      "required": [
+        "saved_tracks",
+        "saved_albums",
+        "followed_artists"
+      ],
+      "properties": {
+        "saved_tracks": {
+          "$ref": "#/$defs/SavedCounts"
+        },
+        "saved_albums": {
+          "$ref": "#/$defs/SavedCounts"
+        },
+        "followed_artists": {
+          "type": "object",
+          "required": [
+            "total_count",
+            "removed_count"
+          ],
+          "properties": {
+            "total_count": {
+              "$ref": "#/$defs/CountOrNull"
+            },
+            "removed_count": {
+              "$ref": "#/$defs/CountOrNull"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "SavedCounts": {
+      "type": "object",
+      "required": [
+        "total_count",
+        "added_count",
+        "removed_count"
+      ],
+      "properties": {
+        "total_count": {
+          "$ref": "#/$defs/CountOrNull"
+        },
+        "added_count": {
+          "$ref": "#/$defs/CountOrNull"
+        },
+        "removed_count": {
+          "$ref": "#/$defs/CountOrNull"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PlaysCounts": {
+      "type": "object",
+      "required": [
+        "stored_count",
+        "added_count"
+      ],
+      "properties": {
+        "stored_count": {
+          "description": "Plays stored after the step.",
+          "$ref": "#/$defs/CountOrNull"
+        },
+        "added_count": {
+          "description": "Plays new in this read.",
+          "$ref": "#/$defs/CountOrNull"
+        }
+      },
+      "additionalProperties": false
+    },
+    "StepSkip": {
+      "description": "Why a step did not run. code is the error code the skip counts as when the run's exit code is chosen (G5): null for not_due.",
+      "type": "object",
+      "required": [
+        "reason",
+        "code",
+        "due_at",
+        "backoff",
+        "stopped_by"
+      ],
+      "properties": {
+        "reason": {
+          "x-open-enum": true,
+          "enum": [
+            "not_due",
+            "backed_off",
+            "bucket_exhausted_this_run",
+            "stopped_after_rate_limit",
+            "stopped_after_error"
+          ]
+        },
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "due_at": {
+          "description": "not_due only: when the step's minimum interval passes (its kind's freshness due_at).",
+          "$ref": "#/$defs/TimestampOrNull"
+        },
+        "backoff": {
+          "description": "The back-off that holds the step: recorded earlier (backed_off) or during this run (bucket_exhausted_this_run, stopped_after_rate_limit).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Backoff"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stopped_by": {
+          "description": "stopped_after_rate_limit and stopped_after_error: the step whose failure stopped the run; null when the run stopped before its first step (no login, no client ID).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SyncStep"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "not_due"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "properties": {
+              "code": {
+                "type": "null"
+              },
+              "due_at": {
+                "type": "string"
+              },
+              "backoff": {
+                "type": "null"
+              },
+              "stopped_by": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "backed_off"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "properties": {
+              "code": {
+                "const": "backed_off"
+              },
+              "due_at": {
+                "type": "null"
+              },
+              "backoff": {
+                "type": "object"
+              },
+              "stopped_by": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "bucket_exhausted_this_run"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "properties": {
+              "code": {
+                "const": "quota_exceeded"
+              },
+              "due_at": {
+                "type": "null"
+              },
+              "backoff": {
+                "type": "object"
+              },
+              "stopped_by": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "stopped_after_rate_limit"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "properties": {
+              "code": {
+                "const": "rate_limited"
+              },
+              "due_at": {
+                "type": "null"
+              },
+              "backoff": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "stopped_after_error"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "properties": {
+              "code": {
+                "enum": [
+                  "auth_required",
+                  "config_missing",
+                  "config_invalid",
+                  "forbidden",
+                  "interrupted"
+                ]
+              },
+              "due_at": {
+                "type": "null"
+              },
+              "backoff": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ScheduleSummary": {
+      "description": "The job's state, as sync status reports it.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/ScheduleSummaryOpen"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "ScheduleSummaryOpen": {
+      "type": "object",
+      "required": [
+        "platform",
+        "mechanism",
+        "supported",
+        "installed",
+        "loaded",
+        "interval_seconds",
+        "last_run",
+        "log_path"
+      ],
+      "properties": {
+        "platform": {
+          "description": "The operating system (Go's GOOS).",
+          "type": "string",
+          "examples": [
+            "darwin",
+            "linux"
+          ]
+        },
+        "mechanism": {
+          "description": "launchd: spindle installs and inspects the job. cron: the person adds a crontab line; spindle cannot see it. null: no known mechanism.",
+          "x-open-enum": true,
+          "enum": [
+            "launchd",
+            "cron",
+            null
+          ]
+        },
+        "supported": {
+          "description": "Whether schedule install and uninstall work here.",
+          "type": "boolean"
+        },
+        "installed": {
+          "description": "Whether the job is installed; null when spindle cannot tell (cron).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "loaded": {
+          "description": "launchd: whether the job is loaded; null elsewhere.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "interval_seconds": {
+          "description": "How often the installed job runs; null when unknown or not installed.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "last_run": {
+          "description": "What the scheduler reports about the job's runs; null when it reports nothing (cron, or not loaded). spindle's own record of the last run is sync status last_attempt.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LastRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "log_path": {
+          "description": "Where the job's output goes (sync.log).",
+          "$ref": "#/$defs/AbsolutePath"
+        }
+      },
+      "if": {
+        "properties": {
+          "mechanism": {
+            "const": "launchd"
+          }
+        },
+        "required": [
+          "mechanism"
+        ]
+      },
+      "then": {
+        "properties": {
+          "supported": {
+            "const": true
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "loaded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "supported": {
+            "const": false
+          },
+          "installed": {
+            "type": "null"
+          },
+          "loaded": {
+            "type": "null"
+          },
+          "last_run": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "LastRun": {
+      "type": "object",
+      "required": [
+        "state",
+        "run_count",
+        "last_exit_code"
+      ],
+      "properties": {
+        "state": {
+          "description": "The scheduler's own word for the job's state (launchd: running, not running, ...). Not an enum: spindle passes it through.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run_count": {
+          "description": "Runs since the job was loaded.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "last_exit_code": {
+          "description": "The exit code of the last finished run; null when it never exited.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "FreshnessAllKinds": {
+      "description": "A Freshness object holding every data kind.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/Freshness"
+        }
+      ],
+      "properties": {
+        "kinds": {
+          "required": [
+            "plays",
+            "saved_tracks",
+            "saved_albums",
+            "followed_artists",
+            "playlists",
+            "top",
+            "artist_details"
+          ]
+        }
+      }
+    },
+    "Undoes": {
+      "description": "A plan's link to the apply it reverts (plan:1 undoes), with playlist references as bare IDs.",
+      "type": "object",
+      "required": [
+        "apply_id",
+        "playlists",
+        "later_applies"
+      ],
+      "properties": {
+        "apply_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "playlists": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SpotifyID"
+          }
+        },
+        "later_applies": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "InputFormat": {
+      "type": "object",
+      "required": [
+        "name",
+        "urn",
+        "major",
+        "accepted_majors",
+        "read_by"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z-]*$"
+        },
+        "urn": {
+          "description": "The schema of the current major.",
+          "type": "string",
+          "pattern": "^urn:spindle:[a-z-]+:[0-9]+$"
+        },
+        "major": {
+          "description": "The major spindle writes.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "accepted_majors": {
+          "description": "Every major spindle reads, ascending.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "read_by": {
+          "description": "The commands that read it, as command paths joined by spaces, sorted.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncPolicy": {
+      "description": "When a plain sync re-reads each step (G5). A step named with --only, and every step under --full, runs whatever its interval. Published also as the manifest's sync_policy.",
+      "type": "object",
+      "required": [
+        "steps",
+        "artist_lookups_per_run"
+      ],
+      "properties": {
+        "steps": {
+          "description": "Every step, in run order.",
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": [
+              "step",
+              "min_interval_seconds",
+              "reads_kinds",
+              "buckets"
+            ],
+            "properties": {
+              "step": {
+                "$ref": "#/$defs/SyncStep"
+              },
+              "min_interval_seconds": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "reads_kinds": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/DataKind"
+                }
+              },
+              "buckets": {
+                "description": "Every bucket the step may spend, its own first; catalog for artist lookups.",
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/Bucket"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "artist_lookups_per_run": {
+          "description": "Default cap on artist lookups per run (--artist-lookups).",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConfigKey": {
+      "description": "One setting. value is the effective value: the environment variable when set, else config.json, else the default.",
+      "type": "object",
+      "required": [
+        "key",
+        "type",
+        "description",
+        "env",
+        "value",
+        "source",
+        "file_value",
+        "default",
+        "secret",
+        "redacted"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "type": {
+          "enum": [
+            "string",
+            "integer"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "env": {
+          "description": "The environment variable that overrides config.json.",
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        },
+        "value": {
+          "type": [
+            "string",
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Where value comes from; null when the key has no value.",
+          "enum": [
+            "env",
+            "file",
+            "default",
+            null
+          ]
+        },
+        "file_value": {
+          "description": "The value saved in config.json, or null.",
+          "type": [
+            "string",
+            "integer",
+            "null"
+          ]
+        },
+        "default": {
+          "type": [
+            "string",
+            "integer",
+            "null"
+          ]
+        },
+        "secret": {
+          "type": "boolean"
+        },
+        "redacted": {
+          "description": "True when a secret key has a value that is withheld; value and file_value are then null.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "source"
+            ]
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "null"
+              },
+              "redacted": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "secret": {
+                "const": true
+              }
+            },
+            "required": [
+              "secret"
+            ]
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "null"
+              },
+              "file_value": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "redacted": {
+                "const": false
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

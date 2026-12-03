@@ -1,0 +1,32 @@
+{
+  "schema": "urn:spindle:schedule:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.031Z", "freshness": null},
+  "data": {
+    "platform": "linux",
+    "mechanism": "cron",
+    "supported": false,
+    "installed": null,
+    "loaded": null,
+    "interval_seconds": null,
+    "last_run": null,
+    "log_path": "/home/u/.local/share/spindle/sync.log",
+    "change": null,
+    "job": {"program": "/home/u/go/bin/spindle",
+            "argv": ["/home/u/go/bin/spindle", "sync", "--quiet", "--backup", "--skip-if-locked"],
+            "env": [{"name": "XDG_DATA_HOME", "value": "/home/u/.local/share"}], "interval_seconds": 3600},
+    "program_problem": null,
+    "definition_path": null,
+    "crontab_line": "0 * * * * XDG_DATA_HOME='/home/u/.local/share' '/home/u/go/bin/spindle' sync --quiet --backup --skip-if-locked >> '/home/u/.local/share/spindle/sync.log' 2>&1",
+    "external_actions": [
+      {"kind": "external", "description": "add an hourly cron job that runs spindle sync (replacing any earlier spindle line)", "argv": null, "params": {},
+       "not_before": null, "requires_confirmation": true, "spends_quota": [],
+       "shell": "(crontab -l 2>/dev/null | grep -vF ' sync --quiet --backup --skip-if-locked'; echo '0 * * * * XDG_DATA_HOME='\\''/home/u/.local/share'\\'' '\\''/home/u/go/bin/spindle'\\'' sync --quiet --backup --skip-if-locked >> '\\''/home/u/.local/share/spindle/sync.log'\\'' 2>&1') | crontab -",
+       "url": null},
+      {"kind": "external", "description": "remove spindle's cron job", "argv": null, "params": {},
+       "not_before": null, "requires_confirmation": true, "spends_quota": [],
+       "shell": "crontab -l | grep -vF ' sync --quiet --backup --skip-if-locked' | crontab -",
+       "url": null}
+    ]
+  }
+}

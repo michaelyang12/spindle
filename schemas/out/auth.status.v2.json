@@ -1,0 +1,268 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:auth.status:2",
+  "title": "spindle auth status, auth login",
+  "description": "The saved login and a check of the account (GET /me, bucket account). The account check is reported in account, never as a failure: an expired login or a refused account exits 0 here. The command itself fails only before or on a back-off (backed_off, rate_limited, quota_exceeded, each recorded as for every Spotify call), or, for auth login, when the login fails.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:auth.status:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/Meta"
+        }
+      ],
+      "properties": {
+        "freshness": {
+          "type": "null"
+        }
+      }
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "logged_in",
+        "token_file",
+        "scopes",
+        "missing_scopes",
+        "access_token_expires_at",
+        "refreshable",
+        "account"
+      ],
+      "properties": {
+        "logged_in": {
+          "description": "Whether a saved login (token file) exists. Whether Spotify still accepts it is account.status.",
+          "type": "boolean"
+        },
+        "token_file": {
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        },
+        "scopes": {
+          "description": "Scopes the saved login grants, sorted by name.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "missing_scopes": {
+          "description": "Scopes spindle needs that the login does not grant, in the order spindle requests them. Fix: spindle auth login.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "access_token_expires_at": {
+          "description": "When the current access token expires (about an hour after it was issued). spindle refreshes it on its own; this is not when the login expires.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "refreshable": {
+          "description": "Whether the login holds a refresh token.",
+          "type": "boolean"
+        },
+        "account": {
+          "$ref": "#/$defs/AccountCheck"
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "logged_in": {
+            "const": false
+          }
+        },
+        "required": [
+          "logged_in"
+        ]
+      },
+      "then": {
+        "properties": {
+          "scopes": {
+            "maxItems": 0
+          },
+          "access_token_expires_at": {
+            "type": "null"
+          },
+          "refreshable": {
+            "const": false
+          },
+          "account": {
+            "properties": {
+              "status": {
+                "const": "skipped"
+              }
+            }
+          }
+        }
+      }
+    },
+    "AccountCheck": {
+      "type": "object",
+      "required": [
+        "status",
+        "skip_reason",
+        "user_id",
+        "display_name",
+        "error"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "ok",
+            "error",
+            "skipped"
+          ]
+        },
+        "skip_reason": {
+          "description": "skipped only: not_logged_in (no saved login, so nothing was sent).",
+          "x-open-enum": true,
+          "enum": [
+            "not_logged_in",
+            null
+          ]
+        },
+        "user_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "display_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "error only: why the check failed (auth_required: Spotify no longer accepts the login; forbidden: the account is not allowed to use this app, or a scope is missing; spotify_unavailable; config_missing). Back-off codes never appear here: they fail the command.",
+          "anyOf": [
+            {
+              "allOf": [
+                {
+                  "$ref": "urn:spindle:common:2#/$defs/EmbeddedError"
+                }
+              ],
+              "properties": {
+                "code": {
+                  "not": {
+                    "enum": [
+                      "backed_off",
+                      "rate_limited",
+                      "quota_exceeded"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "ok"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "skip_reason": {
+                "type": "null"
+              },
+              "user_id": {
+                "type": "string"
+              },
+              "error": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "error"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "skip_reason": {
+                "type": "null"
+              },
+              "user_id": {
+                "type": "null"
+              },
+              "display_name": {
+                "type": "null"
+              },
+              "error": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "skipped"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "skip_reason": {
+                "type": "string"
+              },
+              "user_id": {
+                "type": "null"
+              },
+              "display_name": {
+                "type": "null"
+              },
+              "error": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

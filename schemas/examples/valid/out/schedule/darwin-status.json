@@ -1,0 +1,23 @@
+{
+  "schema": "urn:spindle:schedule:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.052Z", "freshness": null},
+  "data": {
+    "platform": "darwin",
+    "mechanism": "launchd",
+    "supported": true,
+    "installed": true,
+    "loaded": true,
+    "interval_seconds": 3600,
+    "last_run": {"state": "not running", "run_count": 212, "last_exit_code": 0},
+    "log_path": "/Users/mira/.local/share/spindle/sync.log",
+    "change": null,
+    "job": {"program": "/opt/homebrew/bin/spindle",
+            "argv": ["/opt/homebrew/bin/spindle", "sync", "--quiet", "--backup", "--skip-if-locked"],
+            "env": [], "interval_seconds": 3600},
+    "program_problem": null,
+    "definition_path": "/Users/mira/Library/LaunchAgents/com.github.michaelyang12.spindle.sync.plist",
+    "crontab_line": null,
+    "external_actions": []
+  }
+}

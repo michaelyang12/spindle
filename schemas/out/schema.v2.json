@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:schema:2",
+  "title": "spindle schema",
+  "description": "The database's user-facing tables and views, for writing spindle sql queries; with a table argument, that table alone with its CREATE statement. Local; reads only the database's own definitions, so meta.freshness is null.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:schema:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": {
+      "type": "object",
+      "required": ["database", "tables", "affinity"],
+      "properties": {
+        "database": {
+          "type": "object",
+          "required": ["path", "schema_version"],
+          "properties": {
+            "path": { "$ref": "urn:spindle:common:2#/$defs/AbsolutePath" },
+            "schema_version": {
+              "description": "The database's migration version (PRAGMA user_version).",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "tables": {
+          "description": "Always complete (not governed by --limit). Order: kind (tables before views), name.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }, { "$ref": "#/$defs/Complete" }],
+          "properties": { "items": { "items": { "$ref": "#/$defs/Table" } }, "order": { "const": ["kind", "name"] } }
+        },
+        "affinity": { "$ref": "#/$defs/AffinityModel" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Complete": {
+      "description": "A List not governed by --limit or --offset: it always holds every item, so total equals the number of items.",
+      "properties": { "limit": { "const": 0 }, "offset": { "const": 0 }, "next_offset": { "type": "null" } }
+    },
+    "Table": {
+      "type": "object",
+      "required": ["name", "kind", "description", "columns", "primary_key", "sql"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["table", "view"] },
+        "description": {
+          "description": "What the table holds; null for undocumented internal tables.",
+          "type": ["string", "null"]
+        },
+        "columns": {
+          "description": "In definition order.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/Column" }
+        },
+        "primary_key": {
+          "description": "The primary key's columns in key order; [] for views and tables without one.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "sql": {
+          "description": "The CREATE statement: with --sql, or when one table is asked for; else null.",
+          "type": ["string", "null"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Column": {
+      "type": "object",
+      "required": ["name", "type", "not_null", "references"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "type": {
+          "description": "The declared type; null when none is declared (most view columns).",
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "not_null": { "type": "boolean" },
+        "references": {
+          "description": "The column a foreign key points to; null when none.",
+          "anyOf": [
+            {
+              "type": "object",
+              "required": ["table", "column"],
+              "properties": {
+                "table": { "type": "string", "minLength": 1 },
+                "column": { "type": "string", "minLength": 1 }
+              },
+              "additionalProperties": false
+            },
+            { "type": "null" }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AffinityModel": {
+      "description": "How track_affinity.score (the Affinity object's score) is computed, with the weights from the affinity_weights view.",
+      "type": "object",
+      "required": ["formula", "weights"],
+      "properties": {
+        "formula": {
+          "description": "The formula for people, with the weights filled in. Not a contract.",
+          "type": "string"
+        },
+        "weights": {
+          "type": "object",
+          "required": [
+            "saved",
+            "per_playlist",
+            "playlist_cap",
+            "saved_album",
+            "followed_artist",
+            "top_short",
+            "top_medium",
+            "top_long",
+            "per_play",
+            "play_cap",
+            "play_decay_days"
+          ],
+          "properties": {
+            "saved": { "type": "number", "minimum": 0 },
+            "per_playlist": { "type": "number", "minimum": 0 },
+            "playlist_cap": { "type": "number", "minimum": 0 },
+            "saved_album": { "type": "number", "minimum": 0 },
+            "followed_artist": { "type": "number", "minimum": 0 },
+            "top_short": { "type": "number", "minimum": 0 },
+            "top_medium": { "type": "number", "minimum": 0 },
+            "top_long": { "type": "number", "minimum": 0 },
+            "per_play": { "type": "number", "minimum": 0 },
+            "play_cap": { "type": "number", "minimum": 0 },
+            "play_decay_days": { "type": "number", "exclusiveMinimum": 0 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

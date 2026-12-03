@@ -1,0 +1,15 @@
+{
+  "schema": "urn:spindle:auth.status:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.002Z", "freshness": null},
+  "data": {
+    "logged_in": false,
+    "token_file": "/home/u/.config/spindle/token.json",
+    "scopes": [],
+    "missing_scopes": ["user-library-read", "user-follow-read", "user-top-read", "user-read-recently-played", "playlist-read-private",
+                       "playlist-read-collaborative", "playlist-modify-private", "playlist-modify-public", "user-library-modify"],
+    "access_token_expires_at": null,
+    "refreshable": false,
+    "account": {"status": "skipped", "skip_reason": "not_logged_in", "user_id": null, "display_name": null, "error": null}
+  }
+}

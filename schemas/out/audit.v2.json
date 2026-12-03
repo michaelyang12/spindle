@@ -1,0 +1,257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:audit:2",
+  "title": "spindle audit",
+  "description": "Duplicates in the user's playlists, liked songs in no playlist, stale playlists, and the playlists the stale check could not judge. Local; never calls Spotify. Each section is cut by --limit (default 20) and --offset independently. Day counts end at meta.as_of.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:audit:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "$ref": "urn:spindle:common:2#/$defs/Meta"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "stale_days",
+        "duplicates",
+        "unplaylisted",
+        "stale",
+        "skipped"
+      ],
+      "properties": {
+        "stale_days": {
+          "description": "--stale-days: a playlist is inactive when nothing was added for this many days.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "duplicates": {
+          "description": "Groups of entries in one playlist that are the same track (same URI) or the same song from different releases. Order: playlist.name_key, playlist.id, first_position.",
+          "allOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/ListBase"
+            }
+          ],
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/$defs/Duplicate"
+              }
+            },
+            "order": {
+              "const": [
+                "playlist.name_key",
+                "playlist.id",
+                "first_position"
+              ]
+            }
+          }
+        },
+        "unplaylisted": {
+          "description": "Liked songs in none of the user's playlists. Order: -saved_at, id.",
+          "allOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/ListBase"
+            }
+          ],
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/$defs/Unplaylisted"
+              }
+            },
+            "order": {
+              "const": [
+                "-saved_at",
+                "id"
+              ]
+            }
+          }
+        },
+        "stale": {
+          "description": "Empty playlists, then playlists nothing was added to for stale_days, oldest addition first. Order: reason (empty before inactive), last_added_at, name_key, id.",
+          "allOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/ListBase"
+            }
+          ],
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/$defs/StalePlaylist"
+              }
+            },
+            "order": {
+              "const": [
+                "reason",
+                "last_added_at",
+                "name_key",
+                "id"
+              ]
+            }
+          }
+        },
+        "skipped": {
+          "description": "Playlists the stale check could not judge. Order: name_key, id.",
+          "allOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/ListBase"
+            }
+          ],
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/$defs/SkippedPlaylist"
+              }
+            },
+            "order": {
+              "const": [
+                "name_key",
+                "id"
+              ]
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Duplicate": {
+      "type": "object",
+      "required": [
+        "playlist",
+        "kind",
+        "copies"
+      ],
+      "properties": {
+        "playlist": {
+          "$ref": "urn:spindle:common:2#/$defs/PlaylistRefClosed"
+        },
+        "kind": {
+          "description": "same_track: every copy has the same URI. same_song: the same title (without edition suffixes) by the same first artist, from different releases.",
+          "enum": [
+            "same_track",
+            "same_song"
+          ]
+        },
+        "copies": {
+          "description": "The entries of the group, by position; at least two.",
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/PlaylistEntry"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Unplaylisted": {
+      "type": "object",
+      "required": [
+        "track",
+        "saved_at"
+      ],
+      "properties": {
+        "track": {
+          "$ref": "urn:spindle:common:2#/$defs/TrackRefClosed"
+        },
+        "saved_at": {
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        }
+      },
+      "additionalProperties": false
+    },
+    "StalePlaylist": {
+      "type": "object",
+      "required": [
+        "playlist",
+        "reason",
+        "last_added_at",
+        "days_since_added"
+      ],
+      "properties": {
+        "playlist": {
+          "$ref": "urn:spindle:common:2#/$defs/PlaylistRefClosed"
+        },
+        "reason": {
+          "description": "empty (no entries) or inactive (nothing added for stale_days).",
+          "enum": [
+            "empty",
+            "inactive"
+          ]
+        },
+        "last_added_at": {
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "days_since_added": {
+          "description": "Whole days from last_added_at to meta.as_of.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "reason": {
+            "const": "empty"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "last_added_at": {
+            "type": "null"
+          },
+          "days_since_added": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "last_added_at": {
+            "type": "string"
+          },
+          "days_since_added": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "SkippedPlaylist": {
+      "type": "object",
+      "required": [
+        "playlist",
+        "reason"
+      ],
+      "properties": {
+        "playlist": {
+          "$ref": "urn:spindle:common:2#/$defs/PlaylistRefClosed"
+        },
+        "reason": {
+          "description": "never_read: its entries were never read from Spotify. no_added_dates: it has entries but none carries an added date.",
+          "enum": [
+            "never_read",
+            "no_added_dates"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

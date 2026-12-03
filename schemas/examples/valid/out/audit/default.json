@@ -1,0 +1,299 @@
+{
+  "schema": "urn:spindle:audit:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "saved_tracks": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "playlists": {
+          "read_at": "2026-12-03T09:00:05.000Z",
+          "due_at": "2026-12-03T21:00:05.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T09:00:05.000Z",
+          "oldest_item_read_at": "2026-12-02T21:00:07.000Z"
+        }
+      }
+    }
+  },
+  "data": {
+    "stale_days": 365,
+    "duplicates": {
+      "items": [
+        {
+          "playlist": {
+            "type": "playlist",
+            "id": "NgVe3d4fahoshPoe4CP7EF",
+            "uri": "spotify:playlist:NgVe3d4fahoshPoe4CP7EF",
+            "name": "Late Night Drive",
+            "managed": false,
+            "track_count": 64,
+            "public": true
+          },
+          "kind": "same_song",
+          "copies": [
+            {
+              "position": 12,
+              "kind": "track",
+              "uri": "spotify:track:67Hna13dNDkZvBpTXRIaOJ",
+              "track": {
+                "type": "track",
+                "id": "67Hna13dNDkZvBpTXRIaOJ",
+                "uri": "spotify:track:67Hna13dNDkZvBpTXRIaOJ",
+                "name": "Teardrop",
+                "artists": [
+                  {
+                    "type": "artist",
+                    "id": "6FXMGgJwohJLUSr5nVlf9X",
+                    "uri": "spotify:artist:6FXMGgJwohJLUSr5nVlf9X",
+                    "name": "Massive Attack"
+                  }
+                ],
+                "album": {
+                  "type": "album",
+                  "id": "49MNmJhZQewjt06rpwp6QR",
+                  "uri": "spotify:album:49MNmJhZQewjt06rpwp6QR",
+                  "name": "Mezzanine",
+                  "year": 1998
+                },
+                "duration_ms": 330773
+              },
+              "name": "Teardrop",
+              "added_at": "2022-08-19T23:01:00.000Z"
+            },
+            {
+              "position": 51,
+              "kind": "track",
+              "uri": "spotify:track:sVMccPnW4YsnbMMyFa7o0b",
+              "track": {
+                "type": "track",
+                "id": "sVMccPnW4YsnbMMyFa7o0b",
+                "uri": "spotify:track:sVMccPnW4YsnbMMyFa7o0b",
+                "name": "Teardrop - 2019 Remaster",
+                "artists": [
+                  {
+                    "type": "artist",
+                    "id": "6FXMGgJwohJLUSr5nVlf9X",
+                    "uri": "spotify:artist:6FXMGgJwohJLUSr5nVlf9X",
+                    "name": "Massive Attack"
+                  }
+                ],
+                "album": {
+                  "type": "album",
+                  "id": "fB4Pe34a8Bxyt0sUJVIppZ",
+                  "uri": "spotify:album:fB4Pe34a8Bxyt0sUJVIppZ",
+                  "name": "Mezzanine (Remastered)",
+                  "year": 2019
+                },
+                "duration_ms": 330000
+              },
+              "name": "Teardrop - 2019 Remaster",
+              "added_at": "2025-01-04T22:30:12.000Z"
+            }
+          ]
+        },
+        {
+          "playlist": {
+            "type": "playlist",
+            "id": "6aWdjOr3Bf3yLeNhHnXmV1",
+            "uri": "spotify:playlist:6aWdjOr3Bf3yLeNhHnXmV1",
+            "name": "Sunday Slow",
+            "managed": true,
+            "track_count": 42,
+            "public": false
+          },
+          "kind": "same_track",
+          "copies": [
+            {
+              "position": 0,
+              "kind": "track",
+              "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+              "track": {
+                "type": "track",
+                "id": "6Ga9n1uOhK1T1F1oTeNFMw",
+                "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+                "name": "Maria También",
+                "artists": [
+                  {
+                    "type": "artist",
+                    "id": "2mVVjNmdjXZZDvhgQWiakk",
+                    "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                    "name": "Khruangbin"
+                  }
+                ],
+                "album": {
+                  "type": "album",
+                  "id": "h9lRJBZHZSX8fP2PmXT2S0",
+                  "uri": "spotify:album:h9lRJBZHZSX8fP2PmXT2S0",
+                  "name": "Con Todo El Mundo",
+                  "year": 2018
+                },
+                "duration_ms": 191306
+              },
+              "name": "Maria También",
+              "added_at": "2026-11-21T09:01:30.000Z"
+            },
+            {
+              "position": 17,
+              "kind": "track",
+              "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+              "track": {
+                "type": "track",
+                "id": "6Ga9n1uOhK1T1F1oTeNFMw",
+                "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+                "name": "Maria También",
+                "artists": [
+                  {
+                    "type": "artist",
+                    "id": "2mVVjNmdjXZZDvhgQWiakk",
+                    "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                    "name": "Khruangbin"
+                  }
+                ],
+                "album": {
+                  "type": "album",
+                  "id": "h9lRJBZHZSX8fP2PmXT2S0",
+                  "uri": "spotify:album:h9lRJBZHZSX8fP2PmXT2S0",
+                  "name": "Con Todo El Mundo",
+                  "year": 2018
+                },
+                "duration_ms": 191306
+              },
+              "name": "Maria También",
+              "added_at": "2026-11-21T09:01:30.000Z"
+            }
+          ]
+        }
+      ],
+      "total": 2,
+      "limit": 20,
+      "offset": 0,
+      "next_offset": null,
+      "order": ["playlist.name_key", "playlist.id", "first_position"]
+    },
+    "unplaylisted": {
+      "items": [
+        {
+          "track": {
+            "type": "track",
+            "id": "vhyiHTUQ404zlDGx6KsNtg",
+            "uri": "spotify:track:vhyiHTUQ404zlDGx6KsNtg",
+            "name": "Home",
+            "artists": [
+              {
+                "type": "artist",
+                "id": "4aEnNH9PuU1HF3TsZTru54",
+                "uri": "spotify:artist:4aEnNH9PuU1HF3TsZTru54",
+                "name": "Caribou"
+              }
+            ],
+            "album": {
+              "type": "album",
+              "id": "6B1by8KrDLGcYtuPisWvRV",
+              "uri": "spotify:album:6B1by8KrDLGcYtuPisWvRV",
+              "name": "Suddenly",
+              "year": 2020
+            },
+            "duration_ms": 155760
+          },
+          "saved_at": "2026-11-30T17:45:21.000Z"
+        },
+        {
+          "track": {
+            "type": "track",
+            "id": "0IUd7V6uGrThqufCUIWCjw",
+            "uri": "spotify:track:0IUd7V6uGrThqufCUIWCjw",
+            "name": "Awake",
+            "artists": [
+              {
+                "type": "artist",
+                "id": "5oOhM2DFWab8XhSdQiITry",
+                "uri": "spotify:artist:5oOhM2DFWab8XhSdQiITry",
+                "name": "Tycho"
+              }
+            ],
+            "album": {
+              "type": "album",
+              "id": "JXD4A2Z8AhLkyDJqiCDmkb",
+              "uri": "spotify:album:JXD4A2Z8AhLkyDJqiCDmkb",
+              "name": "Awake",
+              "year": 2014
+            },
+            "duration_ms": 284106
+          },
+          "saved_at": "2026-10-08T12:00:00.000Z"
+        }
+      ],
+      "total": 37,
+      "limit": 2,
+      "offset": 0,
+      "next_offset": 2,
+      "order": ["-saved_at", "id"]
+    },
+    "stale": {
+      "items": [
+        {
+          "playlist": {
+            "type": "playlist",
+            "id": "bg6OsYS5BVTAlFNAbQZikU",
+            "uri": "spotify:playlist:bg6OsYS5BVTAlFNAbQZikU",
+            "name": "Old Imports",
+            "managed": false,
+            "track_count": 0,
+            "public": false
+          },
+          "reason": "empty",
+          "last_added_at": null,
+          "days_since_added": null
+        },
+        {
+          "playlist": {
+            "type": "playlist",
+            "id": "I9SiBl1hM5SYBbsBojFASp",
+            "uri": "spotify:playlist:I9SiBl1hM5SYBbsBojFASp",
+            "name": "Focus",
+            "managed": false,
+            "track_count": 120,
+            "public": null
+          },
+          "reason": "inactive",
+          "last_added_at": "2024-02-03T07:12:44.000Z",
+          "days_since_added": 1034
+        }
+      ],
+      "total": 2,
+      "limit": 20,
+      "offset": 0,
+      "next_offset": null,
+      "order": ["reason", "last_added_at", "name_key", "id"]
+    },
+    "skipped": {
+      "items": [
+        {
+          "playlist": {
+            "type": "playlist",
+            "id": "u7EmXKlwiqttG9LPKbCOPI",
+            "uri": "spotify:playlist:u7EmXKlwiqttG9LPKbCOPI",
+            "name": "Shared With Sam",
+            "managed": false,
+            "track_count": 23,
+            "public": true
+          },
+          "reason": "never_read"
+        }
+      ],
+      "total": 1,
+      "limit": 20,
+      "offset": 0,
+      "next_offset": null,
+      "order": ["name_key", "id"]
+    }
+  }
+}

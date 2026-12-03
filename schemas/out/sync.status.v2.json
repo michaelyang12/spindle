@@ -1,0 +1,313 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:sync.status:2",
+  "title": "spindle sync status",
+  "description": "What sync has done and what holds it back. Local: never calls Spotify; opens the database read-only. meta.freshness holds every data kind (G1).",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:sync.status:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/Meta"
+        }
+      ],
+      "properties": {
+        "freshness": {
+          "$ref": "urn:spindle:common:2#/$defs/FreshnessAllKinds"
+        }
+      }
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "account",
+        "steps",
+        "last_attempt",
+        "backoffs",
+        "lock",
+        "policy",
+        "schedule",
+        "database",
+        "backups",
+        "play_gaps"
+      ],
+      "properties": {
+        "account": {
+          "description": "The Spotify account the database belongs to, as the last sync stored it; null before one did.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Account"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "steps": {
+          "description": "Every sync step, in step order, with the result of its last run.",
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/StepState"
+          }
+        },
+        "last_attempt": {
+          "description": "The last sync run, recorded even when it failed before any step (no login, a back-off, a lock); null when sync never ran. A run skipped under --skip-if-locked is not recorded here.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LastAttempt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "backoffs": {
+          "description": "Back-offs in force at as_of: scope all first, then by bucket in the order of the Bucket enum (at most one per scope or bucket).",
+          "type": "array",
+          "maxItems": 7,
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/Backoff"
+          }
+        },
+        "lock": {
+          "$ref": "#/$defs/LockState"
+        },
+        "policy": {
+          "$ref": "urn:spindle:common:2#/$defs/SyncPolicy"
+        },
+        "schedule": {
+          "$ref": "urn:spindle:common:2#/$defs/ScheduleSummary"
+        },
+        "database": {
+          "$ref": "#/$defs/Database"
+        },
+        "backups": {
+          "description": "Backup files in the backups directory, newest first.",
+          "type": "array",
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/Backup"
+          }
+        },
+        "play_gaps": {
+          "description": "Times plays may have been lost (50 or more plays between two reads), newest first. spindle keeps the newest 50.",
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/PlayGap"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Account": {
+      "type": "object",
+      "required": [
+        "user_id",
+        "display_name"
+      ],
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "display_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "StepState": {
+      "type": "object",
+      "required": [
+        "step",
+        "last_run"
+      ],
+      "properties": {
+        "step": {
+          "$ref": "urn:spindle:common:2#/$defs/SyncStep"
+        },
+        "last_run": {
+          "description": "The step's result in the last run that listed it; null when it never ran.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/SyncStepResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "LastAttempt": {
+      "type": "object",
+      "required": [
+        "at",
+        "outcome",
+        "error_code"
+      ],
+      "properties": {
+        "at": {
+          "description": "When the run started.",
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "outcome": {
+          "$ref": "urn:spindle:common:2#/$defs/SyncOutcome"
+        },
+        "error_code": {
+          "description": "The code the run failed with (its error document's code); null when it exited 0.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "complete"
+          }
+        },
+        "required": [
+          "outcome"
+        ]
+      },
+      "then": {
+        "properties": {
+          "error_code": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "error_code": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "LockState": {
+      "description": "sync.lock, held by sync and plan apply (G6).",
+      "type": "object",
+      "required": [
+        "held",
+        "holder"
+      ],
+      "properties": {
+        "held": {
+          "type": "boolean"
+        },
+        "holder": {
+          "description": "The holding process; null when the lock is free, or held but its file could not be read.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/LockHolder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "held": {
+            "const": false
+          }
+        },
+        "required": [
+          "held"
+        ]
+      },
+      "then": {
+        "properties": {
+          "holder": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "Database": {
+      "type": "object",
+      "required": [
+        "path",
+        "bytes",
+        "schema_version",
+        "supported_version"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "schema_version": {
+          "description": "The database's schema version (PRAGMA user_version).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "supported_version": {
+          "description": "The newest schema version this binary knows.",
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "PlayGap": {
+      "type": "object",
+      "required": [
+        "after",
+        "before",
+        "detected_at"
+      ],
+      "properties": {
+        "after": {
+          "description": "The newest play stored before the gap.",
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "before": {
+          "description": "The oldest play Spotify returned after the gap.",
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "detected_at": {
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

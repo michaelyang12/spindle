@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:show.album:2",
+  "title": "spindle show album",
+  "description": "One library album with its release, saved date, judgments and its tracks stored locally. Local; never calls Spotify. --limit (default 20) and --offset page data.tracks; tags and notes are always complete.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:show.album:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": { "$ref": "#/$defs/AlbumDetail" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Complete": {
+      "description": "A List not governed by --limit or --offset: it always holds every item, so total equals the number of items.",
+      "properties": { "limit": { "const": 0 }, "offset": { "const": 0 }, "next_offset": { "type": "null" } }
+    },
+    "AlbumDetail": {
+      "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/AlbumRef" }],
+      "required": ["album_type", "release", "total_track_count", "saved_at", "tags", "notes", "tracks"],
+      "properties": {
+        "album_type": { "enum": ["album", "single", "compilation", null] },
+        "release": { "anyOf": [{ "$ref": "urn:spindle:common:2#/$defs/Release" }, { "type": "null" }] },
+        "total_track_count": {
+          "description": "Tracks on the album according to Spotify; data.tracks.total counts only those stored locally.",
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "saved_at": {
+          "description": "When the album was saved to the library; null when it is not saved.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "tags": {
+          "description": "The album's current tags, at most one per vocabulary tag. Ordered by kind (mood, energy, context, genre), then tag.",
+          "type": "array",
+          "items": { "$ref": "urn:spindle:common:2#/$defs/TagEntry" }
+        },
+        "notes": {
+          "description": "Every note on the album, newest first. Order: -judgment_id.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }, { "$ref": "#/$defs/Complete" }],
+          "properties": {
+            "items": { "items": { "$ref": "urn:spindle:common:2#/$defs/NoteEntry" } },
+            "order": { "const": ["-judgment_id"] }
+          }
+        },
+        "tracks": {
+          "description": "The album's tracks stored locally (liked, in playlists, played or in top items). Order: disc_number, track_number, name_key, id.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/AlbumTrack" } },
+            "order": { "const": ["disc_number", "track_number", "name_key", "id"] }
+          }
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "AlbumTrack": {
+      "type": "object",
+      "required": ["disc_number", "track_number", "track"],
+      "properties": {
+        "disc_number": {
+          "description": "1-based, as Spotify numbers discs.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "track_number": {
+          "description": "1-based, as Spotify numbers tracks on a disc.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "track": { "$ref": "urn:spindle:common:2#/$defs/TrackRefClosed" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

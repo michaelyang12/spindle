@@ -1,0 +1,89 @@
+{
+  "schema": "urn:spindle:playlist.ls:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "playlists": {
+          "read_at": "2026-12-03T09:00:05.000Z",
+          "due_at": "2026-12-03T21:00:05.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T09:00:05.000Z",
+          "oldest_item_read_at": "2026-12-02T21:00:07.000Z"
+        }
+      }
+    }
+  },
+  "data": {
+    "items": [
+      {
+        "type": "playlist",
+        "id": "6aWdjOr3Bf3yLeNhHnXmV1",
+        "uri": "spotify:playlist:6aWdjOr3Bf3yLeNhHnXmV1",
+        "name": "Sunday Slow",
+        "managed": true,
+        "track_count": 42,
+        "public": false,
+        "description": "slow and warm, for Sunday mornings",
+        "collaborative": false,
+        "created_by_spindle": false,
+        "snapshot_id": "AAAAGQnbS2Zp0dB4mP0f8zS1kmhQn3Xc",
+        "last_added_at": "2026-11-21T09:01:30.000Z",
+        "fetched_at": "2026-12-02T21:00:07.000Z"
+      },
+      {
+        "type": "playlist",
+        "id": "V30bWUZWkKcmW7KmqkxwQm",
+        "uri": "spotify:playlist:V30bWUZWkKcmW7KmqkxwQm",
+        "name": "Thursday Dinner",
+        "managed": true,
+        "track_count": 18,
+        "public": false,
+        "description": "warm and unhurried",
+        "collaborative": false,
+        "created_by_spindle": true,
+        "snapshot_id": "AAAABcT3eWj0dQ0yZ8m2v0Hq3vYb1nGk",
+        "last_added_at": "2026-11-26T19:44:02.000Z",
+        "fetched_at": "2026-12-03T09:00:05.000Z"
+      },
+      {
+        "type": "playlist",
+        "id": "I9SiBl1hM5SYBbsBojFASp",
+        "uri": "spotify:playlist:I9SiBl1hM5SYBbsBojFASp",
+        "name": "Focus",
+        "managed": false,
+        "track_count": 120,
+        "public": null,
+        "description": "",
+        "collaborative": false,
+        "created_by_spindle": false,
+        "snapshot_id": "AAAAnL4oE1d9y0aDq2uJcI3f6Hk8pXsW",
+        "last_added_at": "2024-02-03T07:12:44.000Z",
+        "fetched_at": "2026-12-03T09:00:05.000Z"
+      },
+      {
+        "type": "playlist",
+        "id": "bg6OsYS5BVTAlFNAbQZikU",
+        "uri": "spotify:playlist:bg6OsYS5BVTAlFNAbQZikU",
+        "name": "Old Imports",
+        "managed": false,
+        "track_count": 0,
+        "public": false,
+        "description": null,
+        "collaborative": false,
+        "created_by_spindle": false,
+        "snapshot_id": "AAAAAhx0Lk1mJ8f2Qw9eRt5yUi7oPa3s",
+        "last_added_at": null,
+        "fetched_at": "2026-12-03T09:00:05.000Z"
+      }
+    ],
+    "total": 9,
+    "limit": 4,
+    "offset": 0,
+    "next_offset": 4,
+    "order": ["-managed", "name_key", "id"]
+  }
+}

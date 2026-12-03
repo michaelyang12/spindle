@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:top.tags:2",
+  "title": "spindle top tags",
+  "description": "Genres of the latest stored top-artists capture for one range, weighted by rank: an artist at rank r adds (51 - r) / 50 for each genre tag recorded on it and each Spotify genre, once per genre. Local; never calls Spotify. A range never captured fails with no_data_yet (exit 3). data.tags is paged by --limit (default 20) and --offset.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:top.tags:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": {
+      "type": "object",
+      "required": ["range", "captured_at", "top_artist_count", "state", "tags"],
+      "properties": {
+        "range": { "$ref": "urn:spindle:common:2#/$defs/TopRange" },
+        "captured_at": {
+          "description": "The top-artists capture the weights are computed from.",
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "top_artist_count": {
+          "description": "Artists in that capture.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50
+        },
+        "state": {
+          "description": "ok; empty_capture when Spotify returned no top artists for the range; no_genres when no top artist has a genre tag or Spotify genre.",
+          "enum": ["ok", "empty_capture", "no_genres"]
+        },
+        "tags": {
+          "description": "Order: -weight, tag.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/GenreWeight" } },
+            "order": { "const": ["-weight", "tag"] }
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "GenreWeight": {
+      "type": "object",
+      "required": ["tag", "weight", "artist_count", "example_artists", "sources"],
+      "properties": {
+        "tag": {
+          "description": "The genre: a genre tag name or a Spotify genre, lower case.",
+          "type": "string",
+          "minLength": 1
+        },
+        "weight": {
+          "description": "Sum of the rank weights of the artists carrying the genre. Range 0 to top_artist_count (each artist adds at most 1); rounded to 2 decimal places. Comparable only within one range.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 50
+        },
+        "artist_count": { "description": "Top artists carrying the genre.", "type": "integer", "minimum": 1 },
+        "example_artists": {
+          "description": "Up to three of those artists, best ranked first.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": { "$ref": "urn:spindle:common:2#/$defs/ArtistRefClosed" }
+        },
+        "sources": {
+          "description": "Where the genre came from: tag (genre tags the user recorded on the artists), spotify, or both, in that order.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["tag", "spotify"] }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

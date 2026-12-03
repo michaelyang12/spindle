@@ -1,0 +1,468 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:profile:2",
+  "title": "spindle profile",
+  "description": "The taste profile: library and play counts, top items, judgments, genres, eras, habits and missing data. The markdown output is a rendering of this document. Local; never calls Spotify. Every paged section is cut by --limit (default 10) and --offset, each independently; decades, play_gaps and gaps are always complete. Windows (recent plays, on_repeat, play_gaps) end at meta.as_of.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:profile:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": { "$ref": "#/$defs/Profile" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Complete": {
+      "description": "A List not governed by --limit or --offset: it always holds every item, so total equals the number of items.",
+      "properties": { "limit": { "const": 0 }, "offset": { "const": 0 }, "next_offset": { "type": "null" } }
+    },
+    "Profile": {
+      "type": "object",
+      "required": [
+        "library",
+        "plays",
+        "top_artists",
+        "top_tracks",
+        "most_liked_artists",
+        "tags",
+        "notes",
+        "tag_coverage",
+        "genres",
+        "decades",
+        "recent_saves",
+        "on_repeat",
+        "top_affinity",
+        "playlists_by_size",
+        "play_gaps",
+        "gaps"
+      ],
+      "properties": {
+        "library": { "$ref": "#/$defs/LibraryCounts" },
+        "plays": { "$ref": "#/$defs/PlayCounts" },
+        "top_artists": {
+          "description": "The latest capture of Spotify's top artists per range.",
+          "type": "object",
+          "required": ["short_term", "medium_term", "long_term"],
+          "properties": {
+            "short_term": { "$ref": "#/$defs/TopArtistList" },
+            "medium_term": { "$ref": "#/$defs/TopArtistList" },
+            "long_term": { "$ref": "#/$defs/TopArtistList" }
+          },
+          "additionalProperties": false
+        },
+        "top_tracks": {
+          "description": "The latest capture of Spotify's top tracks per range.",
+          "type": "object",
+          "required": ["short_term", "medium_term", "long_term"],
+          "properties": {
+            "short_term": { "$ref": "#/$defs/TopTrackList" },
+            "medium_term": { "$ref": "#/$defs/TopTrackList" },
+            "long_term": { "$ref": "#/$defs/TopTrackList" }
+          },
+          "additionalProperties": false
+        },
+        "most_liked_artists": {
+          "description": "Artists by liked songs crediting them. Order: -saved_track_count, name_key, id.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/LikedArtist" } },
+            "order": { "const": ["-saved_track_count", "name_key", "id"] }
+          }
+        },
+        "tags": {
+          "description": "Vocabulary tags in use, by how many subjects carry them. Order: -subject_count, tag.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/TagUse" } },
+            "order": { "const": ["-subject_count", "tag"] }
+          }
+        },
+        "notes": {
+          "description": "The user's notes on any subject, newest first. Order: -judgment_id.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/SubjectNote" } },
+            "order": { "const": ["-judgment_id"] }
+          }
+        },
+        "tag_coverage": { "$ref": "#/$defs/TagCoverage" },
+        "genres": {
+          "description": "Liked songs per genre: genre tags on the song or its artists, and its artists' Spotify genres. Order: -liked_song_count, genre.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/GenreCount" } },
+            "order": { "const": ["-liked_song_count", "genre"] }
+          }
+        },
+        "decades": {
+          "description": "Liked songs per decade of their album's release; songs with no release date are left out. Always complete. Order: decade.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }, { "$ref": "#/$defs/Complete" }],
+          "properties": { "items": { "items": { "$ref": "#/$defs/DecadeCount" } }, "order": { "const": ["decade"] } }
+        },
+        "recent_saves": {
+          "description": "Liked songs, newest first. Order: -saved_at, id.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/SavedTrack" } },
+            "order": { "const": ["-saved_at", "id"] }
+          }
+        },
+        "on_repeat": {
+          "description": "Tracks by plays in the 30 days before meta.as_of. Order: -play_count, name_key, id.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/PlayedTrack" } },
+            "order": { "const": ["-play_count", "name_key", "id"] }
+          }
+        },
+        "top_affinity": {
+          "description": "Tracks with an affinity above 0, highest first. Order: -affinity, name_key, id.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/AffinityTrack" } },
+            "order": { "const": ["-affinity", "name_key", "id"] }
+          }
+        },
+        "playlists_by_size": {
+          "description": "The user's playlists still in the library, largest first. Order: -track_count, name_key, id.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "$ref": "urn:spindle:common:2#/$defs/PlaylistRefClosed" } },
+            "order": { "const": ["-track_count", "name_key", "id"] }
+          }
+        },
+        "play_gaps": {
+          "description": "Suspected losses of plays (50 or more between syncs) detected in the 30 days before meta.as_of. Always complete. Order: after, before.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }, { "$ref": "#/$defs/Complete" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/PlayGap" } },
+            "order": { "const": ["after", "before"] }
+          }
+        },
+        "gaps": {
+          "description": "Missing data that weakens the profile, each with the actions that fill it. Always complete. Order: code, details.kind, details.range.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }, { "$ref": "#/$defs/Complete" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/Gap" } },
+            "order": { "const": ["code", "details.kind", "details.range"] }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "LibraryCounts": {
+      "type": "object",
+      "required": [
+        "saved_track_count",
+        "saved_album_count",
+        "followed_artist_count",
+        "playlist_count",
+        "managed_playlist_count"
+      ],
+      "properties": {
+        "saved_track_count": { "description": "Liked songs.", "type": "integer", "minimum": 0 },
+        "saved_album_count": { "type": "integer", "minimum": 0 },
+        "followed_artist_count": { "type": "integer", "minimum": 0 },
+        "playlist_count": {
+          "description": "The user's own playlists still in the library.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "managed_playlist_count": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "PlayCounts": {
+      "type": "object",
+      "required": ["play_count", "first_played_at", "recent_play_count", "recent_window_days"],
+      "properties": {
+        "play_count": { "description": "Plays spindle recorded since its first sync.", "type": "integer", "minimum": 0 },
+        "first_played_at": {
+          "description": "The oldest recorded play; null when there is none.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "recent_play_count": {
+          "description": "Plays in the recent_window_days before meta.as_of.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "recent_window_days": { "const": 7 }
+      },
+      "additionalProperties": false
+    },
+    "ArtistGenres": {
+      "description": "Up to three genres of an artist: its genre tags (by tag) when it has any, else Spotify's genres. genre_source is null exactly when genres is empty.",
+      "type": "object",
+      "properties": {
+        "genres": { "type": "array", "maxItems": 3, "items": { "type": "string", "minLength": 1 } },
+        "genre_source": { "enum": ["tag", "spotify", null] }
+      },
+      "if": { "properties": { "genres": { "maxItems": 0 } } },
+      "then": { "properties": { "genre_source": { "type": "null" } } },
+      "else": { "properties": { "genre_source": { "type": "string" } } }
+    },
+    "TopArtistList": {
+      "description": "Order: rank.",
+      "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+      "properties": { "items": { "items": { "$ref": "#/$defs/TopArtist" } }, "order": { "const": ["rank"] } }
+    },
+    "TopArtist": {
+      "type": "object",
+      "required": ["rank", "artist", "genres", "genre_source"],
+      "allOf": [{ "$ref": "#/$defs/ArtistGenres" }],
+      "properties": {
+        "rank": { "description": "Spotify's rank; 1 is the top.", "type": "integer", "minimum": 1, "maximum": 50 },
+        "artist": { "$ref": "urn:spindle:common:2#/$defs/ArtistRefClosed" }
+      },
+      "unevaluatedProperties": false
+    },
+    "TopTrackList": {
+      "description": "Order: rank.",
+      "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+      "properties": { "items": { "items": { "$ref": "#/$defs/TopTrack" } }, "order": { "const": ["rank"] } }
+    },
+    "TopTrack": {
+      "type": "object",
+      "required": ["rank", "track"],
+      "properties": {
+        "rank": { "description": "Spotify's rank; 1 is the top.", "type": "integer", "minimum": 1, "maximum": 50 },
+        "track": { "$ref": "urn:spindle:common:2#/$defs/TrackRefClosed" }
+      },
+      "additionalProperties": false
+    },
+    "LikedArtist": {
+      "type": "object",
+      "required": ["artist", "saved_track_count", "genres", "genre_source"],
+      "allOf": [{ "$ref": "#/$defs/ArtistGenres" }],
+      "properties": {
+        "artist": { "$ref": "urn:spindle:common:2#/$defs/ArtistRefClosed" },
+        "saved_track_count": { "type": "integer", "minimum": 1 }
+      },
+      "unevaluatedProperties": false
+    },
+    "SubjectTypeCounts": {
+      "type": "object",
+      "required": ["track", "artist", "album", "playlist"],
+      "properties": {
+        "track": { "type": "integer", "minimum": 0 },
+        "artist": { "type": "integer", "minimum": 0 },
+        "album": { "type": "integer", "minimum": 0 },
+        "playlist": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "TagUse": {
+      "type": "object",
+      "required": ["tag", "kind", "subject_count", "subject_count_by_type"],
+      "properties": {
+        "tag": { "type": "string", "minLength": 1 },
+        "kind": { "$ref": "urn:spindle:common:2#/$defs/TagKind" },
+        "subject_count": {
+          "description": "Subjects currently carrying the tag; the sum of subject_count_by_type.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "subject_count_by_type": { "$ref": "#/$defs/SubjectTypeCounts" }
+      },
+      "additionalProperties": false
+    },
+    "SubjectNote": {
+      "type": "object",
+      "required": ["judgment_id", "subject", "text", "created_at"],
+      "properties": {
+        "judgment_id": { "type": "integer", "minimum": 1 },
+        "subject": { "$ref": "urn:spindle:common:2#/$defs/Subject" },
+        "text": { "type": "string", "minLength": 1 },
+        "created_at": { "$ref": "urn:spindle:common:2#/$defs/Timestamp" }
+      },
+      "additionalProperties": false
+    },
+    "TagCoverage": {
+      "description": "How much is tagged. Liked songs count only their own tags; artist and album tags are not inherited.",
+      "type": "object",
+      "required": [
+        "liked_song_count",
+        "tagged_liked_song_count",
+        "tagged_liked_song_count_by_kind",
+        "tagged_subject_count",
+        "tagged_subject_count_by_type"
+      ],
+      "properties": {
+        "liked_song_count": { "type": "integer", "minimum": 0 },
+        "tagged_liked_song_count": {
+          "description": "Liked songs carrying at least one tag.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "tagged_liked_song_count_by_kind": {
+          "description": "Liked songs carrying at least one tag of each kind.",
+          "type": "object",
+          "required": ["mood", "energy", "context", "genre"],
+          "properties": {
+            "mood": { "type": "integer", "minimum": 0 },
+            "energy": { "type": "integer", "minimum": 0 },
+            "context": { "type": "integer", "minimum": 0 },
+            "genre": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
+        "tagged_subject_count": {
+          "description": "Subjects of any type carrying at least one tag.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "tagged_subject_count_by_type": { "$ref": "#/$defs/SubjectTypeCounts" }
+      },
+      "additionalProperties": false
+    },
+    "GenreCount": {
+      "type": "object",
+      "required": ["genre", "liked_song_count"],
+      "properties": {
+        "genre": { "description": "A genre tag name or a Spotify genre, lower case.", "type": "string", "minLength": 1 },
+        "liked_song_count": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "DecadeCount": {
+      "type": "object",
+      "required": ["decade", "liked_song_count"],
+      "properties": {
+        "decade": {
+          "description": "The decade's first year: 1990 for the 1990s.",
+          "type": "integer",
+          "minimum": 0,
+          "multipleOf": 10
+        },
+        "liked_song_count": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "SavedTrack": {
+      "type": "object",
+      "required": ["track", "saved_at"],
+      "properties": {
+        "track": { "$ref": "urn:spindle:common:2#/$defs/TrackRefClosed" },
+        "saved_at": { "$ref": "urn:spindle:common:2#/$defs/Timestamp" }
+      },
+      "additionalProperties": false
+    },
+    "PlayedTrack": {
+      "type": "object",
+      "required": ["track", "play_count"],
+      "properties": {
+        "track": { "$ref": "urn:spindle:common:2#/$defs/TrackRefClosed" },
+        "play_count": { "description": "Plays in the window.", "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "AffinityTrack": {
+      "type": "object",
+      "required": ["track", "affinity"],
+      "properties": {
+        "track": { "$ref": "urn:spindle:common:2#/$defs/TrackRefClosed" },
+        "affinity": { "$ref": "urn:spindle:common:2#/$defs/Affinity" }
+      },
+      "additionalProperties": false
+    },
+    "PlayGap": {
+      "description": "Plays between after and before may be missing: Spotify exposes only the last 50 plays and more happened between two syncs.",
+      "type": "object",
+      "required": ["after", "before", "detected_at"],
+      "properties": {
+        "after": {
+          "description": "The newest play stored before the gap.",
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "before": {
+          "description": "The oldest play Spotify returned after the gap.",
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "detected_at": {
+          "description": "The sync that noticed the gap.",
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GapCode": {
+      "description": "Open enum: newer minors may add codes.",
+      "x-open-enum": true,
+      "enum": [
+        "library_empty",
+        "no_plays",
+        "nothing_tagged",
+        "plays_maybe_missed",
+        "no_top_data",
+        "top_range_empty",
+        "genres_unavailable",
+        "artist_lookups_pending"
+      ]
+    },
+    "Gap": {
+      "description": "One kind of missing data. details per code: plays_maybe_missed {gap_count}; top_range_empty {kind, range}; artist_lookups_pending {pending_count, per_run}; {} otherwise.",
+      "type": "object",
+      "required": ["code", "message", "details", "actions"],
+      "properties": {
+        "code": { "$ref": "#/$defs/GapCode" },
+        "message": { "description": "One line for a person; not a contract.", "type": "string" },
+        "details": { "type": "object" },
+        "actions": { "type": "array", "items": { "$ref": "urn:spindle:common:2#/$defs/Action" } }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "code": { "const": "plays_maybe_missed" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["gap_count"],
+                "properties": { "gap_count": { "type": "integer", "minimum": 1 } },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "top_range_empty" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["kind", "range"],
+                "properties": {
+                  "kind": { "enum": ["artist", "track"] },
+                  "range": { "$ref": "urn:spindle:common:2#/$defs/TopRange" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "artist_lookups_pending" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["pending_count", "per_run"],
+                "properties": {
+                  "pending_count": { "description": "Artists not yet looked up.", "type": "integer", "minimum": 1 },
+                  "per_run": { "description": "Artist lookups each sync makes.", "type": "integer", "minimum": 1 }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": { "enum": ["library_empty", "no_plays", "nothing_tagged", "no_top_data", "genres_unavailable"] }
+            }
+          },
+          "then": { "properties": { "details": { "maxProperties": 0 } } }
+        }
+      ]
+    }
+  }
+}

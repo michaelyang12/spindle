@@ -1,0 +1,168 @@
+{
+  "schema": "urn:spindle:plan.log:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.051Z",
+    "freshness": null
+  },
+  "data": {
+    "items": [
+      {
+        "id": 13,
+        "action": "apply",
+        "check_id": 12,
+        "apply_id": 13,
+        "status": "ok",
+        "resumable": false,
+        "resume": null,
+        "plan_hash": "4f1c2a9b7d3e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8",
+        "description": "Thursday dinner: warm, unhurried, a lift near the end",
+        "undoes": null,
+        "source": {
+          "kind": "file",
+          "path": "/home/u/.local/share/spindle/plans/thursday-dinner.json"
+        },
+        "created_at": "2026-12-03T15:24:41.000Z",
+        "finished_at": "2026-12-03T15:24:47.126Z",
+        "expires_at": null,
+        "progress": {
+          "steps": {
+            "done": 3,
+            "total": 3
+          },
+          "spotify_requests": {
+            "done": 3,
+            "total": 3
+          }
+        },
+        "unsure": false,
+        "error": null
+      },
+      {
+        "id": 12,
+        "action": "check",
+        "check_id": 12,
+        "apply_id": 13,
+        "status": "ok",
+        "resumable": false,
+        "resume": null,
+        "plan_hash": "4f1c2a9b7d3e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8",
+        "description": "Thursday dinner: warm, unhurried, a lift near the end",
+        "undoes": null,
+        "source": {
+          "kind": "file",
+          "path": "/home/u/.local/share/spindle/plans/thursday-dinner.json"
+        },
+        "created_at": "2026-12-03T15:20:08.000Z",
+        "finished_at": null,
+        "expires_at": null,
+        "progress": {
+          "steps": {
+            "done": 0,
+            "total": 3
+          },
+          "spotify_requests": {
+            "done": 0,
+            "total": 3
+          }
+        },
+        "unsure": false,
+        "error": null
+      },
+      {
+        "id": 11,
+        "action": "apply",
+        "check_id": 10,
+        "apply_id": 11,
+        "status": "stopped",
+        "resumable": true,
+        "resume": {
+          "kind": "run",
+          "description": "resume apply 11 where it stopped",
+          "argv": [
+            "spindle",
+            "plan",
+            "apply",
+            "-",
+            "--check-id",
+            "10",
+            "--json"
+          ],
+          "params": {},
+          "not_before": "2026-12-03T14:10:31.000Z",
+          "requires_confirmation": true,
+          "spends_quota": [
+            "playlists",
+            "library"
+          ],
+          "shell": null,
+          "url": null
+        },
+        "plan_hash": "0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c",
+        "description": "retire last summer's playlists",
+        "undoes": null,
+        "source": {
+          "kind": "stdin",
+          "path": null
+        },
+        "created_at": "2026-12-03T13:10:02.000Z",
+        "finished_at": null,
+        "expires_at": null,
+        "progress": {
+          "steps": {
+            "done": 45,
+            "total": 45
+          },
+          "spotify_requests": {
+            "done": 0,
+            "total": 2
+          }
+        },
+        "unsure": false,
+        "error": {
+          "code": "quota_exceeded",
+          "message": "Spotify's library quota is used up; not calling it until 2026-12-03 14:10 (local time)"
+        }
+      },
+      {
+        "id": 10,
+        "action": "check",
+        "check_id": 10,
+        "apply_id": 11,
+        "status": "ok",
+        "resumable": false,
+        "resume": null,
+        "plan_hash": "0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c",
+        "description": "retire last summer's playlists",
+        "undoes": null,
+        "source": {
+          "kind": "stdin",
+          "path": null
+        },
+        "created_at": "2026-12-03T13:08:55.000Z",
+        "finished_at": null,
+        "expires_at": null,
+        "progress": {
+          "steps": {
+            "done": 0,
+            "total": 45
+          },
+          "spotify_requests": {
+            "done": 0,
+            "total": 2
+          }
+        },
+        "unsure": false,
+        "error": null
+      }
+    ],
+    "total": 13,
+    "limit": 4,
+    "offset": 0,
+    "next_offset": 4,
+    "order": [
+      "-id"
+    ]
+  }
+}

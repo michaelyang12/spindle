@@ -1,0 +1,258 @@
+{
+  "schema": "urn:spindle:sync:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:21.640Z",
+    "freshness": null
+  },
+  "data": {
+    "outcome": "partial",
+    "skip": null,
+    "started_at": "2026-12-03T15:20:08.000Z",
+    "duration_ms": 13640,
+    "steps": [
+      {
+        "step": "plays",
+        "status": "ok",
+        "skip": null,
+        "error": null,
+        "counts": {
+          "stored_count": 18349,
+          "added_count": 50
+        },
+        "requests": {
+          "sent": 1,
+          "by_bucket": {
+            "plays": 1
+          }
+        },
+        "duration_ms": 611,
+        "finished_at": "2026-12-03T15:20:08.611Z"
+      },
+      {
+        "step": "library",
+        "status": "error",
+        "skip": null,
+        "error": {
+          "code": "quota_exceeded",
+          "exit_code": 75,
+          "message": "Spotify reports the library quota used up; not calling it for that until 2026-12-03 17:20 (local time)",
+          "retry": {
+            "not_before": "2026-12-03T17:20:09.000Z",
+            "retry_after_seconds": 7200,
+            "scope": "bucket",
+            "bucket": "library",
+            "cause": "quota_exceeded",
+            "source": "header"
+          }
+        },
+        "counts": {
+          "saved_tracks": {
+            "total_count": null,
+            "added_count": 0,
+            "removed_count": null
+          },
+          "saved_albums": {
+            "total_count": null,
+            "added_count": null,
+            "removed_count": null
+          },
+          "followed_artists": {
+            "total_count": null,
+            "removed_count": null
+          }
+        },
+        "requests": {
+          "sent": 2,
+          "by_bucket": {
+            "library": 2
+          }
+        },
+        "duration_ms": 1389,
+        "finished_at": "2026-12-03T15:20:10.000Z"
+      },
+      {
+        "step": "playlists",
+        "status": "ok",
+        "skip": null,
+        "error": null,
+        "counts": {
+          "total_count": 41,
+          "updated_count": 3,
+          "removed_count": 0,
+          "failed_count": 1
+        },
+        "requests": {
+          "sent": 11,
+          "by_bucket": {
+            "playlists": 7,
+            "catalog": 4
+          }
+        },
+        "duration_ms": 11240,
+        "finished_at": "2026-12-03T15:20:21.240Z"
+      },
+      {
+        "step": "top",
+        "status": "skipped",
+        "skip": {
+          "reason": "backed_off",
+          "code": "backed_off",
+          "due_at": null,
+          "backoff": {
+            "scope": "bucket",
+            "bucket": "top",
+            "cause": "quota_exceeded",
+            "until": "2026-12-03T16:05:00.000Z",
+            "recorded_at": "2026-12-03T14:05:00.000Z",
+            "retry_after_seconds": 7200,
+            "source": "header",
+            "blocks": {
+              "steps": [
+                "top"
+              ],
+              "commands": [
+                "sync"
+              ]
+            }
+          },
+          "stopped_by": null
+        },
+        "error": null,
+        "counts": null,
+        "requests": null,
+        "duration_ms": null,
+        "finished_at": null
+      }
+    ],
+    "artist_lookups": {
+      "cap": 100,
+      "looked_up_count": 3,
+      "failed_count": 0,
+      "pending_count": 212,
+      "paused": true,
+      "paused_reason": "catalog_quota_exceeded"
+    },
+    "warnings": [
+      {
+        "code": "plays_maybe_missed",
+        "exit_code": null,
+        "severity": "warning",
+        "message": "50 or more plays since the last sync and Spotify only returns the last 50, so plays between 2026-12-02 22:14 and 2026-12-03 09:41 (local time) may be missing",
+        "location": null,
+        "related": [],
+        "phase": null,
+        "value": null,
+        "match": null,
+        "details": {
+          "step": "plays",
+          "after": "2026-12-02T22:14:03.000Z",
+          "before": "2026-12-03T09:41:17.000Z"
+        },
+        "actions": [
+          {
+            "kind": "run",
+            "description": "sync every hour so no plays are lost",
+            "argv": [
+              "spindle",
+              "schedule",
+              "install",
+              "--json"
+            ],
+            "params": {},
+            "not_before": null,
+            "requires_confirmation": true,
+            "spends_quota": [],
+            "shell": null,
+            "url": null
+          }
+        ]
+      },
+      {
+        "code": "artist_lookups_paused",
+        "exit_code": null,
+        "severity": "warning",
+        "message": "artist lookups paused: Spotify reports the catalog quota used up until 2026-12-03 16:20 (local time)",
+        "location": null,
+        "related": [],
+        "phase": null,
+        "value": null,
+        "match": null,
+        "details": {
+          "step": "playlists",
+          "until": "2026-12-03T16:20:21.000Z"
+        },
+        "actions": []
+      }
+    ],
+    "requests": {
+      "sent": 14,
+      "by_bucket": {
+        "plays": 1,
+        "library": 2,
+        "playlists": 7,
+        "catalog": 4
+      }
+    },
+    "waits": [
+      {
+        "at": "2026-12-03T15:20:13.002Z",
+        "step": "playlists",
+        "bucket": "playlists",
+        "cause": "spotify_unavailable",
+        "http_status": 502,
+        "wait_ms": 1000
+      }
+    ],
+    "freshness": {
+      "kinds": {
+        "plays": {
+          "read_at": "2026-12-03T15:20:08.611Z",
+          "due_at": "2026-12-03T15:20:08.611Z",
+          "blocked_until": null,
+          "last_error": null,
+          "newest_item_at": "2026-12-03T15:11:52.000Z"
+        },
+        "saved_tracks": {
+          "read_at": "2026-12-02T21:00:03.000Z",
+          "due_at": "2026-12-03T09:00:03.000Z",
+          "blocked_until": "2026-12-03T17:20:09.000Z",
+          "last_error": "quota_exceeded"
+        },
+        "saved_albums": {
+          "read_at": "2026-12-02T21:00:03.000Z",
+          "due_at": "2026-12-03T09:00:03.000Z",
+          "blocked_until": "2026-12-03T17:20:09.000Z",
+          "last_error": "quota_exceeded"
+        },
+        "followed_artists": {
+          "read_at": "2026-12-02T21:00:03.000Z",
+          "due_at": "2026-12-03T09:00:03.000Z",
+          "blocked_until": "2026-12-03T17:20:09.000Z",
+          "last_error": "quota_exceeded"
+        },
+        "playlists": {
+          "read_at": "2026-12-03T15:20:21.240Z",
+          "due_at": "2026-12-04T03:20:21.240Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T15:20:21.240Z",
+          "oldest_item_read_at": "2026-12-01T18:02:44.000Z"
+        },
+        "top": {
+          "read_at": "2026-12-02T09:00:12.000Z",
+          "due_at": "2026-12-03T05:00:12.000Z",
+          "blocked_until": "2026-12-03T16:05:00.000Z",
+          "last_error": "quota_exceeded"
+        },
+        "artist_details": {
+          "pending": 212,
+          "paused": true
+        }
+      }
+    },
+    "backup": null,
+    "backups_removed": []
+  }
+}

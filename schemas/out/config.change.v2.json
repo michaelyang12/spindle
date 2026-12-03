@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:config.change:2",
+  "title": "spindle config set, config unset",
+  "description": "One key written to or removed from config.json. Local. Repeatable: setting the value a key already has, or unsetting an unset key, changes nothing (changed false). entry.source shows whether the environment still overrides the saved value.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:config.change:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/Meta"
+        }
+      ],
+      "properties": {
+        "freshness": {
+          "type": "null"
+        }
+      }
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "op",
+        "key",
+        "changed",
+        "previous_file_value",
+        "entry",
+        "config_file"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "set",
+            "unset"
+          ]
+        },
+        "key": {
+          "enum": [
+            "client_id",
+            "redirect_port"
+          ]
+        },
+        "changed": {
+          "description": "Whether config.json changed.",
+          "type": "boolean"
+        },
+        "previous_file_value": {
+          "description": "The key's value in config.json before the change; null when it had none or the key is secret.",
+          "type": [
+            "string",
+            "integer",
+            "null"
+          ]
+        },
+        "entry": {
+          "description": "The key after the change, as spindle config reports it.",
+          "$ref": "urn:spindle:common:2#/$defs/ConfigKey"
+        },
+        "config_file": {
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "unset"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "entry": {
+                "properties": {
+                  "file_value": {
+                    "type": "null"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "key": {
+                "const": "client_id"
+              }
+            },
+            "required": [
+              "key"
+            ]
+          },
+          "then": {
+            "properties": {
+              "entry": {
+                "properties": {
+                  "key": {
+                    "const": "client_id"
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "entry": {
+                "properties": {
+                  "key": {
+                    "const": "redirect_port"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:error:2",
+  "title": "spindle error document",
+  "description": "Written to stderr, as the only output, on every non-zero exit when --json is given. See docs/contract/errors.md.",
+  "type": "object",
+  "required": ["schema", "contract", "error"],
+  "properties": {
+    "schema": { "const": "urn:spindle:error:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "error": { "$ref": "urn:spindle:common:2#/$defs/Error" }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:resolve-line:1",
+  "title": "spindle resolve query, format 1",
+  "description": "One query for resolve -: a string, {query, why}, or {artists, title, why}. See docs/contract/inputs.md.",
+  "oneOf": [
+    { "type": "string", "minLength": 1, "pattern": "\\S" },
+    {
+      "type": "object",
+      "required": ["query"],
+      "properties": {
+        "version": { "const": 1 },
+        "query": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "why": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["artists", "title"],
+      "properties": {
+        "version": { "const": 1 },
+        "artists": { "type": "array", "items": { "type": "string", "minLength": 1, "pattern": "\\S" } },
+        "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "why": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

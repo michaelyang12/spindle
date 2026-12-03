@@ -1,0 +1,163 @@
+{
+  "schema": "urn:spindle:show.track:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "plays": {
+          "read_at": "2026-12-03T15:00:04.000Z",
+          "due_at": "2026-12-03T15:00:04.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "newest_item_at": "2026-12-03T14:41:52.318Z"
+        },
+        "saved_tracks": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "saved_albums": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "followed_artists": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "playlists": {
+          "read_at": "2026-12-03T09:00:05.000Z",
+          "due_at": "2026-12-03T21:00:05.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T09:00:05.000Z",
+          "oldest_item_read_at": "2026-12-02T21:00:07.000Z"
+        },
+        "top": {
+          "read_at": "2026-12-02T21:00:06.000Z",
+          "due_at": "2026-12-03T17:00:06.000Z",
+          "blocked_until": null,
+          "last_error": null
+        }
+      }
+    }
+  },
+  "data": {
+    "type": "track",
+    "id": "1ZFQgnSr4abu0fHJLOMLHj",
+    "uri": "spotify:track:1ZFQgnSr4abu0fHJLOMLHj",
+    "name": "Kerala",
+    "artists": [
+      {
+        "type": "artist",
+        "id": "0cmWgDlu9CwTgxPhf403hb",
+        "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+        "name": "Bonobo"
+      }
+    ],
+    "album": {
+      "type": "album",
+      "id": "7tWn7Qv1Fr1JYM5qTdljOs",
+      "uri": "spotify:album:7tWn7Qv1Fr1JYM5qTdljOs",
+      "name": "Migration",
+      "year": 2017
+    },
+    "duration_ms": 250000,
+    "release": {"date": "2017-01-13", "precision": "day"},
+    "explicit": false,
+    "isrc": "GBCFB1600651",
+    "saved_at": "2024-05-01T10:00:00.000Z",
+    "play_count": 14,
+    "last_played_at": "2026-12-02T22:14:37.512Z",
+    "affinity": {
+      "score": 11.834,
+      "max": 24,
+      "components": {
+        "saved": 3,
+        "playlists": 2,
+        "saved_album": 0,
+        "followed_artist": 0,
+        "top_short": 1.96,
+        "top_medium": 3,
+        "top_long": 0,
+        "plays": 1.874
+      }
+    },
+    "tags": [
+      {
+        "tag": "hypnotic",
+        "kind": "mood",
+        "tagged_at": "2026-11-20T19:02:11.000Z",
+        "reason": "built on a looped vocal sample; sits in the user's Late Night Drive",
+        "judgment_id": 118
+      },
+      {
+        "tag": "mid",
+        "kind": "energy",
+        "tagged_at": "2026-11-20T19:02:11.000Z",
+        "reason": "steady broken-beat drums from Migration, neither calm nor driving",
+        "judgment_id": 119
+      },
+      {
+        "tag": "focus",
+        "kind": "context",
+        "tagged_at": "2026-11-20T19:02:11.000Z",
+        "reason": "instrumental apart from the sample; the user keeps it in Focus",
+        "judgment_id": 120
+      }
+    ],
+    "notes": {
+      "items": [
+        {
+          "judgment_id": 131,
+          "text": "Works as the turn from dinner into dancing; not as an opener.",
+          "created_at": "2026-11-28T21:40:03.000Z"
+        }
+      ],
+      "total": 1,
+      "limit": 0,
+      "offset": 0,
+      "next_offset": null,
+      "order": ["-judgment_id"]
+    },
+    "playlists": {
+      "items": [
+        {
+          "playlist": {
+            "type": "playlist",
+            "id": "I9SiBl1hM5SYBbsBojFASp",
+            "uri": "spotify:playlist:I9SiBl1hM5SYBbsBojFASp",
+            "name": "Focus",
+            "managed": false,
+            "track_count": 120,
+            "public": null
+          },
+          "position": 37
+        },
+        {
+          "playlist": {
+            "type": "playlist",
+            "id": "NgVe3d4fahoshPoe4CP7EF",
+            "uri": "spotify:playlist:NgVe3d4fahoshPoe4CP7EF",
+            "name": "Late Night Drive",
+            "managed": false,
+            "track_count": 64,
+            "public": true
+          },
+          "position": 12
+        }
+      ],
+      "total": 2,
+      "limit": 20,
+      "offset": 0,
+      "next_offset": null,
+      "order": ["playlist.name_key", "playlist.id", "position"]
+    }
+  }
+}

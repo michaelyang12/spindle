@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:top.artists:2",
+  "title": "spindle top artists",
+  "description": "The latest stored capture of Spotify's top artists for one range, compared with the capture before it. Local; never calls Spotify. A range never captured fails with no_data_yet (exit 3). data.artists is paged by --limit (default 20) and --offset.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:top.artists:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": {
+      "type": "object",
+      "required": ["range", "captured_at", "previous_captured_at", "state", "artists"],
+      "properties": {
+        "range": { "$ref": "urn:spindle:common:2#/$defs/TopRange" },
+        "captured_at": {
+          "description": "When the capture shown was read from Spotify.",
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "previous_captured_at": {
+          "description": "The capture previous_rank and movement compare against; null when this is the first capture of the range.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "state": {
+          "description": "ok, or empty_capture when Spotify returned no top artists for the range.",
+          "enum": ["ok", "empty_capture"]
+        },
+        "artists": {
+          "description": "Order: rank (unique within a capture).",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": { "items": { "items": { "$ref": "#/$defs/TopArtistEntry" } }, "order": { "const": ["rank"] } }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Movement": {
+      "description": "Compared with the previous capture: new (not in it), up, down, same, or unknown (no previous capture).",
+      "enum": ["new", "up", "down", "same", "unknown"]
+    },
+    "TopArtistEntry": {
+      "type": "object",
+      "required": ["rank", "artist", "genres", "genre_source", "previous_rank", "movement"],
+      "properties": {
+        "rank": {
+          "description": "Spotify's rank; 1 is the top. A rank, not a position, so 1-based.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "artist": { "$ref": "urn:spindle:common:2#/$defs/ArtistRefClosed" },
+        "genres": {
+          "description": "Up to three genres: the genre tags recorded on the artist (by tag) when it has any, else Spotify's genres (in Spotify's order).",
+          "type": "array",
+          "maxItems": 3,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "genre_source": {
+          "description": "Where genres came from: tag (the user's genre tags) or spotify; null when genres is empty.",
+          "enum": ["tag", "spotify", null]
+        },
+        "previous_rank": { "type": ["integer", "null"], "minimum": 1, "maximum": 50 },
+        "movement": { "$ref": "#/$defs/Movement" }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "genres": { "maxItems": 0 } } },
+          "then": { "properties": { "genre_source": { "type": "null" } } },
+          "else": { "properties": { "genre_source": { "type": "string" } } }
+        },
+        {
+          "if": { "properties": { "movement": { "enum": ["up", "down", "same"] } } },
+          "then": { "properties": { "previous_rank": { "type": "integer" } } },
+          "else": { "properties": { "previous_rank": { "type": "null" } } }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "schema": "urn:spindle:top.tracks:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "top": {
+          "read_at": "2026-12-02T21:00:06.000Z",
+          "due_at": "2026-12-03T17:00:06.000Z",
+          "blocked_until": null,
+          "last_error": null
+        }
+      }
+    }
+  },
+  "data": {
+    "range": "long_term",
+    "captured_at": "2026-12-02T21:00:06.148Z",
+    "previous_captured_at": "2026-11-12T21:00:04.002Z",
+    "state": "empty_capture",
+    "tracks": {"items": [], "total": 0, "limit": 20, "offset": 0, "next_offset": null, "order": ["rank"]}
+  }
+}

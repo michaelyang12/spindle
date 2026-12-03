@@ -1,0 +1,120 @@
+{
+  "schema": "urn:spindle:top.tracks:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "top": {
+          "read_at": "2026-12-02T21:00:06.000Z",
+          "due_at": "2026-12-03T17:00:06.000Z",
+          "blocked_until": null,
+          "last_error": null
+        }
+      }
+    }
+  },
+  "data": {
+    "range": "short_term",
+    "captured_at": "2026-12-02T21:00:06.148Z",
+    "previous_captured_at": null,
+    "state": "ok",
+    "tracks": {
+      "items": [
+        {
+          "rank": 1,
+          "track": {
+            "type": "track",
+            "id": "2V5VQIpKLaIAuuKfWcl9Sq",
+            "uri": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+            "name": "Texas Sun",
+            "artists": [
+              {
+                "type": "artist",
+                "id": "2mVVjNmdjXZZDvhgQWiakk",
+                "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                "name": "Khruangbin"
+              },
+              {
+                "type": "artist",
+                "id": "3qnGvpP8Yth1AqSBMqON5x",
+                "uri": "spotify:artist:3qnGvpP8Yth1AqSBMqON5x",
+                "name": "Leon Bridges"
+              }
+            ],
+            "album": {
+              "type": "album",
+              "id": "wuaSAJIoaGHtLwGQ47sRB7",
+              "uri": "spotify:album:wuaSAJIoaGHtLwGQ47sRB7",
+              "name": "Texas Sun",
+              "year": 2020
+            },
+            "duration_ms": 252293
+          },
+          "previous_rank": null,
+          "movement": "unknown"
+        },
+        {
+          "rank": 2,
+          "track": {
+            "type": "track",
+            "id": "1ZFQgnSr4abu0fHJLOMLHj",
+            "uri": "spotify:track:1ZFQgnSr4abu0fHJLOMLHj",
+            "name": "Kerala",
+            "artists": [
+              {
+                "type": "artist",
+                "id": "0cmWgDlu9CwTgxPhf403hb",
+                "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+                "name": "Bonobo"
+              }
+            ],
+            "album": {
+              "type": "album",
+              "id": "7tWn7Qv1Fr1JYM5qTdljOs",
+              "uri": "spotify:album:7tWn7Qv1Fr1JYM5qTdljOs",
+              "name": "Migration",
+              "year": 2017
+            },
+            "duration_ms": 250000
+          },
+          "previous_rank": null,
+          "movement": "unknown"
+        },
+        {
+          "rank": 3,
+          "track": {
+            "type": "track",
+            "id": "927VPXI4cImiZBWKRJ4KdV",
+            "uri": "spotify:track:927VPXI4cImiZBWKRJ4KdV",
+            "name": "Show Me How",
+            "artists": [
+              {
+                "type": "artist",
+                "id": "3zmfs9cQwzJl575W1ZYXeT",
+                "uri": "spotify:artist:3zmfs9cQwzJl575W1ZYXeT",
+                "name": "Men I Trust"
+              }
+            ],
+            "album": {
+              "type": "album",
+              "id": "Q75f0EbPVp8EQOdcwAzVik",
+              "uri": "spotify:album:Q75f0EbPVp8EQOdcwAzVik",
+              "name": "Untourable Album",
+              "year": 2021
+            },
+            "duration_ms": 215800
+          },
+          "previous_rank": null,
+          "movement": "unknown"
+        }
+      ],
+      "total": 3,
+      "limit": 20,
+      "offset": 0,
+      "next_offset": null,
+      "order": ["rank"]
+    }
+  }
+}

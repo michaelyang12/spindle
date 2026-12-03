@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:undo:2",
+  "title": "spindle undo",
+  "description": "Writes a plan (version 1, with undoes) that restores playlists as they were before an apply, and never applies it (G7). Refreshes the playlists involved (playlists quota). Refuses an existing output path with output_exists unless --overwrite (G10).",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:undo:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "$ref": "urn:spindle:common:2#/$defs/Meta"
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "path",
+        "plan_hash",
+        "plan",
+        "apply_id",
+        "later_applies",
+        "playlists",
+        "requests"
+      ],
+      "properties": {
+        "path": {
+          "description": "Absolute path of the plan file written.",
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        },
+        "plan_hash": {
+          "description": "The written plan's plan hash, as plan check will report it.",
+          "$ref": "urn:spindle:common:2#/$defs/Sha256"
+        },
+        "plan": {
+          "description": "The plan as written. Its undoes object repeats apply_id, the playlist IDs and later_applies.",
+          "allOf": [
+            {
+              "$ref": "urn:spindle:plan:1"
+            }
+          ],
+          "required": [
+            "version",
+            "undoes",
+            "ops"
+          ]
+        },
+        "apply_id": {
+          "description": "The apply undone: --apply N, or for undo <playlist> the latest apply that changed that playlist.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "later_applies": {
+          "description": "Applies after apply_id that changed the same playlists; their changes to them are undone too. Tell the person. Ascending.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "playlists": {
+          "description": "Complete array, one entry per playlist the plan restores, in the order the written plan first references them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UndoPlaylist"
+          }
+        },
+        "requests": {
+          "description": "HTTP requests sent to refresh the playlists. Volatile.",
+          "x-volatile": true,
+          "$ref": "urn:spindle:common:2#/$defs/RequestCounts"
+        }
+      },
+      "additionalProperties": false
+    },
+    "UndoPlaylist": {
+      "type": "object",
+      "required": [
+        "key",
+        "id",
+        "name",
+        "apply_id",
+        "restore_snapshot_id",
+        "remove_count",
+        "add_count",
+        "reorder",
+        "rename",
+        "restore",
+        "delete",
+        "later_applies",
+        "skipped_local_uris",
+        "kept_local_copy_uris"
+      ],
+      "properties": {
+        "key": {
+          "description": "The playlist's ID: every playlist an undo plan names exists.",
+          "$ref": "urn:spindle:common:2#/$defs/PlaylistKey"
+        },
+        "id": {
+          "$ref": "urn:spindle:common:2#/$defs/SpotifyID"
+        },
+        "name": {
+          "description": "The playlist's current name.",
+          "type": "string"
+        },
+        "apply_id": {
+          "description": "The apply this playlist is restored to before.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "restore_snapshot_id": {
+          "description": "The snapshot the playlist had before that apply; null when the apply created it, so the undo plan deletes it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remove_count": {
+          "description": "Entries the undo plan removes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "add_count": {
+          "description": "Entries the undo plan re-adds (they get a new added date).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "reorder": {
+          "description": "The undo plan restores the order.",
+          "type": "boolean"
+        },
+        "rename": {
+          "description": "The undo plan restores the name or description.",
+          "type": "boolean"
+        },
+        "restore": {
+          "description": "The undo plan restores a playlist the apply deleted (restored first, before other ops on it).",
+          "type": "boolean"
+        },
+        "delete": {
+          "description": "The undo plan deletes a playlist the apply created or restored.",
+          "type": "boolean"
+        },
+        "later_applies": {
+          "description": "Later applies that changed this playlist too. Ascending.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "skipped_local_uris": {
+          "description": "Local files the playlist lost; they cannot be re-added. In position order of the playlist as it was.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^spotify:local:"
+          }
+        },
+        "kept_local_copy_uris": {
+          "description": "Local files the playlist now holds more copies of than before; Spotify removes every copy of a URI and they cannot be re-added, so the extra copies stay. In position order.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^spotify:local:"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

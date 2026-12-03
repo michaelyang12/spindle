@@ -1,0 +1,305 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:plan.log:2",
+  "title": "spindle plan log",
+  "description": "Recorded plan checks and applies, newest first (--applies keeps only applies). Local; never calls Spotify. Replaces reading plan_log.state, which is internal. See guarantee G7.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:plan.log:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "$ref": "urn:spindle:common:2#/$defs/Meta"
+    },
+    "data": {
+      "$ref": "#/$defs/EntryList"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "EntryList": {
+      "description": "Ordered by id descending (order [\"-id\"]); id is unique.",
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/ListBase"
+        }
+      ],
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/Entry"
+          }
+        },
+        "order": {
+          "const": [
+            "-id"
+          ]
+        }
+      }
+    },
+    "Entry": {
+      "type": "object",
+      "required": [
+        "id",
+        "action",
+        "check_id",
+        "apply_id",
+        "status",
+        "resumable",
+        "resume",
+        "plan_hash",
+        "description",
+        "undoes",
+        "source",
+        "created_at",
+        "finished_at",
+        "expires_at",
+        "progress",
+        "unsure",
+        "error"
+      ],
+      "properties": {
+        "id": {
+          "description": "The check_id or apply_id of this row; checks and applies share one ID space.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "enum": [
+            "check",
+            "apply"
+          ]
+        },
+        "check_id": {
+          "description": "For a check, its own id; for an apply, the check it runs.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "apply_id": {
+          "description": "For an apply, its own id; for a check, the apply that ran it, or null.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "status": {
+          "description": "Applies (G7): running (its process holds sync.lock), interrupted (recorded as running but no process holds the lock), stopped (an error stopped it), superseded (a newer check of the same plan exists, so it can no longer resume), ok. Checks: ok, or superseded when a newer check of the same plan exists (plan apply --check-id then refuses with check_superseded).",
+          "enum": [
+            "running",
+            "interrupted",
+            "stopped",
+            "superseded",
+            "ok"
+          ]
+        },
+        "resumable": {
+          "description": "True exactly for an apply that is interrupted or stopped.",
+          "type": "boolean"
+        },
+        "resume": {
+          "description": "How to resume a resumable apply: plan apply with the recorded absolute path, or - for a plan read from stdin (pipe a plan with the same plan_hash), plus --check-id. Null unless resumable.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/Action"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plan_hash": {
+          "$ref": "urn:spindle:common:2#/$defs/Sha256"
+        },
+        "description": {
+          "description": "The plan's description, or null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "undoes": {
+          "description": "The plan's undoes link (a plan written by undo), or null.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/Undoes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "urn:spindle:common:2#/$defs/PlanSource"
+        },
+        "created_at": {
+          "description": "For a check, checked_at; for an apply, started_at.",
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "finished_at": {
+          "description": "When an apply finished; null for checks and for applies not finished.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "expires_at": {
+          "description": "For a check with no apply, when it is pruned (created_at plus 30 days); null for applies and for checks kept by their apply.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "progress": {
+          "description": "For an apply, steps and Spotify requests done of total; for a check, the planned totals with done 0.",
+          "$ref": "urn:spindle:common:2#/$defs/Progress"
+        },
+        "unsure": {
+          "description": "For a stopped or interrupted apply, whether its last step may have reached Spotify; false otherwise.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why a stopped apply stopped; null otherwise.",
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "code",
+                "message"
+              ],
+              "properties": {
+                "code": {
+                  "$ref": "urn:spindle:common:2#/$defs/ErrorCode"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "check"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "ok",
+                  "superseded"
+                ]
+              },
+              "finished_at": {
+                "type": "null"
+              },
+              "unsure": {
+                "const": false
+              },
+              "error": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "apply_id": {
+                "type": "integer"
+              },
+              "expires_at": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "interrupted",
+                  "stopped"
+                ]
+              },
+              "action": {
+                "const": "apply"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "resumable": {
+                "const": true
+              },
+              "resume": {
+                "$ref": "urn:spindle:common:2#/$defs/Action"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "resumable": {
+                "const": false
+              },
+              "resume": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "ok"
+              },
+              "action": {
+                "const": "apply"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "finished_at": {
+                "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "stopped"
+              },
+              "action": {
+                "const": "apply"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "error": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

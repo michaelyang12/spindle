@@ -1,0 +1,164 @@
+{
+  "schema": "urn:spindle:vocab.change:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.066Z",
+    "freshness": null
+  },
+  "data": {
+    "command": "vocab rename",
+    "action": "renamed",
+    "tag": {
+      "name": "after hours",
+      "kind": "context",
+      "rank": null,
+      "description": "late at night, winding down",
+      "aliases": [],
+      "replaces": [
+        "late night"
+      ],
+      "use_count": 12,
+      "retired_at": null,
+      "replaced_by": null
+    },
+    "old_name": "late night",
+    "old_name_state": "retired",
+    "alias": null,
+    "reason": "clearer",
+    "match": {
+      "query": {
+        "raw": "late night",
+        "type": "tag",
+        "key": "late night",
+        "match_key_version": 2,
+        "interpretations": null
+      },
+      "status": "unique",
+      "top": {
+        "rank": 1,
+        "score": 1.0,
+        "match_type": "exact",
+        "matched_fields": [
+          "name"
+        ],
+        "source": "vocab",
+        "source_rank": null,
+        "retrieved_at": null,
+        "entity": {
+          "type": "tag",
+          "tag": "late night",
+          "kind": "context",
+          "description": "late at night, winding down"
+        }
+      },
+      "tie_break": null,
+      "candidates": {
+        "items": [
+          {
+            "rank": 1,
+            "score": 1.0,
+            "match_type": "exact",
+            "matched_fields": [
+              "name"
+            ],
+            "source": "vocab",
+            "source_rank": null,
+            "retrieved_at": null,
+            "entity": {
+              "type": "tag",
+              "tag": "late night",
+              "kind": "context",
+              "description": "late at night, winding down"
+            }
+          }
+        ],
+        "total": 1,
+        "limit": 3,
+        "offset": 0,
+        "next_offset": null,
+        "order": [
+          "match_rank",
+          "-score",
+          "source",
+          "-saved",
+          "-affinity",
+          "name_key",
+          "source_rank",
+          "id"
+        ]
+      }
+    },
+    "recorded_at": "2026-12-03T15:20:08.000Z",
+    "affected": [
+      {
+        "subject": {
+          "type": "artist",
+          "id": "2mVVjNmdjXZZDvhgQWiakk",
+          "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+          "name": "Khruangbin"
+        },
+        "judgments": [
+          {
+            "id": 120,
+            "op": "remove",
+            "tag": "late night",
+            "cause": "vocab_renamed",
+            "cause_ref": "after hours"
+          },
+          {
+            "id": 121,
+            "op": "add",
+            "tag": "after hours",
+            "cause": "vocab_renamed",
+            "cause_ref": "late night"
+          }
+        ]
+      },
+      {
+        "subject": {
+          "type": "track",
+          "id": "6Xs5zHSAsLkOgbZXyqMMgt",
+          "uri": "spotify:track:6Xs5zHSAsLkOgbZXyqMMgt",
+          "name": "Cirrus",
+          "artists": [
+            {
+              "type": "artist",
+              "id": "0cmWgDlu9CwTgxPhf403hb",
+              "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+              "name": "Bonobo"
+            }
+          ],
+          "album": {
+            "type": "album",
+            "id": "1tGiTJdEnpvXgNOdBGisVZ",
+            "uri": "spotify:album:1tGiTJdEnpvXgNOdBGisVZ",
+            "name": "The North Borders",
+            "year": 2013
+          },
+          "duration_ms": 348000
+        },
+        "judgments": [
+          {
+            "id": 122,
+            "op": "remove",
+            "tag": "late night",
+            "cause": "vocab_renamed",
+            "cause_ref": "after hours"
+          },
+          {
+            "id": 123,
+            "op": "add",
+            "tag": "after hours",
+            "cause": "vocab_renamed",
+            "cause_ref": "late night"
+          }
+        ]
+      }
+    ],
+    "counts": {
+      "affected_count": 2,
+      "judgment_count": 4
+    }
+  }
+}

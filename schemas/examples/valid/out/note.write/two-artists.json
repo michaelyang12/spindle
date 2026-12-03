@@ -1,0 +1,210 @@
+{
+  "schema": "urn:spindle:note.write:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.097Z",
+    "freshness": {
+      "kinds": {
+        "followed_artists": {
+          "read_at": "2026-12-03T09:00:00.000Z",
+          "due_at": "2026-12-03T21:00:00.000Z",
+          "blocked_until": null,
+          "last_error": null
+        }
+      }
+    }
+  },
+  "data": {
+    "text": "Best as a late-night backdrop; avoid mixing with vocal-heavy tracks",
+    "recorded_at": "2026-12-03T15:20:08.000Z",
+    "results": [
+      {
+        "index": 0,
+        "location": {
+          "source": "args",
+          "path": null,
+          "line": null,
+          "column": null,
+          "arg": 0,
+          "pointer": ""
+        },
+        "subject": {
+          "type": "artist",
+          "id": "2mVVjNmdjXZZDvhgQWiakk",
+          "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+          "name": "Khruangbin"
+        },
+        "match": {
+          "query": {
+            "raw": "Khruangbin",
+            "type": "artist",
+            "key": "khruangbin",
+            "match_key_version": 2,
+            "interpretations": null
+          },
+          "status": "unique",
+          "top": {
+            "rank": 1,
+            "score": 1.0,
+            "match_type": "exact",
+            "matched_fields": [
+              "name"
+            ],
+            "source": "library",
+            "source_rank": null,
+            "retrieved_at": null,
+            "entity": {
+              "type": "artist",
+              "id": "2mVVjNmdjXZZDvhgQWiakk",
+              "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+              "name": "Khruangbin",
+              "followed": true,
+              "saved_track_count": 27
+            }
+          },
+          "tie_break": null,
+          "candidates": {
+            "items": [
+              {
+                "rank": 1,
+                "score": 1.0,
+                "match_type": "exact",
+                "matched_fields": [
+                  "name"
+                ],
+                "source": "library",
+                "source_rank": null,
+                "retrieved_at": null,
+                "entity": {
+                  "type": "artist",
+                  "id": "2mVVjNmdjXZZDvhgQWiakk",
+                  "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                  "name": "Khruangbin",
+                  "followed": true,
+                  "saved_track_count": 27
+                }
+              }
+            ],
+            "total": 1,
+            "limit": 10,
+            "offset": 0,
+            "next_offset": null,
+            "order": [
+              "match_rank",
+              "-score",
+              "source",
+              "-saved",
+              "-affinity",
+              "name_key",
+              "source_rank",
+              "id"
+            ]
+          }
+        },
+        "status": "recorded",
+        "note": {
+          "judgment_id": 106,
+          "text": "Best as a late-night backdrop; avoid mixing with vocal-heavy tracks",
+          "created_at": "2026-12-03T15:20:08.000Z"
+        }
+      },
+      {
+        "index": 1,
+        "location": {
+          "source": "args",
+          "path": null,
+          "line": null,
+          "column": null,
+          "arg": 1,
+          "pointer": ""
+        },
+        "subject": {
+          "type": "artist",
+          "id": "0cmWgDlu9CwTgxPhf403hb",
+          "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+          "name": "Bonobo"
+        },
+        "match": {
+          "query": {
+            "raw": "Bonobo",
+            "type": "artist",
+            "key": "bonobo",
+            "match_key_version": 2,
+            "interpretations": null
+          },
+          "status": "unique",
+          "top": {
+            "rank": 1,
+            "score": 1.0,
+            "match_type": "exact",
+            "matched_fields": [
+              "name"
+            ],
+            "source": "library",
+            "source_rank": null,
+            "retrieved_at": null,
+            "entity": {
+              "type": "artist",
+              "id": "0cmWgDlu9CwTgxPhf403hb",
+              "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+              "name": "Bonobo",
+              "followed": true,
+              "saved_track_count": 41
+            }
+          },
+          "tie_break": null,
+          "candidates": {
+            "items": [
+              {
+                "rank": 1,
+                "score": 1.0,
+                "match_type": "exact",
+                "matched_fields": [
+                  "name"
+                ],
+                "source": "library",
+                "source_rank": null,
+                "retrieved_at": null,
+                "entity": {
+                  "type": "artist",
+                  "id": "0cmWgDlu9CwTgxPhf403hb",
+                  "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+                  "name": "Bonobo",
+                  "followed": true,
+                  "saved_track_count": 41
+                }
+              }
+            ],
+            "total": 1,
+            "limit": 10,
+            "offset": 0,
+            "next_offset": null,
+            "order": [
+              "match_rank",
+              "-score",
+              "source",
+              "-saved",
+              "-affinity",
+              "name_key",
+              "source_rank",
+              "id"
+            ]
+          }
+        },
+        "status": "already_noted",
+        "note": {
+          "judgment_id": 88,
+          "text": "Best as a late-night backdrop; avoid mixing with vocal-heavy tracks",
+          "created_at": "2026-11-28T21:04:51.000Z"
+        }
+      }
+    ],
+    "counts": {
+      "subject_count": 2,
+      "recorded_count": 1,
+      "already_noted_count": 1
+    },
+    "warnings": []
+  }
+}

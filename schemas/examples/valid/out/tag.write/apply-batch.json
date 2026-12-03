@@ -1,0 +1,725 @@
+{
+  "schema": "urn:spindle:tag.write:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.212Z",
+    "freshness": {
+      "kinds": {
+        "saved_tracks": {
+          "read_at": "2026-12-03T09:00:00.000Z",
+          "due_at": "2026-12-03T21:00:00.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "followed_artists": {
+          "read_at": "2026-12-03T09:00:00.000Z",
+          "due_at": "2026-12-03T21:00:00.000Z",
+          "blocked_until": null,
+          "last_error": null
+        }
+      }
+    }
+  },
+  "data": {
+    "command": "tag apply",
+    "recorded_at": "2026-12-03T15:20:08.000Z",
+    "results": [
+      {
+        "index": 0,
+        "location": {
+          "source": "file",
+          "path": "/home/u/.local/share/spindle/batches/dinner-tags.jsonl",
+          "line": 1,
+          "column": null,
+          "arg": null,
+          "pointer": "/subject"
+        },
+        "subject": {
+          "type": "track",
+          "id": "2V5VQIpKLaIAuuKfWcl9Sq",
+          "uri": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+          "name": "Friday Morning",
+          "artists": [
+            {
+              "type": "artist",
+              "id": "2mVVjNmdjXZZDvhgQWiakk",
+              "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+              "name": "Khruangbin"
+            }
+          ],
+          "album": {
+            "type": "album",
+            "id": "6mMfpDHrPquBl4D2XhVwFC",
+            "uri": "spotify:album:6mMfpDHrPquBl4D2XhVwFC",
+            "name": "Con Todo El Mundo",
+            "year": 2018
+          },
+          "duration_ms": 245000
+        },
+        "match": {
+          "query": {
+            "raw": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+            "type": "track",
+            "key": "spotify track 2v5vqipklaiauukfwcl9sq",
+            "match_key_version": 2,
+            "interpretations": null
+          },
+          "status": "unique",
+          "top": {
+            "rank": 1,
+            "score": 1.0,
+            "match_type": "id",
+            "matched_fields": [
+              "id"
+            ],
+            "source": "library",
+            "source_rank": null,
+            "retrieved_at": null,
+            "entity": {
+              "type": "track",
+              "id": "2V5VQIpKLaIAuuKfWcl9Sq",
+              "uri": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+              "name": "Friday Morning",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "2mVVjNmdjXZZDvhgQWiakk",
+                  "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                  "name": "Khruangbin"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "6mMfpDHrPquBl4D2XhVwFC",
+                "uri": "spotify:album:6mMfpDHrPquBl4D2XhVwFC",
+                "name": "Con Todo El Mundo",
+                "year": 2018
+              },
+              "duration_ms": 245000,
+              "saved": true,
+              "affinity": 9.412
+            }
+          },
+          "tie_break": null,
+          "candidates": {
+            "items": [
+              {
+                "rank": 1,
+                "score": 1.0,
+                "match_type": "id",
+                "matched_fields": [
+                  "id"
+                ],
+                "source": "library",
+                "source_rank": null,
+                "retrieved_at": null,
+                "entity": {
+                  "type": "track",
+                  "id": "2V5VQIpKLaIAuuKfWcl9Sq",
+                  "uri": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+                  "name": "Friday Morning",
+                  "artists": [
+                    {
+                      "type": "artist",
+                      "id": "2mVVjNmdjXZZDvhgQWiakk",
+                      "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                      "name": "Khruangbin"
+                    }
+                  ],
+                  "album": {
+                    "type": "album",
+                    "id": "6mMfpDHrPquBl4D2XhVwFC",
+                    "uri": "spotify:album:6mMfpDHrPquBl4D2XhVwFC",
+                    "name": "Con Todo El Mundo",
+                    "year": 2018
+                  },
+                  "duration_ms": 245000,
+                  "saved": true,
+                  "affinity": 9.412
+                }
+              }
+            ],
+            "total": 1,
+            "limit": 10,
+            "offset": 0,
+            "next_offset": null,
+            "order": [
+              "match_rank",
+              "-score",
+              "source",
+              "-saved",
+              "-affinity",
+              "name_key",
+              "source_rank",
+              "id"
+            ]
+          }
+        },
+        "status": "recorded",
+        "reason": "downtempo from Con Todo El Mundo; slow tempo, sits in the user's Sunday Slow",
+        "tags": [
+          {
+            "op": "add",
+            "given": "warm",
+            "tag": {
+              "tag": "warm",
+              "kind": "mood"
+            },
+            "match_type": "exact",
+            "location": {
+              "source": "file",
+              "path": "/home/u/.local/share/spindle/batches/dinner-tags.jsonl",
+              "line": 1,
+              "column": null,
+              "arg": null,
+              "pointer": "/add/0"
+            },
+            "status": "recorded",
+            "judgment_id": 101
+          },
+          {
+            "op": "add",
+            "given": "low",
+            "tag": {
+              "tag": "low",
+              "kind": "energy"
+            },
+            "match_type": "exact",
+            "location": {
+              "source": "file",
+              "path": "/home/u/.local/share/spindle/batches/dinner-tags.jsonl",
+              "line": 1,
+              "column": null,
+              "arg": null,
+              "pointer": "/add/1"
+            },
+            "status": "recorded",
+            "judgment_id": 103
+          },
+          {
+            "op": "add",
+            "given": "dinner",
+            "tag": {
+              "tag": "dinner",
+              "kind": "context"
+            },
+            "match_type": "exact",
+            "location": {
+              "source": "file",
+              "path": "/home/u/.local/share/spindle/batches/dinner-tags.jsonl",
+              "line": 1,
+              "column": null,
+              "arg": null,
+              "pointer": "/add/2"
+            },
+            "status": "recorded",
+            "judgment_id": 104
+          },
+          {
+            "op": "remove",
+            "given": "party",
+            "tag": {
+              "tag": "party",
+              "kind": "context"
+            },
+            "match_type": "exact",
+            "location": {
+              "source": "file",
+              "path": "/home/u/.local/share/spindle/batches/dinner-tags.jsonl",
+              "line": 1,
+              "column": null,
+              "arg": null,
+              "pointer": "/remove/0"
+            },
+            "status": "not_tagged",
+            "judgment_id": null
+          }
+        ],
+        "judgments": [
+          {
+            "id": 101,
+            "op": "add",
+            "tag": "warm",
+            "cause": "requested",
+            "cause_ref": null
+          },
+          {
+            "id": 102,
+            "op": "remove",
+            "tag": "mid",
+            "cause": "energy_replaced",
+            "cause_ref": "low"
+          },
+          {
+            "id": 103,
+            "op": "add",
+            "tag": "low",
+            "cause": "requested",
+            "cause_ref": null
+          },
+          {
+            "id": 104,
+            "op": "add",
+            "tag": "dinner",
+            "cause": "requested",
+            "cause_ref": null
+          }
+        ]
+      },
+      {
+        "index": 1,
+        "location": {
+          "source": "file",
+          "path": "/home/u/.local/share/spindle/batches/dinner-tags.jsonl",
+          "line": 2,
+          "column": null,
+          "arg": null,
+          "pointer": "/subject"
+        },
+        "subject": {
+          "type": "artist",
+          "id": "0cmWgDlu9CwTgxPhf403hb",
+          "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+          "name": "Bonobo"
+        },
+        "match": {
+          "query": {
+            "raw": "Bonobo",
+            "type": "artist",
+            "key": "bonobo",
+            "match_key_version": 2,
+            "interpretations": null
+          },
+          "status": "unique",
+          "top": {
+            "rank": 1,
+            "score": 1.0,
+            "match_type": "exact",
+            "matched_fields": [
+              "name"
+            ],
+            "source": "library",
+            "source_rank": null,
+            "retrieved_at": null,
+            "entity": {
+              "type": "artist",
+              "id": "0cmWgDlu9CwTgxPhf403hb",
+              "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+              "name": "Bonobo",
+              "followed": true,
+              "saved_track_count": 41
+            }
+          },
+          "tie_break": null,
+          "candidates": {
+            "items": [
+              {
+                "rank": 1,
+                "score": 1.0,
+                "match_type": "exact",
+                "matched_fields": [
+                  "name"
+                ],
+                "source": "library",
+                "source_rank": null,
+                "retrieved_at": null,
+                "entity": {
+                  "type": "artist",
+                  "id": "0cmWgDlu9CwTgxPhf403hb",
+                  "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+                  "name": "Bonobo",
+                  "followed": true,
+                  "saved_track_count": 41
+                }
+              }
+            ],
+            "total": 1,
+            "limit": 10,
+            "offset": 0,
+            "next_offset": null,
+            "order": [
+              "match_rank",
+              "-score",
+              "source",
+              "-saved",
+              "-affinity",
+              "name_key",
+              "source_rank",
+              "id"
+            ]
+          }
+        },
+        "status": "recorded",
+        "reason": "the user called Bonobo their 'chill evening' artist",
+        "tags": [
+          {
+            "op": "add",
+            "given": "Chill",
+            "tag": {
+              "tag": "calm",
+              "kind": "mood"
+            },
+            "match_type": "alias",
+            "location": {
+              "source": "file",
+              "path": "/home/u/.local/share/spindle/batches/dinner-tags.jsonl",
+              "line": 2,
+              "column": null,
+              "arg": null,
+              "pointer": "/add/0"
+            },
+            "status": "recorded",
+            "judgment_id": 105
+          }
+        ],
+        "judgments": [
+          {
+            "id": 105,
+            "op": "add",
+            "tag": "calm",
+            "cause": "requested",
+            "cause_ref": null
+          }
+        ]
+      },
+      {
+        "index": 2,
+        "location": {
+          "source": "file",
+          "path": "/home/u/.local/share/spindle/batches/dinner-tags.jsonl",
+          "line": 3,
+          "column": null,
+          "arg": null,
+          "pointer": "/subject"
+        },
+        "subject": {
+          "type": "track",
+          "id": "0MjrBFGtrXSAH5dNtjcT4Y",
+          "uri": "spotify:track:0MjrBFGtrXSAH5dNtjcT4Y",
+          "name": "Texas Sun",
+          "artists": [
+            {
+              "type": "artist",
+              "id": "2mVVjNmdjXZZDvhgQWiakk",
+              "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+              "name": "Khruangbin"
+            },
+            {
+              "type": "artist",
+              "id": "3qnGvpP8Yth1AqSBMqON5x",
+              "uri": "spotify:artist:3qnGvpP8Yth1AqSBMqON5x",
+              "name": "Leon Bridges"
+            }
+          ],
+          "album": {
+            "type": "album",
+            "id": "4XbH9GQKpzOFcBMPsr6gqD",
+            "uri": "spotify:album:4XbH9GQKpzOFcBMPsr6gqD",
+            "name": "Texas Sun",
+            "year": 2020
+          },
+          "duration_ms": 252000
+        },
+        "match": {
+          "query": {
+            "raw": "Khruangbin - Texas Sun (feat. Leon Bridges)",
+            "type": "track",
+            "key": "khruangbin texas sun feat leon bridges",
+            "match_key_version": 2,
+            "interpretations": [
+              {
+                "artists": [],
+                "title": "Khruangbin - Texas Sun (feat. Leon Bridges)"
+              },
+              {
+                "artists": [
+                  "Khruangbin"
+                ],
+                "title": "Texas Sun (feat. Leon Bridges)"
+              }
+            ]
+          },
+          "status": "unique",
+          "top": {
+            "rank": 1,
+            "score": 0.9,
+            "match_type": "edition",
+            "matched_fields": [
+              "name",
+              "artists/0"
+            ],
+            "source": "library",
+            "source_rank": null,
+            "retrieved_at": null,
+            "entity": {
+              "type": "track",
+              "id": "0MjrBFGtrXSAH5dNtjcT4Y",
+              "uri": "spotify:track:0MjrBFGtrXSAH5dNtjcT4Y",
+              "name": "Texas Sun",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "2mVVjNmdjXZZDvhgQWiakk",
+                  "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                  "name": "Khruangbin"
+                },
+                {
+                  "type": "artist",
+                  "id": "3qnGvpP8Yth1AqSBMqON5x",
+                  "uri": "spotify:artist:3qnGvpP8Yth1AqSBMqON5x",
+                  "name": "Leon Bridges"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "4XbH9GQKpzOFcBMPsr6gqD",
+                "uri": "spotify:album:4XbH9GQKpzOFcBMPsr6gqD",
+                "name": "Texas Sun",
+                "year": 2020
+              },
+              "duration_ms": 252000,
+              "saved": true,
+              "affinity": 6.205
+            }
+          },
+          "tie_break": null,
+          "candidates": {
+            "items": [
+              {
+                "rank": 1,
+                "score": 0.9,
+                "match_type": "edition",
+                "matched_fields": [
+                  "name",
+                  "artists/0"
+                ],
+                "source": "library",
+                "source_rank": null,
+                "retrieved_at": null,
+                "entity": {
+                  "type": "track",
+                  "id": "0MjrBFGtrXSAH5dNtjcT4Y",
+                  "uri": "spotify:track:0MjrBFGtrXSAH5dNtjcT4Y",
+                  "name": "Texas Sun",
+                  "artists": [
+                    {
+                      "type": "artist",
+                      "id": "2mVVjNmdjXZZDvhgQWiakk",
+                      "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                      "name": "Khruangbin"
+                    },
+                    {
+                      "type": "artist",
+                      "id": "3qnGvpP8Yth1AqSBMqON5x",
+                      "uri": "spotify:artist:3qnGvpP8Yth1AqSBMqON5x",
+                      "name": "Leon Bridges"
+                    }
+                  ],
+                  "album": {
+                    "type": "album",
+                    "id": "4XbH9GQKpzOFcBMPsr6gqD",
+                    "uri": "spotify:album:4XbH9GQKpzOFcBMPsr6gqD",
+                    "name": "Texas Sun",
+                    "year": 2020
+                  },
+                  "duration_ms": 252000,
+                  "saved": true,
+                  "affinity": 6.205
+                }
+              }
+            ],
+            "total": 1,
+            "limit": 10,
+            "offset": 0,
+            "next_offset": null,
+            "order": [
+              "match_rank",
+              "-score",
+              "source",
+              "-saved",
+              "-affinity",
+              "name_key",
+              "source_rank",
+              "id"
+            ]
+          }
+        },
+        "status": "unchanged",
+        "reason": "warm, sunny groove; the user saved it in June",
+        "tags": [
+          {
+            "op": "add",
+            "given": "warm",
+            "tag": {
+              "tag": "warm",
+              "kind": "mood"
+            },
+            "match_type": "exact",
+            "location": {
+              "source": "file",
+              "path": "/home/u/.local/share/spindle/batches/dinner-tags.jsonl",
+              "line": 3,
+              "column": null,
+              "arg": null,
+              "pointer": "/add/0"
+            },
+            "status": "already_tagged",
+            "judgment_id": null
+          }
+        ],
+        "judgments": []
+      }
+    ],
+    "counts": {
+      "subject_count": 3,
+      "judgment_count": 5,
+      "unchanged_count": 2
+    },
+    "warnings": [
+      {
+        "code": "edition_match",
+        "exit_code": null,
+        "severity": "warning",
+        "message": "\"Khruangbin - Texas Sun (feat. Leon Bridges)\" was matched to an edition: Texas Sun by Khruangbin, Leon Bridges",
+        "location": {
+          "source": "file",
+          "path": "/home/u/.local/share/spindle/batches/dinner-tags.jsonl",
+          "line": 3,
+          "column": null,
+          "arg": null,
+          "pointer": "/subject"
+        },
+        "related": [],
+        "phase": "resolve",
+        "value": "track:Khruangbin - Texas Sun (feat. Leon Bridges)",
+        "match": {
+          "query": {
+            "raw": "Khruangbin - Texas Sun (feat. Leon Bridges)",
+            "type": "track",
+            "key": "khruangbin texas sun feat leon bridges",
+            "match_key_version": 2,
+            "interpretations": [
+              {
+                "artists": [],
+                "title": "Khruangbin - Texas Sun (feat. Leon Bridges)"
+              },
+              {
+                "artists": [
+                  "Khruangbin"
+                ],
+                "title": "Texas Sun (feat. Leon Bridges)"
+              }
+            ]
+          },
+          "status": "unique",
+          "top": {
+            "rank": 1,
+            "score": 0.9,
+            "match_type": "edition",
+            "matched_fields": [
+              "name",
+              "artists/0"
+            ],
+            "source": "library",
+            "source_rank": null,
+            "retrieved_at": null,
+            "entity": {
+              "type": "track",
+              "id": "0MjrBFGtrXSAH5dNtjcT4Y",
+              "uri": "spotify:track:0MjrBFGtrXSAH5dNtjcT4Y",
+              "name": "Texas Sun",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "2mVVjNmdjXZZDvhgQWiakk",
+                  "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                  "name": "Khruangbin"
+                },
+                {
+                  "type": "artist",
+                  "id": "3qnGvpP8Yth1AqSBMqON5x",
+                  "uri": "spotify:artist:3qnGvpP8Yth1AqSBMqON5x",
+                  "name": "Leon Bridges"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "4XbH9GQKpzOFcBMPsr6gqD",
+                "uri": "spotify:album:4XbH9GQKpzOFcBMPsr6gqD",
+                "name": "Texas Sun",
+                "year": 2020
+              },
+              "duration_ms": 252000,
+              "saved": true,
+              "affinity": 6.205
+            }
+          },
+          "tie_break": null,
+          "candidates": {
+            "items": [
+              {
+                "rank": 1,
+                "score": 0.9,
+                "match_type": "edition",
+                "matched_fields": [
+                  "name",
+                  "artists/0"
+                ],
+                "source": "library",
+                "source_rank": null,
+                "retrieved_at": null,
+                "entity": {
+                  "type": "track",
+                  "id": "0MjrBFGtrXSAH5dNtjcT4Y",
+                  "uri": "spotify:track:0MjrBFGtrXSAH5dNtjcT4Y",
+                  "name": "Texas Sun",
+                  "artists": [
+                    {
+                      "type": "artist",
+                      "id": "2mVVjNmdjXZZDvhgQWiakk",
+                      "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                      "name": "Khruangbin"
+                    },
+                    {
+                      "type": "artist",
+                      "id": "3qnGvpP8Yth1AqSBMqON5x",
+                      "uri": "spotify:artist:3qnGvpP8Yth1AqSBMqON5x",
+                      "name": "Leon Bridges"
+                    }
+                  ],
+                  "album": {
+                    "type": "album",
+                    "id": "4XbH9GQKpzOFcBMPsr6gqD",
+                    "uri": "spotify:album:4XbH9GQKpzOFcBMPsr6gqD",
+                    "name": "Texas Sun",
+                    "year": 2020
+                  },
+                  "duration_ms": 252000,
+                  "saved": true,
+                  "affinity": 6.205
+                }
+              }
+            ],
+            "total": 1,
+            "limit": 10,
+            "offset": 0,
+            "next_offset": null,
+            "order": [
+              "match_rank",
+              "-score",
+              "source",
+              "-saved",
+              "-affinity",
+              "name_key",
+              "source_rank",
+              "id"
+            ]
+          }
+        },
+        "details": {},
+        "actions": []
+      }
+    ]
+  }
+}

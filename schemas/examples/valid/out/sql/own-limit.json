@@ -1,0 +1,38 @@
+{
+  "schema": "urn:spindle:sql:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "saved_tracks": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        }
+      }
+    }
+  },
+  "data": {
+    "columns": [
+      {"name": "name", "decltype": "TEXT"},
+      {"name": "name", "decltype": "TEXT"},
+      {"name": "ratio", "decltype": null},
+      {"name": "big", "decltype": null},
+      {"name": "bytes", "decltype": null}
+    ],
+    "rows": {
+      "items": [
+        ["Kerala", "Migration", 1.0, {"integer": "9007199254740993"}, {"blob": "AP8="}],
+        ["Cirrus", "The North Borders", 0.5, 42, null]
+      ],
+      "total": 2,
+      "limit": null,
+      "offset": 0,
+      "next_offset": null,
+      "order": []
+    }
+  }
+}

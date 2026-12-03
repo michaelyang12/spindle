@@ -1,0 +1,88 @@
+{
+  "schema": "urn:spindle:top.tags:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "top": {
+          "read_at": "2026-12-02T21:00:06.000Z",
+          "due_at": "2026-12-03T17:00:06.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "artist_details": {"pending": 0, "paused": true}
+      }
+    }
+  },
+  "data": {
+    "range": "medium_term",
+    "captured_at": "2026-12-02T21:00:06.148Z",
+    "top_artist_count": 50,
+    "state": "ok",
+    "tags": {
+      "items": [
+        {
+          "tag": "downtempo",
+          "weight": 2.76,
+          "artist_count": 3,
+          "example_artists": [
+            {
+              "type": "artist",
+              "id": "0cmWgDlu9CwTgxPhf403hb",
+              "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+              "name": "Bonobo"
+            },
+            {
+              "type": "artist",
+              "id": "5oOhM2DFWab8XhSdQiITry",
+              "uri": "spotify:artist:5oOhM2DFWab8XhSdQiITry",
+              "name": "Tycho"
+            },
+            {
+              "type": "artist",
+              "id": "4aEnNH9PuU1HF3TsZTru54",
+              "uri": "spotify:artist:4aEnNH9PuU1HF3TsZTru54",
+              "name": "Caribou"
+            }
+          ],
+          "sources": ["tag"]
+        },
+        {
+          "tag": "psychedelic rock",
+          "weight": 1.0,
+          "artist_count": 1,
+          "example_artists": [
+            {
+              "type": "artist",
+              "id": "2mVVjNmdjXZZDvhgQWiakk",
+              "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+              "name": "Khruangbin"
+            }
+          ],
+          "sources": ["tag"]
+        },
+        {
+          "tag": "trip-hop",
+          "weight": 0.94,
+          "artist_count": 1,
+          "example_artists": [
+            {
+              "type": "artist",
+              "id": "6FXMGgJwohJLUSr5nVlf9X",
+              "uri": "spotify:artist:6FXMGgJwohJLUSr5nVlf9X",
+              "name": "Massive Attack"
+            }
+          ],
+          "sources": ["tag", "spotify"]
+        }
+      ],
+      "total": 11,
+      "limit": 3,
+      "offset": 0,
+      "next_offset": 3,
+      "order": ["-weight", "tag"]
+    }
+  }
+}

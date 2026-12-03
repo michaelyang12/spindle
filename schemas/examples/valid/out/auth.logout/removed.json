@@ -1,0 +1,6 @@
+{
+  "schema": "urn:spindle:auth.logout:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.003Z", "freshness": null},
+  "data": {"removed": true, "token_file": "/home/u/.config/spindle/token.json"}
+}

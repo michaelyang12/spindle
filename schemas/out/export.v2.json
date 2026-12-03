@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:export:2",
+  "title": "spindle export",
+  "description": "The tag vocabulary (retired tags included) and the full judgment history, for review or backup. Local; never calls Spotify. meta.freshness is null: judgments and the vocabulary are spindle's own records, and subject names are informational. data is byte-identical for identical database state; the export time is meta.generated_at. With --output the same document (or its YAML rendering, with identical keys and nulls) goes to the file and stdout carries urn:spindle:export.write:2. Both lists are always complete.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:export:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": {
+      "type": "object",
+      "required": ["vocab", "judgments"],
+      "properties": {
+        "vocab": {
+          "description": "Every vocabulary tag, live and retired. Order: kind (mood, energy, context, genre), rank (energy only), name.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }, { "$ref": "#/$defs/Complete" }],
+          "properties": {
+            "items": { "items": { "$ref": "urn:spindle:common:2#/$defs/VocabTag" } },
+            "order": { "const": ["kind", "rank", "name"] }
+          }
+        },
+        "judgments": {
+          "description": "Every judgment ever recorded, oldest first. Order: id.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }, { "$ref": "#/$defs/Complete" }],
+          "properties": { "items": { "items": { "$ref": "#/$defs/Judgment" } }, "order": { "const": ["id"] } }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Complete": {
+      "description": "A List not governed by --limit or --offset: it always holds every item, so total equals the number of items.",
+      "properties": { "limit": { "const": 0 }, "offset": { "const": 0 }, "next_offset": { "type": "null" } }
+    },
+    "Judgment": {
+      "description": "One judgment as recorded. subject is the entity as stored at export time (names are informational); subject.uri is the reference a tag apply line accepts.",
+      "type": "object",
+      "required": ["id", "created_at", "subject", "op", "tag", "text", "reason", "cause", "cause_ref"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "created_at": { "$ref": "urn:spindle:common:2#/$defs/Timestamp" },
+        "subject": { "$ref": "urn:spindle:common:2#/$defs/Subject" },
+        "op": { "enum": ["add", "remove", "note"] },
+        "tag": {
+          "description": "The tag added or removed; null for notes.",
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "text": { "description": "The note; null for tag judgments.", "type": ["string", "null"], "minLength": 1 },
+        "reason": { "description": "The reason given, unmodified; null for notes.", "type": ["string", "null"] },
+        "cause": { "$ref": "urn:spindle:common:2#/$defs/JudgmentCause" },
+        "cause_ref": {
+          "description": "The tag that replaced, renamed or absorbed this one, or null.",
+          "type": ["string", "null"]
+        }
+      },
+      "additionalProperties": false,
+      "if": { "properties": { "op": { "const": "note" } } },
+      "then": {
+        "properties": {
+          "tag": { "type": "null" },
+          "text": { "type": "string" },
+          "reason": { "type": "null" },
+          "cause": { "const": "requested" },
+          "cause_ref": { "type": "null" }
+        }
+      },
+      "else": {
+        "properties": { "tag": { "type": "string" }, "text": { "type": "null" }, "reason": { "type": "string" } }
+      }
+    }
+  }
+}

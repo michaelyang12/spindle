@@ -1,0 +1,330 @@
+{
+  "description": "plan_hash test vectors (docs/contract/inputs.md). plan_hash = hex SHA-256 of the RFC 8785 canonical form of normalize(plan).",
+  "vectors": [
+    {
+      "name": "base",
+      "plan": {
+        "version": 1,
+        "ops": [
+          {
+            "op": "create",
+            "name": "Thursday Dinner",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+              "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"
+            ]
+          },
+          {
+            "op": "add",
+            "playlist": "37i9dQZF1DXcBWIGoYBM5M",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+            ],
+            "position": 0
+          },
+          {
+            "op": "delete",
+            "playlists": [
+              "5ABHKGoOzxkaa28ttQV9sE"
+            ]
+          }
+        ]
+      },
+      "normalized": {
+        "version": 1,
+        "ops": [
+          {
+            "op": "create",
+            "name": "Thursday Dinner",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+              "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"
+            ]
+          },
+          {
+            "op": "add",
+            "playlist": "37i9dQZF1DXcBWIGoYBM5M",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+            ],
+            "position": 0
+          },
+          {
+            "op": "delete",
+            "playlists": [
+              "5ABHKGoOzxkaa28ttQV9sE"
+            ]
+          }
+        ]
+      },
+      "canonical": "{\"ops\":[{\"name\":\"Thursday Dinner\",\"op\":\"create\",\"tracks\":[\"spotify:track:2V5VQIpKLaIAuuKfWcl9Sq\",\"spotify:track:6Ga9n1uOhK1T1F1oTeNFMw\"]},{\"op\":\"add\",\"playlist\":\"37i9dQZF1DXcBWIGoYBM5M\",\"position\":0,\"tracks\":[\"spotify:track:2V5VQIpKLaIAuuKfWcl9Sq\"]},{\"op\":\"delete\",\"playlists\":[\"5ABHKGoOzxkaa28ttQV9sE\"]}],\"version\":1}",
+      "plan_hash": "25c7f143e6a78a43e841969642eda0ec23323a381824a84c0626e7264518c5e8"
+    },
+    {
+      "name": "descriptions, why and $schema do not count",
+      "plan": {
+        "$schema": "urn:spindle:plan:1",
+        "version": 1,
+        "description": "dinner",
+        "ops": [
+          {
+            "op": "create",
+            "name": "Thursday Dinner",
+            "why": "asked for",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+              {
+                "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+                "why": "opener"
+              }
+            ]
+          },
+          {
+            "op": "add",
+            "playlist": "37i9dQZF1DXcBWIGoYBM5M",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+            ],
+            "position": 0,
+            "why": "x"
+          },
+          {
+            "op": "delete",
+            "playlists": [
+              "5ABHKGoOzxkaa28ttQV9sE"
+            ]
+          }
+        ]
+      },
+      "normalized": {
+        "version": 1,
+        "ops": [
+          {
+            "op": "create",
+            "name": "Thursday Dinner",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+              "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"
+            ]
+          },
+          {
+            "op": "add",
+            "playlist": "37i9dQZF1DXcBWIGoYBM5M",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+            ],
+            "position": 0
+          },
+          {
+            "op": "delete",
+            "playlists": [
+              "5ABHKGoOzxkaa28ttQV9sE"
+            ]
+          }
+        ]
+      },
+      "canonical": "{\"ops\":[{\"name\":\"Thursday Dinner\",\"op\":\"create\",\"tracks\":[\"spotify:track:2V5VQIpKLaIAuuKfWcl9Sq\",\"spotify:track:6Ga9n1uOhK1T1F1oTeNFMw\"]},{\"op\":\"add\",\"playlist\":\"37i9dQZF1DXcBWIGoYBM5M\",\"position\":0,\"tracks\":[\"spotify:track:2V5VQIpKLaIAuuKfWcl9Sq\"]},{\"op\":\"delete\",\"playlists\":[\"5ABHKGoOzxkaa28ttQV9sE\"]}],\"version\":1}",
+      "plan_hash": "25c7f143e6a78a43e841969642eda0ec23323a381824a84c0626e7264518c5e8"
+    },
+    {
+      "name": "URLs, URIs, defaults and the playlist form normalize",
+      "plan": {
+        "ops": [
+          {
+            "op": "create",
+            "name": "Thursday Dinner",
+            "public": false,
+            "description": "",
+            "tracks": [
+              "https://open.spotify.com/track/2V5VQIpKLaIAuuKfWcl9Sq?si=abc",
+              "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"
+            ]
+          },
+          {
+            "op": "add",
+            "playlist": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+            "tracks": [
+              "https://open.spotify.com/intl-de/track/2V5VQIpKLaIAuuKfWcl9Sq"
+            ],
+            "position": 0,
+            "allow_duplicates": false
+          },
+          {
+            "op": "delete",
+            "playlist": "https://open.spotify.com/playlist/5ABHKGoOzxkaa28ttQV9sE"
+          }
+        ]
+      },
+      "normalized": {
+        "version": 1,
+        "ops": [
+          {
+            "op": "create",
+            "name": "Thursday Dinner",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+              "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"
+            ]
+          },
+          {
+            "op": "add",
+            "playlist": "37i9dQZF1DXcBWIGoYBM5M",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+            ],
+            "position": 0
+          },
+          {
+            "op": "delete",
+            "playlists": [
+              "5ABHKGoOzxkaa28ttQV9sE"
+            ]
+          }
+        ]
+      },
+      "canonical": "{\"ops\":[{\"name\":\"Thursday Dinner\",\"op\":\"create\",\"tracks\":[\"spotify:track:2V5VQIpKLaIAuuKfWcl9Sq\",\"spotify:track:6Ga9n1uOhK1T1F1oTeNFMw\"]},{\"op\":\"add\",\"playlist\":\"37i9dQZF1DXcBWIGoYBM5M\",\"position\":0,\"tracks\":[\"spotify:track:2V5VQIpKLaIAuuKfWcl9Sq\"]},{\"op\":\"delete\",\"playlists\":[\"5ABHKGoOzxkaa28ttQV9sE\"]}],\"version\":1}",
+      "plan_hash": "25c7f143e6a78a43e841969642eda0ec23323a381824a84c0626e7264518c5e8"
+    },
+    {
+      "name": "track order changes the hash",
+      "plan": {
+        "version": 1,
+        "ops": [
+          {
+            "op": "create",
+            "name": "Thursday Dinner",
+            "tracks": [
+              "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+            ]
+          },
+          {
+            "op": "add",
+            "playlist": "37i9dQZF1DXcBWIGoYBM5M",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+            ],
+            "position": 0
+          },
+          {
+            "op": "delete",
+            "playlists": [
+              "5ABHKGoOzxkaa28ttQV9sE"
+            ]
+          }
+        ]
+      },
+      "normalized": {
+        "version": 1,
+        "ops": [
+          {
+            "op": "create",
+            "name": "Thursday Dinner",
+            "tracks": [
+              "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+            ]
+          },
+          {
+            "op": "add",
+            "playlist": "37i9dQZF1DXcBWIGoYBM5M",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+            ],
+            "position": 0
+          },
+          {
+            "op": "delete",
+            "playlists": [
+              "5ABHKGoOzxkaa28ttQV9sE"
+            ]
+          }
+        ]
+      },
+      "canonical": "{\"ops\":[{\"name\":\"Thursday Dinner\",\"op\":\"create\",\"tracks\":[\"spotify:track:6Ga9n1uOhK1T1F1oTeNFMw\",\"spotify:track:2V5VQIpKLaIAuuKfWcl9Sq\"]},{\"op\":\"add\",\"playlist\":\"37i9dQZF1DXcBWIGoYBM5M\",\"position\":0,\"tracks\":[\"spotify:track:2V5VQIpKLaIAuuKfWcl9Sq\"]},{\"op\":\"delete\",\"playlists\":[\"5ABHKGoOzxkaa28ttQV9sE\"]}],\"version\":1}",
+      "plan_hash": "cc92bc6e7bda9c99b0095c80f4c328c2bd4e7e58f9490bde14de6f85d226d773"
+    },
+    {
+      "name": "names are not resolved; case counts",
+      "plan": {
+        "version": 1,
+        "ops": [
+          {
+            "op": "create",
+            "name": "thursday dinner",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+              "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"
+            ]
+          },
+          {
+            "op": "add",
+            "playlist": "37i9dQZF1DXcBWIGoYBM5M",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+            ],
+            "position": 0
+          },
+          {
+            "op": "delete",
+            "playlists": [
+              "5ABHKGoOzxkaa28ttQV9sE"
+            ]
+          }
+        ]
+      },
+      "normalized": {
+        "version": 1,
+        "ops": [
+          {
+            "op": "create",
+            "name": "thursday dinner",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+              "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"
+            ]
+          },
+          {
+            "op": "add",
+            "playlist": "37i9dQZF1DXcBWIGoYBM5M",
+            "tracks": [
+              "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+            ],
+            "position": 0
+          },
+          {
+            "op": "delete",
+            "playlists": [
+              "5ABHKGoOzxkaa28ttQV9sE"
+            ]
+          }
+        ]
+      },
+      "canonical": "{\"ops\":[{\"name\":\"thursday dinner\",\"op\":\"create\",\"tracks\":[\"spotify:track:2V5VQIpKLaIAuuKfWcl9Sq\",\"spotify:track:6Ga9n1uOhK1T1F1oTeNFMw\"]},{\"op\":\"add\",\"playlist\":\"37i9dQZF1DXcBWIGoYBM5M\",\"position\":0,\"tracks\":[\"spotify:track:2V5VQIpKLaIAuuKfWcl9Sq\"]},{\"op\":\"delete\",\"playlists\":[\"5ABHKGoOzxkaa28ttQV9sE\"]}],\"version\":1}",
+      "plan_hash": "7ccc03b9670154c58eeadf55443731372b2a4a9edba2a34d9a18a5409d78ccfd"
+    },
+    {
+      "name": "non-ASCII names hash as UTF-8",
+      "plan": {
+        "version": 1,
+        "ops": [
+          {
+            "op": "create",
+            "name": "Sigur Rós – Kvöld"
+          }
+        ]
+      },
+      "normalized": {
+        "version": 1,
+        "ops": [
+          {
+            "op": "create",
+            "name": "Sigur Rós – Kvöld"
+          }
+        ]
+      },
+      "canonical": "{\"ops\":[{\"name\":\"Sigur Rós – Kvöld\",\"op\":\"create\"}],\"version\":1}",
+      "plan_hash": "2359b5f0ccff6481c69b4cce8640fdd4040a862db974330794f29f81c87ec853"
+    }
+  ]
+}

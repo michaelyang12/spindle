@@ -1,0 +1,543 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:sync:2",
+  "title": "spindle sync",
+  "description": "One sync run (guarantee G5). Exit 0 only when outcome is complete, or none with skip.reason locked under --skip-if-locked. Any other run fails, and this same data is the error's partial ({\"schema\": \"urn:spindle:sync:2\", \"data\": ...}). Because partial carries no meta, the run's freshness is in data.freshness and meta.freshness is null.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:sync:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/Meta"
+        }
+      ],
+      "properties": {
+        "freshness": {
+          "type": "null"
+        }
+      }
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "outcome",
+        "skip",
+        "started_at",
+        "duration_ms",
+        "steps",
+        "artist_lookups",
+        "warnings",
+        "requests",
+        "waits",
+        "freshness",
+        "backup",
+        "backups_removed"
+      ],
+      "properties": {
+        "outcome": {
+          "description": "complete: every requested step ok or skipped as not_due. none: no step ok (and not complete), or the run was skipped. partial: otherwise.",
+          "$ref": "urn:spindle:common:2#/$defs/SyncOutcome"
+        },
+        "skip": {
+          "description": "Set when the whole run was skipped before any step (sync --skip-if-locked while another process holds sync.lock); null otherwise.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunSkip"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started_at": {
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp",
+          "x-volatile": true
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "x-volatile": true
+        },
+        "steps": {
+          "description": "Every requested step, in step order (plays, library, playlists, top), each exactly once. Empty only when skip is set.",
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/SyncStepResult"
+          }
+        },
+        "artist_lookups": {
+          "description": "Artist lookups (GET /artists/{id}, catalog bucket) run inside every step and share one per-run cap; totals for the run. Null when no step ran.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtistLookups"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warnings": {
+          "description": "Warnings of the run, ordered by step order then by when they occurred. They never change outcome or the exit code.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SyncWarning"
+          }
+        },
+        "requests": {
+          "description": "Every HTTP attempt this run sent, by bucket. Sums the steps' requests.",
+          "$ref": "urn:spindle:common:2#/$defs/RequestCounts",
+          "x-volatile": true
+        },
+        "waits": {
+          "description": "In-process waits the Spotify client made (a short Retry-After, or a back-off between retries of a 5xx or network error), ordered by at. Complete: sync takes no --limit.",
+          "type": "array",
+          "x-volatile": true,
+          "items": {
+            "$ref": "#/$defs/Wait"
+          }
+        },
+        "freshness": {
+          "description": "Every data kind, as the run left it (G1). Here rather than in meta so that it survives in error.partial.",
+          "$ref": "urn:spindle:common:2#/$defs/FreshnessAllKinds"
+        },
+        "backup": {
+          "description": "The backup this run made (--backup); null when --backup was not given or today's backup already existed.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/Backup"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "backups_removed": {
+          "description": "Older backups this run deleted to keep the newest 7, oldest first.",
+          "type": "array",
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "skip": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "skip"
+            ]
+          },
+          "then": {
+            "properties": {
+              "outcome": {
+                "const": "none"
+              },
+              "steps": {
+                "maxItems": 0
+              },
+              "artist_lookups": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "steps": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "complete"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "steps": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "status": {
+                          "const": "ok"
+                        }
+                      }
+                    },
+                    {
+                      "properties": {
+                        "status": {
+                          "const": "skipped"
+                        },
+                        "skip": {
+                          "properties": {
+                            "reason": {
+                              "const": "not_due"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "none"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "steps": {
+                "items": {
+                  "not": {
+                    "properties": {
+                      "status": {
+                        "const": "ok"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "partial"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "steps": {
+                "allOf": [
+                  {
+                    "contains": {
+                      "properties": {
+                        "status": {
+                          "const": "ok"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "contains": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "status": {
+                              "const": "error"
+                            }
+                          }
+                        },
+                        {
+                          "properties": {
+                            "status": {
+                              "const": "skipped"
+                            },
+                            "skip": {
+                              "properties": {
+                                "reason": {
+                                  "not": {
+                                    "const": "not_due"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RunSkip": {
+      "type": "object",
+      "required": [
+        "reason",
+        "holder"
+      ],
+      "properties": {
+        "reason": {
+          "enum": [
+            "locked"
+          ],
+          "x-open-enum": true
+        },
+        "holder": {
+          "description": "The process holding sync.lock, or null when the lock file could not be read.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/LockHolder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ArtistLookups": {
+      "type": "object",
+      "required": [
+        "cap",
+        "looked_up_count",
+        "failed_count",
+        "pending_count",
+        "paused",
+        "paused_reason"
+      ],
+      "properties": {
+        "cap": {
+          "description": "The per-run cap (--artist-lookups; 0 disables lookups).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "looked_up_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed_count": {
+          "description": "Lookups Spotify refused for that one artist (400, 403, 5xx); retried on a later run.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending_count": {
+          "description": "Artists still waiting for a lookup after the run.",
+          "$ref": "urn:spindle:common:2#/$defs/CountOrNull"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "paused_reason": {
+          "description": "catalog_backed_off: a catalog back-off recorded earlier; catalog_quota_exceeded: a catalog quota hit during this run (warning artist_lookups_paused); no_genres: Spotify returns no genres to this app, so lookups wait for --artist-lookups.",
+          "x-open-enum": true,
+          "enum": [
+            "catalog_backed_off",
+            "catalog_quota_exceeded",
+            "no_genres",
+            null
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "paused": {
+            "const": false
+          }
+        },
+        "required": [
+          "paused"
+        ]
+      },
+      "then": {
+        "properties": {
+          "paused_reason": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "paused_reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "SyncWarning": {
+      "properties": {
+        "code": {
+          "enum": [
+            "artist_lookups_paused",
+            "plays_maybe_missed"
+          ]
+        },
+        "location": {
+          "type": "null"
+        },
+        "phase": {
+          "type": "null"
+        },
+        "match": {
+          "type": "null"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/Warning"
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "artist_lookups_paused"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "type": "object",
+                "required": [
+                  "step",
+                  "until"
+                ],
+                "properties": {
+                  "step": {
+                    "$ref": "urn:spindle:common:2#/$defs/SyncStep"
+                  },
+                  "until": {
+                    "description": "The catalog back-off's end.",
+                    "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "plays_maybe_missed"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "description": "Spotify returns only the last 50 plays; plays between after and before may be missing.",
+                "type": "object",
+                "required": [
+                  "step",
+                  "after",
+                  "before"
+                ],
+                "properties": {
+                  "step": {
+                    "const": "plays"
+                  },
+                  "after": {
+                    "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+                  },
+                  "before": {
+                    "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Wait": {
+      "type": "object",
+      "required": [
+        "at",
+        "step",
+        "bucket",
+        "cause",
+        "http_status",
+        "wait_ms"
+      ],
+      "properties": {
+        "at": {
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "step": {
+          "$ref": "urn:spindle:common:2#/$defs/SyncStep"
+        },
+        "bucket": {
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/Bucket"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cause": {
+          "enum": [
+            "rate_limited",
+            "spotify_unavailable"
+          ]
+        },
+        "http_status": {
+          "description": "The status that caused the wait; null for a network error.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wait_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

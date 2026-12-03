@@ -1,0 +1,168 @@
+{
+  "schema": "urn:spindle:tag.ls:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "plays": {
+          "read_at": "2026-12-03T15:00:04.000Z",
+          "due_at": "2026-12-03T15:00:04.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "newest_item_at": "2026-12-03T14:41:52.318Z"
+        },
+        "saved_tracks": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "saved_albums": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "followed_artists": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "playlists": {
+          "read_at": "2026-12-03T09:00:05.000Z",
+          "due_at": "2026-12-03T21:00:05.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T09:00:05.000Z",
+          "oldest_item_read_at": "2026-12-02T21:00:07.000Z"
+        },
+        "top": {
+          "read_at": "2026-12-02T21:00:06.000Z",
+          "due_at": "2026-12-03T17:00:06.000Z",
+          "blocked_until": null,
+          "last_error": null
+        }
+      }
+    }
+  },
+  "data": {
+    "items": [
+      {
+        "subject": {
+          "type": "track",
+          "id": "2V5VQIpKLaIAuuKfWcl9Sq",
+          "uri": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+          "name": "Texas Sun",
+          "artists": [
+            {
+              "type": "artist",
+              "id": "2mVVjNmdjXZZDvhgQWiakk",
+              "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+              "name": "Khruangbin"
+            },
+            {
+              "type": "artist",
+              "id": "3qnGvpP8Yth1AqSBMqON5x",
+              "uri": "spotify:artist:3qnGvpP8Yth1AqSBMqON5x",
+              "name": "Leon Bridges"
+            }
+          ],
+          "album": {
+            "type": "album",
+            "id": "wuaSAJIoaGHtLwGQ47sRB7",
+            "uri": "spotify:album:wuaSAJIoaGHtLwGQ47sRB7",
+            "name": "Texas Sun",
+            "year": 2020
+          },
+          "duration_ms": 252293
+        },
+        "tags": [
+          {"tag": "warm", "kind": "mood"},
+          {"tag": "low", "kind": "energy"},
+          {"tag": "dinner", "kind": "context"}
+        ],
+        "affinity": {
+          "score": 9.41,
+          "max": 24,
+          "components": {
+            "saved": 3,
+            "playlists": 2,
+            "saved_album": 0,
+            "followed_artist": 0,
+            "top_short": 2,
+            "top_medium": 0,
+            "top_long": 0,
+            "plays": 2.41
+          }
+        },
+        "last_judgment_id": 127
+      },
+      {
+        "subject": {
+          "type": "track",
+          "id": "6Ga9n1uOhK1T1F1oTeNFMw",
+          "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+          "name": "Maria También",
+          "artists": [
+            {
+              "type": "artist",
+              "id": "2mVVjNmdjXZZDvhgQWiakk",
+              "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+              "name": "Khruangbin"
+            }
+          ],
+          "album": {
+            "type": "album",
+            "id": "h9lRJBZHZSX8fP2PmXT2S0",
+            "uri": "spotify:album:h9lRJBZHZSX8fP2PmXT2S0",
+            "name": "Con Todo El Mundo",
+            "year": 2018
+          },
+          "duration_ms": 191306
+        },
+        "tags": [
+          {"tag": "warm", "kind": "mood"},
+          {"tag": "mid", "kind": "energy"},
+          {"tag": "dinner", "kind": "context"}
+        ],
+        "affinity": {
+          "score": 5.233,
+          "max": 24,
+          "components": {
+            "saved": 3,
+            "playlists": 1,
+            "saved_album": 0,
+            "followed_artist": 0,
+            "top_short": 0,
+            "top_medium": 0.36,
+            "top_long": 0,
+            "plays": 0.873
+          }
+        },
+        "last_judgment_id": 112
+      },
+      {
+        "subject": {
+          "type": "playlist",
+          "id": "V30bWUZWkKcmW7KmqkxwQm",
+          "uri": "spotify:playlist:V30bWUZWkKcmW7KmqkxwQm",
+          "name": "Thursday Dinner",
+          "managed": true,
+          "track_count": 18,
+          "public": false
+        },
+        "tags": [{"tag": "dinner", "kind": "context"}],
+        "affinity": null,
+        "last_judgment_id": 125
+      }
+    ],
+    "total": 3,
+    "limit": 20,
+    "offset": 0,
+    "next_offset": null,
+    "order": ["-affinity", "-last_judgment_id"]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": "urn:spindle:help:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.001Z", "freshness": null},
+  "data": {
+    "topic": "plan apply",
+    "media_type": "text/plain",
+    "text": "Apply a checked plan to Spotify\n\nUsage:\n  spindle plan apply <file|-> [flags]\n\nFlags:\n      --check-id int    apply exactly this check (from plan check)\n      --force           call Spotify even if it recently asked spindle to back off\n      --resend-create   when resuming, send again a create whose outcome is unknown\n"
+  }
+}

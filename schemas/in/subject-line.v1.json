@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:subject-line:1",
+  "title": "spindle subject reference, format 1",
+  "description": "A subject: a string in the subject grammar (Spotify URI or URL, or type:ref), {uri}, or {type, id}. One per line for tag add -, tag rm - and note -; also the subject of a tag apply line. See docs/contract/matching.md.",
+  "oneOf": [
+    { "type": "string", "minLength": 1, "pattern": "\\S" },
+    {
+      "type": "object",
+      "required": ["uri"],
+      "properties": {
+        "version": { "const": 1 },
+        "uri": { "type": "string", "pattern": "^(spotify:(track|artist|album|playlist):[0-9A-Za-z]+|https://open\\.spotify\\.com/(intl-[a-z-]+/)?(track|artist|album|playlist)/[0-9A-Za-z]+([?#].*)?)$" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "id"],
+      "properties": {
+        "version": { "const": 1 },
+        "type": { "enum": ["track", "artist", "album", "playlist"] },
+        "id": { "type": "string", "pattern": "^[0-9A-Za-z]+$" }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

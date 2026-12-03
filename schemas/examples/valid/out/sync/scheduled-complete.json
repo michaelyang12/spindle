@@ -1,0 +1,173 @@
+{
+  "schema": "urn:spindle:sync:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:00:01.000Z",
+    "generated_at": "2026-12-03T15:00:04.316Z",
+    "freshness": null
+  },
+  "data": {
+    "outcome": "complete",
+    "skip": null,
+    "started_at": "2026-12-03T15:00:01.000Z",
+    "duration_ms": 3302,
+    "steps": [
+      {
+        "step": "plays",
+        "status": "ok",
+        "skip": null,
+        "error": null,
+        "counts": {
+          "stored_count": 18342,
+          "added_count": 7
+        },
+        "requests": {
+          "sent": 4,
+          "by_bucket": {
+            "plays": 1,
+            "catalog": 3
+          }
+        },
+        "duration_ms": 1204,
+        "finished_at": "2026-12-03T15:00:02.204Z"
+      },
+      {
+        "step": "library",
+        "status": "ok",
+        "skip": null,
+        "error": null,
+        "counts": {
+          "saved_tracks": {
+            "total_count": 2214,
+            "added_count": 2,
+            "removed_count": 0
+          },
+          "saved_albums": {
+            "total_count": 186,
+            "added_count": 0,
+            "removed_count": 0
+          },
+          "followed_artists": {
+            "total_count": 94,
+            "removed_count": 1
+          }
+        },
+        "requests": {
+          "sent": 5,
+          "by_bucket": {
+            "library": 3,
+            "catalog": 2
+          }
+        },
+        "duration_ms": 2098,
+        "finished_at": "2026-12-03T15:00:04.302Z"
+      },
+      {
+        "step": "playlists",
+        "status": "skipped",
+        "skip": {
+          "reason": "not_due",
+          "code": null,
+          "due_at": "2026-12-03T21:00:00.000Z",
+          "backoff": null,
+          "stopped_by": null
+        },
+        "error": null,
+        "counts": null,
+        "requests": null,
+        "duration_ms": null,
+        "finished_at": null
+      },
+      {
+        "step": "top",
+        "status": "skipped",
+        "skip": {
+          "reason": "not_due",
+          "code": null,
+          "due_at": "2026-12-04T05:00:00.000Z",
+          "backoff": null,
+          "stopped_by": null
+        },
+        "error": null,
+        "counts": null,
+        "requests": null,
+        "duration_ms": null,
+        "finished_at": null
+      }
+    ],
+    "artist_lookups": {
+      "cap": 100,
+      "looked_up_count": 5,
+      "failed_count": 0,
+      "pending_count": 0,
+      "paused": false,
+      "paused_reason": null
+    },
+    "warnings": [],
+    "requests": {
+      "sent": 9,
+      "by_bucket": {
+        "plays": 1,
+        "library": 3,
+        "catalog": 5
+      }
+    },
+    "waits": [],
+    "freshness": {
+      "kinds": {
+        "plays": {
+          "read_at": "2026-12-03T15:00:02.204Z",
+          "due_at": "2026-12-03T15:00:02.204Z",
+          "blocked_until": null,
+          "last_error": null,
+          "newest_item_at": "2026-12-03T14:52:40.000Z"
+        },
+        "saved_tracks": {
+          "read_at": "2026-12-03T15:00:04.302Z",
+          "due_at": "2026-12-04T03:00:04.302Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "saved_albums": {
+          "read_at": "2026-12-03T15:00:04.302Z",
+          "due_at": "2026-12-04T03:00:04.302Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "followed_artists": {
+          "read_at": "2026-12-03T15:00:04.302Z",
+          "due_at": "2026-12-04T03:00:04.302Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "playlists": {
+          "read_at": "2026-12-03T09:00:00.000Z",
+          "due_at": "2026-12-03T21:00:00.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T09:00:00.000Z",
+          "oldest_item_read_at": "2026-12-02T21:00:00.000Z"
+        },
+        "top": {
+          "read_at": "2026-12-03T09:00:00.000Z",
+          "due_at": "2026-12-04T05:00:00.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "artist_details": {
+          "pending": 0,
+          "paused": false
+        }
+      }
+    },
+    "backup": {
+      "path": "/home/u/.local/share/spindle/backups/spindle-2026-12-03.db",
+      "date": "2026-12-03",
+      "made_at": "2026-12-03T15:00:04.310Z",
+      "bytes": 48213504
+    },
+    "backups_removed": [
+      "/home/u/.local/share/spindle/backups/spindle-2026-11-26.db"
+    ]
+  }
+}

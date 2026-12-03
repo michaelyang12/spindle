@@ -1,0 +1,853 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:contract:2",
+  "title": "spindle contract (the manifest)",
+  "description": "The machine-readable contract of the running binary: invocation grammar, every command with its effects (G3), schemas, codes, the exit-code table, the quota model, the sync policy, retry defaults and the environment. Local; needs no database. docs/contract/commands.md is its prose form; a test checks that they agree.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:contract:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/Meta"
+        }
+      ],
+      "properties": {
+        "freshness": {
+          "type": "null"
+        }
+      }
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "contract",
+        "invocation",
+        "commands",
+        "schemas",
+        "error_codes",
+        "exit_codes",
+        "quota_model",
+        "sync_policy",
+        "retry_defaults",
+        "match_key_version",
+        "input_formats",
+        "env"
+      ],
+      "properties": {
+        "contract": {
+          "description": "Equal to the document's contract; repeated so that data stands alone when saved.",
+          "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+        },
+        "invocation": {
+          "$ref": "#/$defs/Invocation"
+        },
+        "commands": {
+          "description": "Every runnable command, ordered by path (its words joined by spaces, byte order). Groups that only hold subcommands are not listed. Complete: the manifest is never paged.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Command"
+          }
+        },
+        "schemas": {
+          "description": "Every embedded schema, ordered by urn.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SchemaEntry"
+          }
+        },
+        "error_codes": {
+          "description": "Every error and problem code, ordered by code.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ErrorCodeEntry"
+          }
+        },
+        "exit_codes": {
+          "description": "The exit-code table, ordered by exit_code.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExitCodeEntry"
+          }
+        },
+        "quota_model": {
+          "$ref": "#/$defs/QuotaModel"
+        },
+        "sync_policy": {
+          "$ref": "urn:spindle:common:2#/$defs/SyncPolicy"
+        },
+        "retry_defaults": {
+          "$ref": "#/$defs/RetryDefaults"
+        },
+        "match_key_version": {
+          "const": 2
+        },
+        "input_formats": {
+          "description": "Every input format, ordered by name.",
+          "type": "array",
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/InputFormat"
+          }
+        },
+        "env": {
+          "description": "Every environment variable spindle reads, ordered by name.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EnvVar"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Invocation": {
+      "type": "object",
+      "required": [
+        "synopsis",
+        "command_path_first",
+        "end_of_flags",
+        "stdin",
+        "bool_true_values",
+        "bool_false_values",
+        "json_flag",
+        "paging"
+      ],
+      "properties": {
+        "synopsis": {
+          "type": "string"
+        },
+        "command_path_first": {
+          "description": "A flag before the end of the command path is a usage error.",
+          "const": true
+        },
+        "end_of_flags": {
+          "const": "--"
+        },
+        "stdin": {
+          "description": "Stands for stdin wherever an argument names an input file or list.",
+          "const": "-"
+        },
+        "bool_true_values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bool_false_values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "json_flag": {
+          "const": "--json"
+        },
+        "paging": {
+          "type": "object",
+          "required": [
+            "limit_flag",
+            "offset_flag",
+            "no_cap"
+          ],
+          "properties": {
+            "limit_flag": {
+              "const": "--limit"
+            },
+            "offset_flag": {
+              "const": "--offset"
+            },
+            "no_cap": {
+              "description": "The --limit value meaning no cap.",
+              "const": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Command": {
+      "type": "object",
+      "required": [
+        "path",
+        "summary",
+        "args",
+        "flags",
+        "effects",
+        "input_schemas",
+        "output_schemas",
+        "json_exempt",
+        "error_codes"
+      ],
+      "properties": {
+        "path": {
+          "description": "The command path: the words that must come first.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z-]*$"
+          }
+        },
+        "summary": {
+          "type": "string"
+        },
+        "args": {
+          "description": "Positional arguments, in order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Arg"
+          }
+        },
+        "flags": {
+          "description": "Every flag the command accepts, --json included, ordered by name.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Flag"
+          }
+        },
+        "effects": {
+          "$ref": "#/$defs/Effects"
+        },
+        "input_schemas": {
+          "description": "Schemas of the files or streams the command reads, sorted.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^urn:spindle:[a-z-]+:[0-9]+$"
+          }
+        },
+        "output_schemas": {
+          "description": "Every result schema the command can emit, sorted ([] only when json_exempt). Errors are always urn:spindle:error:2.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^urn:spindle:[a-z.-]+:2$"
+          }
+        },
+        "json_exempt": {
+          "description": "True only for completion, which prints a shell script whatever --json says.",
+          "type": "boolean"
+        },
+        "error_codes": {
+          "description": "Every code the command can fail with, the common ones included, sorted.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/ErrorCode"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "json_exempt": {
+            "const": true
+          }
+        },
+        "required": [
+          "json_exempt"
+        ]
+      },
+      "then": {
+        "properties": {
+          "output_schemas": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "output_schemas": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "Arg": {
+      "type": "object",
+      "required": [
+        "name",
+        "required",
+        "variadic",
+        "accepts_stdin",
+        "value_type"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z_]*$"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "variadic": {
+          "type": "boolean"
+        },
+        "accepts_stdin": {
+          "description": "Whether - reads the value from stdin.",
+          "type": "boolean"
+        },
+        "value_type": {
+          "x-open-enum": true,
+          "enum": [
+            "string",
+            "integer",
+            "path",
+            "subject",
+            "playlist",
+            "tag",
+            "query",
+            "sql",
+            "shell",
+            "topic",
+            "key",
+            "value",
+            "choice"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Flag": {
+      "type": "object",
+      "required": [
+        "name",
+        "shorthand",
+        "value_type",
+        "choices",
+        "default",
+        "override",
+        "requires_confirmation",
+        "description"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^--[a-z][a-z-]*$"
+        },
+        "shorthand": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-[a-zA-Z]$"
+        },
+        "value_type": {
+          "x-open-enum": true,
+          "enum": [
+            "bool",
+            "integer",
+            "string",
+            "string_list",
+            "path",
+            "timestamp",
+            "duration"
+          ]
+        },
+        "choices": {
+          "description": "The values a choice flag accepts (--only: the sync steps), or null for any value of its type.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "default": {
+          "type": [
+            "string",
+            "integer",
+            "boolean",
+            "null"
+          ]
+        },
+        "override": {
+          "description": "Overrides a safety check (--force, --overwrite, --resend-create).",
+          "type": "boolean"
+        },
+        "requires_confirmation": {
+          "description": "An agent needs the person's OK before passing it.",
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "override": {
+            "const": true
+          }
+        },
+        "required": [
+          "override"
+        ]
+      },
+      "then": {
+        "properties": {
+          "requires_confirmation": {
+            "const": true
+          }
+        }
+      }
+    },
+    "Effects": {
+      "description": "What the command may do (G3).",
+      "type": "object",
+      "required": [
+        "spotify",
+        "db",
+        "lock",
+        "reads_kinds",
+        "idempotency",
+        "requires_confirmation",
+        "user_only"
+      ],
+      "properties": {
+        "spotify": {
+          "type": "object",
+          "required": [
+            "calls",
+            "buckets",
+            "gated_by_backoffs"
+          ],
+          "properties": {
+            "calls": {
+              "enum": [
+                "none",
+                "read",
+                "write"
+              ]
+            },
+            "buckets": {
+              "description": "Every bucket the command may spend, in Bucket enum order, with the condition.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "bucket",
+                  "when"
+                ],
+                "properties": {
+                  "bucket": {
+                    "$ref": "urn:spindle:common:2#/$defs/Bucket"
+                  },
+                  "when": {
+                    "description": "always, or the condition under which it is spent (prose).",
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "gated_by_backoffs": {
+              "description": "A back-off in force refuses the command (backed_off) unless --force.",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "calls": {
+                "const": "none"
+              }
+            },
+            "required": [
+              "calls"
+            ]
+          },
+          "then": {
+            "properties": {
+              "buckets": {
+                "maxItems": 0
+              },
+              "gated_by_backoffs": {
+                "const": false
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "buckets": {
+                "minItems": 1
+              },
+              "gated_by_backoffs": {
+                "const": true
+              }
+            }
+          }
+        },
+        "db": {
+          "type": "object",
+          "required": [
+            "access",
+            "must_exist",
+            "creates",
+            "migrates"
+          ],
+          "properties": {
+            "access": {
+              "enum": [
+                "none",
+                "read",
+                "write"
+              ]
+            },
+            "must_exist": {
+              "description": "Without a database the command fails with no_database (G9).",
+              "type": "boolean"
+            },
+            "creates": {
+              "type": "boolean"
+            },
+            "migrates": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "lock": {
+          "description": "The lock the command holds while it runs (G6).",
+          "enum": [
+            "sync",
+            "token",
+            null
+          ]
+        },
+        "reads_kinds": {
+          "description": "The data kinds it reads, in DataKind order; meta.freshness lists these.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/DataKind"
+          }
+        },
+        "idempotency": {
+          "description": "Every class that applies, in this order: read_only, repeatable, replay, resumable, append (plan apply is replay and resumable).",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "read_only",
+              "repeatable",
+              "replay",
+              "resumable",
+              "append"
+            ]
+          }
+        },
+        "requires_confirmation": {
+          "description": "An agent needs the person's OK before running it.",
+          "type": "boolean"
+        },
+        "user_only": {
+          "description": "Only the person can run it (auth login opens a browser).",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "user_only": {
+            "const": true
+          }
+        },
+        "required": [
+          "user_only"
+        ]
+      },
+      "then": {
+        "properties": {
+          "requires_confirmation": {
+            "const": true
+          }
+        }
+      }
+    },
+    "SchemaKind": {
+      "enum": [
+        "output",
+        "input",
+        "common"
+      ]
+    },
+    "SchemaEntry": {
+      "type": "object",
+      "required": [
+        "name",
+        "urn",
+        "kind"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z.-]*$"
+        },
+        "urn": {
+          "type": "string",
+          "pattern": "^urn:spindle:[a-z][a-z.-]*:[0-9]+$"
+        },
+        "kind": {
+          "$ref": "#/$defs/SchemaKind"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ExitClass": {
+      "enum": [
+        "success",
+        "internal",
+        "usage",
+        "not_found",
+        "auth_config",
+        "conflict",
+        "version_skew",
+        "unsupported",
+        "retry_later",
+        "interrupted"
+      ]
+    },
+    "ErrorCodeEntry": {
+      "type": "object",
+      "required": [
+        "code",
+        "exit_code",
+        "class"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "urn:spindle:common:2#/$defs/ErrorCode"
+        },
+        "exit_code": {
+          "enum": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            69,
+            75,
+            130
+          ]
+        },
+        "class": {
+          "$ref": "#/$defs/ExitClass"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/CodeExit"
+        }
+      ]
+    },
+    "ExitCodeEntry": {
+      "type": "object",
+      "required": [
+        "exit_code",
+        "class",
+        "description",
+        "codes"
+      ],
+      "properties": {
+        "exit_code": {
+          "enum": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            69,
+            75,
+            130
+          ]
+        },
+        "class": {
+          "$ref": "#/$defs/ExitClass"
+        },
+        "description": {
+          "type": "string"
+        },
+        "codes": {
+          "description": "The codes that exit with it, sorted; [] for 0.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/ErrorCode"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "QuotaModel": {
+      "description": "spindle's own model of Spotify's quota (G3). Spotify publishes neither its groups nor the remaining quota.",
+      "type": "object",
+      "required": [
+        "version",
+        "window",
+        "window_promised",
+        "remaining_known",
+        "requests_counted",
+        "buckets"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "window": {
+          "description": "How the quota window behaves, as observed.",
+          "enum": [
+            "rolling_24h"
+          ],
+          "x-open-enum": true
+        },
+        "window_promised": {
+          "const": false
+        },
+        "remaining_known": {
+          "const": false
+        },
+        "requests_counted": {
+          "description": "What a reported request count counts.",
+          "const": "every_attempt"
+        },
+        "buckets": {
+          "description": "Every bucket, in Bucket enum order.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "bucket",
+              "endpoints",
+              "quota_scope"
+            ],
+            "properties": {
+              "bucket": {
+                "$ref": "urn:spindle:common:2#/$defs/Bucket"
+              },
+              "endpoints": {
+                "description": "Web API paths, a trailing ... for a prefix.",
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^/"
+                }
+              },
+              "quota_scope": {
+                "description": "What a quota error here holds back: its bucket, or every bucket (account).",
+                "enum": [
+                  "bucket",
+                  "all"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RetryDefaults": {
+      "type": "object",
+      "required": [
+        "rate_limit_seconds",
+        "quota_seconds",
+        "poll_seconds",
+        "sync_lock_wait_ms",
+        "token_lock_wait_ms",
+        "busy_timeout_ms",
+        "max_in_process_wait_seconds"
+      ],
+      "properties": {
+        "rate_limit_seconds": {
+          "description": "Back-off after a 429 without Retry-After.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "quota_seconds": {
+          "description": "Back-off after a QUOTA_EXCEEDED 429 without Retry-After.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "poll_seconds": {
+          "description": "not_before offset for heuristic retries (locks, busy, stale reads, pending creates).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "sync_lock_wait_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "token_lock_wait_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "busy_timeout_ms": {
+          "description": "SQLite busy timeout before busy.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_in_process_wait_seconds": {
+          "description": "The longest Retry-After the client waits out in process; a longer one records a back-off and fails.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "EnvVar": {
+      "type": "object",
+      "required": [
+        "name",
+        "affects",
+        "description"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        },
+        "affects": {
+          "description": "What it changes: config keys (client_id), paths as named in spindle config (database, sync_log), or text_color.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,83 @@
+{
+  "schema": "urn:spindle:contract.schema:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.002Z",
+    "freshness": null
+  },
+  "data": {
+    "name": "help",
+    "urn": "urn:spindle:help:2",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:spindle:help:2",
+      "title": "spindle help [topic], <command> --help",
+      "description": "Help text as data. Local. An unknown topic fails with unknown_help_topic (exit 2); a command group run without a subcommand is a usage error, not help.",
+      "type": "object",
+      "required": [
+        "schema",
+        "contract",
+        "meta",
+        "data"
+      ],
+      "properties": {
+        "schema": {
+          "const": "urn:spindle:help:2"
+        },
+        "contract": {
+          "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+        },
+        "meta": {
+          "allOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/Meta"
+            }
+          ],
+          "properties": {
+            "freshness": {
+              "type": "null"
+            }
+          }
+        },
+        "data": {
+          "$ref": "#/$defs/Data"
+        }
+      },
+      "additionalProperties": false,
+      "$defs": {
+        "Data": {
+          "type": "object",
+          "required": [
+            "topic",
+            "media_type",
+            "text"
+          ],
+          "properties": {
+            "topic": {
+              "description": "A help topic (agents, skill), or a command path joined by spaces (plan apply) for a command's help; null for spindle help and spindle --help.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-z][a-z-]*( [a-z][a-z-]*)*$"
+            },
+            "media_type": {
+              "description": "text/markdown for documents (agents, skill); text/plain for command help, which includes the invocation grammar.",
+              "x-open-enum": true,
+              "enum": [
+                "text/markdown",
+                "text/plain"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,344 @@
+{
+  "schema": "urn:spindle:sync.status:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:30:00.000Z",
+    "generated_at": "2026-12-03T15:30:00.187Z",
+    "freshness": {
+      "kinds": {
+        "plays": {
+          "read_at": "2026-12-03T15:20:08.611Z",
+          "due_at": "2026-12-03T15:20:08.611Z",
+          "blocked_until": null,
+          "last_error": null,
+          "newest_item_at": "2026-12-03T15:11:52.000Z"
+        },
+        "saved_tracks": {
+          "read_at": "2026-12-02T21:00:03.000Z",
+          "due_at": "2026-12-03T09:00:03.000Z",
+          "blocked_until": "2026-12-03T17:20:09.000Z",
+          "last_error": "quota_exceeded"
+        },
+        "saved_albums": {
+          "read_at": "2026-12-02T21:00:03.000Z",
+          "due_at": "2026-12-03T09:00:03.000Z",
+          "blocked_until": "2026-12-03T17:20:09.000Z",
+          "last_error": "quota_exceeded"
+        },
+        "followed_artists": {
+          "read_at": "2026-12-02T21:00:03.000Z",
+          "due_at": "2026-12-03T09:00:03.000Z",
+          "blocked_until": "2026-12-03T17:20:09.000Z",
+          "last_error": "quota_exceeded"
+        },
+        "playlists": {
+          "read_at": "2026-12-03T15:20:21.240Z",
+          "due_at": "2026-12-04T03:20:21.240Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T15:20:21.240Z",
+          "oldest_item_read_at": "2026-12-01T18:02:44.000Z"
+        },
+        "top": {
+          "read_at": "2026-12-02T09:00:12.000Z",
+          "due_at": "2026-12-03T05:00:12.000Z",
+          "blocked_until": "2026-12-03T16:05:00.000Z",
+          "last_error": "quota_exceeded"
+        },
+        "artist_details": {
+          "pending": 212,
+          "paused": true
+        }
+      }
+    }
+  },
+  "data": {
+    "account": {
+      "user_id": "31l7xq2kd5mzv4hbnq3wyr6tpefa",
+      "display_name": "Mira"
+    },
+    "steps": [
+      {
+        "step": "plays",
+        "last_run": {
+          "step": "plays",
+          "status": "ok",
+          "skip": null,
+          "error": null,
+          "counts": {
+            "stored_count": 18349,
+            "added_count": 50
+          },
+          "requests": {
+            "sent": 1,
+            "by_bucket": {
+              "plays": 1
+            }
+          },
+          "duration_ms": 611,
+          "finished_at": "2026-12-03T15:20:08.611Z"
+        }
+      },
+      {
+        "step": "library",
+        "last_run": {
+          "step": "library",
+          "status": "error",
+          "skip": null,
+          "error": {
+            "code": "quota_exceeded",
+            "exit_code": 75,
+            "message": "Spotify reports the library quota used up; not calling it for that until 2026-12-03 17:20 (local time)",
+            "retry": {
+              "not_before": "2026-12-03T17:20:09.000Z",
+              "retry_after_seconds": 7200,
+              "scope": "bucket",
+              "bucket": "library",
+              "cause": "quota_exceeded",
+              "source": "header"
+            }
+          },
+          "counts": {
+            "saved_tracks": {
+              "total_count": null,
+              "added_count": 0,
+              "removed_count": null
+            },
+            "saved_albums": {
+              "total_count": null,
+              "added_count": null,
+              "removed_count": null
+            },
+            "followed_artists": {
+              "total_count": null,
+              "removed_count": null
+            }
+          },
+          "requests": {
+            "sent": 2,
+            "by_bucket": {
+              "library": 2
+            }
+          },
+          "duration_ms": 1389,
+          "finished_at": "2026-12-03T15:20:10.000Z"
+        }
+      },
+      {
+        "step": "playlists",
+        "last_run": {
+          "step": "playlists",
+          "status": "ok",
+          "skip": null,
+          "error": null,
+          "counts": {
+            "total_count": 41,
+            "updated_count": 3,
+            "removed_count": 0,
+            "failed_count": 1
+          },
+          "requests": {
+            "sent": 11,
+            "by_bucket": {
+              "playlists": 7,
+              "catalog": 4
+            }
+          },
+          "duration_ms": 11240,
+          "finished_at": "2026-12-03T15:20:21.240Z"
+        }
+      },
+      {
+        "step": "top",
+        "last_run": {
+          "step": "top",
+          "status": "skipped",
+          "skip": {
+            "reason": "backed_off",
+            "code": "backed_off",
+            "due_at": null,
+            "backoff": {
+              "scope": "bucket",
+              "bucket": "top",
+              "cause": "quota_exceeded",
+              "until": "2026-12-03T16:05:00.000Z",
+              "recorded_at": "2026-12-03T14:05:00.000Z",
+              "retry_after_seconds": 7200,
+              "source": "header",
+              "blocks": {
+                "steps": [
+                  "top"
+                ],
+                "commands": [
+                  "sync"
+                ]
+              }
+            },
+            "stopped_by": null
+          },
+          "error": null,
+          "counts": null,
+          "requests": null,
+          "duration_ms": null,
+          "finished_at": null
+        }
+      }
+    ],
+    "last_attempt": {
+      "at": "2026-12-03T15:20:08.000Z",
+      "outcome": "partial",
+      "error_code": "quota_exceeded"
+    },
+    "backoffs": [
+      {
+        "scope": "bucket",
+        "bucket": "library",
+        "cause": "quota_exceeded",
+        "until": "2026-12-03T17:20:09.000Z",
+        "recorded_at": "2026-12-03T15:20:09.000Z",
+        "retry_after_seconds": 7200,
+        "source": "header",
+        "blocks": {
+          "steps": [
+            "library"
+          ],
+          "commands": [
+            "plan apply",
+            "sync"
+          ]
+        }
+      },
+      {
+        "scope": "bucket",
+        "bucket": "top",
+        "cause": "quota_exceeded",
+        "until": "2026-12-03T16:05:00.000Z",
+        "recorded_at": "2026-12-03T14:05:00.000Z",
+        "retry_after_seconds": 7200,
+        "source": "header",
+        "blocks": {
+          "steps": [
+            "top"
+          ],
+          "commands": [
+            "sync"
+          ]
+        }
+      },
+      {
+        "scope": "bucket",
+        "bucket": "catalog",
+        "cause": "quota_exceeded",
+        "until": "2026-12-03T16:20:21.000Z",
+        "recorded_at": "2026-12-03T15:20:21.000Z",
+        "retry_after_seconds": 3600,
+        "source": "default",
+        "blocks": {
+          "steps": [],
+          "commands": [
+            "plan check",
+            "resolve",
+            "sync"
+          ]
+        }
+      }
+    ],
+    "lock": {
+      "held": false,
+      "holder": null
+    },
+    "policy": {
+      "steps": [
+        {
+          "step": "plays",
+          "min_interval_seconds": 0,
+          "reads_kinds": [
+            "plays"
+          ],
+          "buckets": [
+            "plays",
+            "catalog"
+          ]
+        },
+        {
+          "step": "library",
+          "min_interval_seconds": 43200,
+          "reads_kinds": [
+            "saved_tracks",
+            "saved_albums",
+            "followed_artists"
+          ],
+          "buckets": [
+            "library",
+            "catalog"
+          ]
+        },
+        {
+          "step": "playlists",
+          "min_interval_seconds": 43200,
+          "reads_kinds": [
+            "playlists"
+          ],
+          "buckets": [
+            "playlists",
+            "account",
+            "catalog"
+          ]
+        },
+        {
+          "step": "top",
+          "min_interval_seconds": 72000,
+          "reads_kinds": [
+            "top"
+          ],
+          "buckets": [
+            "top",
+            "catalog"
+          ]
+        }
+      ],
+      "artist_lookups_per_run": 100
+    },
+    "schedule": {
+      "platform": "darwin",
+      "mechanism": "launchd",
+      "supported": true,
+      "installed": true,
+      "loaded": true,
+      "interval_seconds": 3600,
+      "last_run": {
+        "state": "not running",
+        "run_count": 212,
+        "last_exit_code": 0
+      },
+      "log_path": "/Users/mira/.local/share/spindle/sync.log"
+    },
+    "database": {
+      "path": "/Users/mira/.local/share/spindle/spindle.db",
+      "bytes": 48238592,
+      "schema_version": 11,
+      "supported_version": 11
+    },
+    "backups": [
+      {
+        "path": "/Users/mira/.local/share/spindle/backups/spindle-2026-12-03.db",
+        "date": "2026-12-03",
+        "made_at": "2026-12-03T00:00:04.310Z",
+        "bytes": 48213504
+      },
+      {
+        "path": "/Users/mira/.local/share/spindle/backups/spindle-2026-12-02.db",
+        "date": "2026-12-02",
+        "made_at": "2026-12-02T00:00:03.902Z",
+        "bytes": 48189440
+      }
+    ],
+    "play_gaps": [
+      {
+        "after": "2026-12-02T22:14:03.000Z",
+        "before": "2026-12-03T09:41:17.000Z",
+        "detected_at": "2026-12-03T15:20:08.000Z"
+      }
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema": "urn:spindle:auth.status:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.391Z", "freshness": null},
+  "data": {
+    "logged_in": true,
+    "token_file": "/home/u/.config/spindle/token.json",
+    "scopes": ["playlist-modify-private", "playlist-modify-public", "playlist-read-collaborative", "playlist-read-private",
+               "user-follow-read", "user-library-read", "user-read-recently-played", "user-top-read"],
+    "missing_scopes": ["user-library-modify"],
+    "access_token_expires_at": "2026-12-03T16:20:08.315Z",
+    "refreshable": true,
+    "account": {"status": "ok", "skip_reason": null, "user_id": "31l7xq2kd5mzv4hbnq3wyr6tpefa", "display_name": "Mira", "error": null}
+  }
+}

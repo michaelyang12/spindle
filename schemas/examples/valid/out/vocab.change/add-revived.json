@@ -1,0 +1,35 @@
+{
+  "schema": "urn:spindle:vocab.change:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.029Z",
+    "freshness": null
+  },
+  "data": {
+    "command": "vocab add",
+    "action": "revived",
+    "tag": {
+      "name": "bittersweet",
+      "kind": "mood",
+      "rank": null,
+      "description": "happy and sad at once",
+      "aliases": [],
+      "replaces": [],
+      "use_count": 0,
+      "retired_at": null,
+      "replaced_by": null
+    },
+    "old_name": null,
+    "old_name_state": null,
+    "alias": null,
+    "reason": null,
+    "match": null,
+    "recorded_at": null,
+    "affected": [],
+    "counts": {
+      "affected_count": 0,
+      "judgment_count": 0
+    }
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:show.artist:2",
+  "title": "spindle show artist",
+  "description": "One library artist with genres, follow state, library counts, judgments and the artist's tracks stored locally. Local; never calls Spotify. --limit (default 20) and --offset page data.tracks; tags and notes are always complete.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:show.artist:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": { "$ref": "#/$defs/ArtistDetail" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Complete": {
+      "description": "A List not governed by --limit or --offset: it always holds every item, so total equals the number of items.",
+      "properties": { "limit": { "const": 0 }, "offset": { "const": 0 }, "next_offset": { "type": "null" } }
+    },
+    "ArtistDetail": {
+      "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ArtistRef" }],
+      "required": [
+        "genres",
+        "followed",
+        "fetched_at",
+        "saved_track_count",
+        "saved_album_count",
+        "tags",
+        "notes",
+        "tracks"
+      ],
+      "properties": {
+        "genres": {
+          "description": "Spotify's genres for the artist, in Spotify's order; [] in development mode. Genre tags the user recorded are in tags.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "followed": { "type": "boolean" },
+        "fetched_at": {
+          "description": "When spindle last read the full artist object from Spotify; null when not yet looked up.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "saved_track_count": { "description": "Liked songs crediting the artist.", "type": "integer", "minimum": 0 },
+        "saved_album_count": { "description": "Saved albums crediting the artist.", "type": "integer", "minimum": 0 },
+        "tags": {
+          "description": "The artist's current tags, at most one per vocabulary tag. Ordered by kind (mood, energy, context, genre), then tag.",
+          "type": "array",
+          "items": { "$ref": "urn:spindle:common:2#/$defs/TagEntry" }
+        },
+        "notes": {
+          "description": "Every note on the artist, newest first. Order: -judgment_id.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }, { "$ref": "#/$defs/Complete" }],
+          "properties": {
+            "items": { "items": { "$ref": "urn:spindle:common:2#/$defs/NoteEntry" } },
+            "order": { "const": ["-judgment_id"] }
+          }
+        },
+        "tracks": {
+          "description": "Tracks stored locally that credit the artist. Order: -saved_at (liked songs first, newest first; tracks not liked last), name_key, id.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "$ref": "#/$defs/ArtistTrack" } },
+            "order": { "const": ["-saved_at", "name_key", "id"] }
+          }
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "ArtistTrack": {
+      "type": "object",
+      "required": ["track", "saved_at"],
+      "properties": {
+        "track": { "$ref": "urn:spindle:common:2#/$defs/TrackRefClosed" },
+        "saved_at": { "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

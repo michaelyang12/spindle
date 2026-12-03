@@ -1,0 +1,23 @@
+{
+  "schema": "urn:spindle:config:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.004Z", "freshness": null},
+  "data": {
+    "keys": {
+      "client_id": {"key": "client_id", "type": "string", "description": "Client ID of your Spotify developer app", "env": "SPINDLE_CLIENT_ID",
+                    "value": "9c0b6f2e4d8a41f7b3e5a1c2d4f6e8a0", "source": "env", "file_value": "5d7e1a3c9b2f4e6a8c0d2b4f6a8e1c3d",
+                    "default": null, "secret": false, "redacted": false},
+      "redirect_port": {"key": "redirect_port", "type": "integer", "description": "Port for the login callback http://127.0.0.1:<port>/callback (default 8765)", "env": "SPINDLE_REDIRECT_PORT",
+                        "value": 8765, "source": "default", "file_value": null, "default": 8765, "secret": false, "redacted": false}
+    },
+    "paths": {
+      "config_file": "/home/u/.config/spindle/config.json",
+      "token_file": "/home/u/.config/spindle/token.json",
+      "token_lock": "/home/u/.config/spindle/token.json.lock",
+      "database": "/home/u/.local/share/spindle/spindle.db",
+      "backups_dir": "/home/u/.local/share/spindle/backups",
+      "sync_log": "/home/u/.local/share/spindle/sync.log",
+      "sync_lock": "/home/u/.local/share/spindle/sync.lock"
+    }
+  }
+}

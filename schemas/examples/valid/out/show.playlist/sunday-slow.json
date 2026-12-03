@@ -1,0 +1,108 @@
+{
+  "schema": "urn:spindle:show.playlist:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "playlists": {
+          "read_at": "2026-12-03T09:00:05.000Z",
+          "due_at": "2026-12-03T21:00:05.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T09:00:05.000Z",
+          "oldest_item_read_at": "2026-12-02T21:00:07.000Z"
+        }
+      }
+    }
+  },
+  "data": {
+    "type": "playlist",
+    "id": "6aWdjOr3Bf3yLeNhHnXmV1",
+    "uri": "spotify:playlist:6aWdjOr3Bf3yLeNhHnXmV1",
+    "name": "Sunday Slow",
+    "managed": true,
+    "track_count": 42,
+    "public": false,
+    "description": "slow and warm, for Sunday mornings",
+    "owner_id": "mya.ng",
+    "collaborative": false,
+    "created_by_spindle": false,
+    "snapshot_id": "AAAAGQnbS2Zp0dB4mP0f8zS1kmhQn3Xc",
+    "fetched_at": "2026-12-02T21:00:07.000Z",
+    "removed_at": null,
+    "tags": [
+      {
+        "tag": "sunday",
+        "kind": "context",
+        "tagged_at": "2026-11-21T09:00:12.000Z",
+        "reason": "the user built it for Sunday mornings",
+        "judgment_id": 124
+      }
+    ],
+    "notes": {"items": [], "total": 0, "limit": 0, "offset": 0, "next_offset": null, "order": ["-judgment_id"]},
+    "entries": {
+      "items": [
+        {
+          "position": 0,
+          "kind": "track",
+          "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+          "track": {
+            "type": "track",
+            "id": "6Ga9n1uOhK1T1F1oTeNFMw",
+            "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+            "name": "Maria También",
+            "artists": [
+              {
+                "type": "artist",
+                "id": "2mVVjNmdjXZZDvhgQWiakk",
+                "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                "name": "Khruangbin"
+              }
+            ],
+            "album": {
+              "type": "album",
+              "id": "h9lRJBZHZSX8fP2PmXT2S0",
+              "uri": "spotify:album:h9lRJBZHZSX8fP2PmXT2S0",
+              "name": "Con Todo El Mundo",
+              "year": 2018
+            },
+            "duration_ms": 191306
+          },
+          "name": "Maria También",
+          "added_at": "2026-11-21T09:01:30.000Z"
+        },
+        {
+          "position": 1,
+          "kind": "local",
+          "uri": "spotify:local:Nils+Frahm:Spaces:Says:528",
+          "track": null,
+          "name": "Says",
+          "added_at": null
+        },
+        {
+          "position": 2,
+          "kind": "episode",
+          "uri": "spotify:episode:bg6OsYS5BVTAlFNAbQZikU",
+          "track": null,
+          "name": "Ambient hour, part 3",
+          "added_at": "2026-11-21T09:01:30.000Z"
+        },
+        {
+          "position": 3,
+          "kind": "unavailable",
+          "uri": null,
+          "track": null,
+          "name": null,
+          "added_at": "2021-03-14T10:00:00.000Z"
+        }
+      ],
+      "total": 42,
+      "limit": 4,
+      "offset": 0,
+      "next_offset": 4,
+      "order": ["position"]
+    }
+  }
+}

@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:playlist.manage:2",
+  "title": "spindle playlist manage, playlist unmanage",
+  "description": "Opts playlists in to (manage) or out of (unmanage) plan changes. Local; never calls Spotify. Each argument is looked up among the user's own playlists (matching.md); a failed lookup refuses the whole command with problems and changes nothing.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:playlist.manage:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "$ref": "urn:spindle:common:2#/$defs/Meta"
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "command",
+        "managed",
+        "results",
+        "counts"
+      ],
+      "properties": {
+        "command": {
+          "enum": [
+            "playlist manage",
+            "playlist unmanage"
+          ]
+        },
+        "managed": {
+          "description": "The state requested: true for manage, false for unmanage.",
+          "type": "boolean"
+        },
+        "results": {
+          "description": "Complete array, not a List: a write's record cannot be paged. One entry per distinct playlist, in argument order (index ascending).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Result"
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": [
+            "playlist_count",
+            "changed_count"
+          ],
+          "properties": {
+            "playlist_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "changed_count": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "command": {
+            "const": "playlist manage"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "managed": {
+            "const": true
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "managed": {
+            "const": false
+          }
+        }
+      }
+    },
+    "Result": {
+      "type": "object",
+      "required": [
+        "index",
+        "location",
+        "playlist",
+        "match",
+        "changed",
+        "collaborative"
+      ],
+      "properties": {
+        "index": {
+          "description": "0-based argument position; a playlist given twice is reported once, at its first index.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "location": {
+          "$ref": "urn:spindle:common:2#/$defs/Location"
+        },
+        "playlist": {
+          "description": "The playlist after the change (managed equals data.managed).",
+          "$ref": "urn:spindle:common:2#/$defs/PlaylistRefClosed"
+        },
+        "match": {
+          "$ref": "urn:spindle:common:2#/$defs/UniqueMatch"
+        },
+        "changed": {
+          "description": "False when it already was in the requested state.",
+          "type": "boolean"
+        },
+        "collaborative": {
+          "description": "Others can change it too; plan apply refuses if it changed since plan check.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,99 @@
+{
+  "schema": "urn:spindle:vocab.change:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.031Z",
+    "freshness": null
+  },
+  "data": {
+    "command": "vocab alias",
+    "action": "alias_added",
+    "tag": {
+      "name": "funk",
+      "kind": "genre",
+      "rank": null,
+      "description": null,
+      "aliases": [
+        "groovy"
+      ],
+      "replaces": [],
+      "use_count": 19,
+      "retired_at": null,
+      "replaced_by": null
+    },
+    "old_name": null,
+    "old_name_state": null,
+    "alias": "groovy",
+    "reason": null,
+    "match": {
+      "query": {
+        "raw": "funk",
+        "type": "tag",
+        "key": "funk",
+        "match_key_version": 2,
+        "interpretations": null
+      },
+      "status": "unique",
+      "top": {
+        "rank": 1,
+        "score": 1.0,
+        "match_type": "exact",
+        "matched_fields": [
+          "name"
+        ],
+        "source": "vocab",
+        "source_rank": null,
+        "retrieved_at": null,
+        "entity": {
+          "type": "tag",
+          "tag": "funk",
+          "kind": "genre",
+          "description": null
+        }
+      },
+      "tie_break": null,
+      "candidates": {
+        "items": [
+          {
+            "rank": 1,
+            "score": 1.0,
+            "match_type": "exact",
+            "matched_fields": [
+              "name"
+            ],
+            "source": "vocab",
+            "source_rank": null,
+            "retrieved_at": null,
+            "entity": {
+              "type": "tag",
+              "tag": "funk",
+              "kind": "genre",
+              "description": null
+            }
+          }
+        ],
+        "total": 1,
+        "limit": 3,
+        "offset": 0,
+        "next_offset": null,
+        "order": [
+          "match_rank",
+          "-score",
+          "source",
+          "-saved",
+          "-affinity",
+          "name_key",
+          "source_rank",
+          "id"
+        ]
+      }
+    },
+    "recorded_at": null,
+    "affected": [],
+    "counts": {
+      "affected_count": 0,
+      "judgment_count": 0
+    }
+  }
+}

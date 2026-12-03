@@ -1,0 +1,16 @@
+{
+  "schema": "urn:spindle:auth.status:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.522Z", "freshness": null},
+  "data": {
+    "logged_in": true,
+    "token_file": "/home/u/.config/spindle/token.json",
+    "scopes": ["playlist-modify-private", "playlist-modify-public", "playlist-read-collaborative", "playlist-read-private",
+               "user-follow-read", "user-library-modify", "user-library-read", "user-read-recently-played", "user-top-read"],
+    "missing_scopes": [],
+    "access_token_expires_at": "2026-12-01T08:02:11.000Z",
+    "refreshable": true,
+    "account": {"status": "error", "skip_reason": null, "user_id": null, "display_name": null,
+                "error": {"code": "auth_required", "exit_code": 4, "message": "Spotify no longer accepts the saved login (invalid_grant); log in again", "retry": null}}
+  }
+}

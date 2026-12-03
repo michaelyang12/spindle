@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:migrate:2",
+  "title": "spindle migrate",
+  "description": "Applies the migrations a database older than the binary needs, under sync.lock. Local: never calls Spotify. Repeatable: an up-to-date database exits 0 with outcome up_to_date. It never creates a database (only sync does): with none it exits 0 with outcome no_database. A newer database fails with db_schema_newer.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:migrate:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": {
+      "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/Meta" }],
+      "properties": { "freshness": { "type": "null" } }
+    },
+    "data": { "$ref": "#/$defs/Data" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": ["outcome", "path", "from_version", "to_version", "supported_version", "applied"],
+      "properties": {
+        "outcome": { "enum": ["migrated", "up_to_date", "no_database"] },
+        "path": { "$ref": "urn:spindle:common:2#/$defs/AbsolutePath" },
+        "from_version": { "description": "The schema version before; null when there is no database.", "type": ["integer", "null"], "minimum": 0 },
+        "to_version": { "description": "The schema version after; null when there is no database.", "type": ["integer", "null"], "minimum": 0 },
+        "supported_version": { "type": "integer", "minimum": 1 },
+        "applied": {
+          "description": "The migrations applied, in the order applied (ascending version). Complete: at most one per shipped migration.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["version", "name"],
+            "properties": {
+              "version": { "type": "integer", "minimum": 1 },
+              "name": { "description": "The migration file's name without its number and extension (0010_drop_lastfm.sql: drop_lastfm).", "type": "string", "pattern": "^[a-z0-9_]+$" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "outcome": { "const": "migrated" } }, "required": ["outcome"] },
+          "then": { "properties": { "from_version": { "type": "integer" }, "to_version": { "type": "integer" }, "applied": { "minItems": 1 } } }
+        },
+        {
+          "if": { "properties": { "outcome": { "const": "up_to_date" } }, "required": ["outcome"] },
+          "then": { "properties": { "from_version": { "type": "integer" }, "to_version": { "type": "integer" }, "applied": { "maxItems": 0 } } }
+        },
+        {
+          "if": { "properties": { "outcome": { "const": "no_database" } }, "required": ["outcome"] },
+          "then": { "properties": { "from_version": { "type": "null" }, "to_version": { "type": "null" }, "applied": { "maxItems": 0 } } }
+        }
+      ]
+    }
+  }
+}

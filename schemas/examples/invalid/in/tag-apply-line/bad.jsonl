@@ -1,0 +1,7 @@
+{"subject": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq", "reason": "no changes"}
+{"subject": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq", "add": [], "remove": [], "reason": "empty changes"}
+{"subject": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq", "add": ["warm"]}
+{"subject": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq", "add": ["warm"], "reason": "  "}
+{"subject": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq", "add": ["warm"], "reason": "x", "tags": ["typo key"]}
+{"subject": {"uri": "spotify:show:2V5VQIpKLaIAuuKfWcl9Sq"}, "add": ["warm"], "reason": "x"}
+{"subject": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq", "add": ["warm", "warm"], "reason": "dup"}

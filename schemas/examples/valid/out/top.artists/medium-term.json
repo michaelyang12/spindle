@@ -1,0 +1,86 @@
+{
+  "schema": "urn:spindle:top.artists:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "top": {
+          "read_at": "2026-12-02T21:00:06.000Z",
+          "due_at": "2026-12-03T17:00:06.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "artist_details": {"pending": 0, "paused": true}
+      }
+    }
+  },
+  "data": {
+    "range": "medium_term",
+    "captured_at": "2026-12-02T21:00:06.148Z",
+    "previous_captured_at": "2026-11-25T21:00:05.903Z",
+    "state": "ok",
+    "artists": {
+      "items": [
+        {
+          "rank": 1,
+          "artist": {
+            "type": "artist",
+            "id": "2mVVjNmdjXZZDvhgQWiakk",
+            "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+            "name": "Khruangbin"
+          },
+          "genres": ["psychedelic rock", "funk"],
+          "genre_source": "tag",
+          "previous_rank": 2,
+          "movement": "up"
+        },
+        {
+          "rank": 2,
+          "artist": {
+            "type": "artist",
+            "id": "0cmWgDlu9CwTgxPhf403hb",
+            "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+            "name": "Bonobo"
+          },
+          "genres": ["downtempo", "electronic"],
+          "genre_source": "tag",
+          "previous_rank": 1,
+          "movement": "down"
+        },
+        {
+          "rank": 3,
+          "artist": {
+            "type": "artist",
+            "id": "3zmfs9cQwzJl575W1ZYXeT",
+            "uri": "spotify:artist:3zmfs9cQwzJl575W1ZYXeT",
+            "name": "Men I Trust"
+          },
+          "genres": [],
+          "genre_source": null,
+          "previous_rank": null,
+          "movement": "new"
+        },
+        {
+          "rank": 4,
+          "artist": {
+            "type": "artist",
+            "id": "6FXMGgJwohJLUSr5nVlf9X",
+            "uri": "spotify:artist:6FXMGgJwohJLUSr5nVlf9X",
+            "name": "Massive Attack"
+          },
+          "genres": ["trip-hop"],
+          "genre_source": "tag",
+          "previous_rank": 4,
+          "movement": "same"
+        }
+      ],
+      "total": 50,
+      "limit": 4,
+      "offset": 0,
+      "next_offset": 4,
+      "order": ["rank"]
+    }
+  }
+}

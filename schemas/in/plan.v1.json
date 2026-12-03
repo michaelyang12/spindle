@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:plan:1",
+  "title": "spindle plan file, format 1",
+  "description": "A list of playlist operations, run in order. Read by plan check and plan apply; written by undo. See docs/contract/inputs.md.",
+  "type": "object",
+  "required": ["ops"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1, "description": "Required. A plan without it is read as version 1 with the warning plan_version_missing." },
+    "description": { "type": "string" },
+    "undoes": {
+      "type": "object",
+      "required": ["apply_id", "playlists", "later_applies"],
+      "properties": {
+        "apply_id": { "type": "integer", "minimum": 1 },
+        "playlists": { "type": "array", "items": { "$ref": "#/$defs/PlaylistRef" } },
+        "later_applies": { "type": "array", "items": { "type": "integer", "minimum": 1 } }
+      },
+      "additionalProperties": false
+    },
+    "ops": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Op" } }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Why": { "type": "string", "description": "Rationale. Stored and shown by plan check; never affects the plan hash." },
+    "PlaylistRef": {
+      "description": "A playlist ID, spotify:playlist: URI, open.spotify.com playlist URL, or a name.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "TrackURIOrURL": {
+      "type": "string",
+      "pattern": "^(spotify:(track|episode):[0-9A-Za-z]{22}|spotify:local:.+|https://open\\.spotify\\.com/(intl-[a-z-]+/)?(track|episode)/[0-9A-Za-z]{22}([?#].*)?)$"
+    },
+    "Track": {
+      "oneOf": [
+        { "$ref": "#/$defs/TrackURIOrURL" },
+        {
+          "type": "object",
+          "required": ["uri"],
+          "properties": { "uri": { "$ref": "#/$defs/TrackURIOrURL" }, "why": { "$ref": "#/$defs/Why" } },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Tracks": { "type": "array", "items": { "$ref": "#/$defs/Track" } },
+    "Op": {
+      "type": "object",
+      "required": ["op"],
+      "properties": { "op": { "enum": ["create", "add", "remove", "reorder", "set", "rename", "delete", "restore"] } },
+      "allOf": [
+        { "if": { "properties": { "op": { "const": "create" } } }, "then": { "$ref": "#/$defs/Create" } },
+        { "if": { "properties": { "op": { "const": "add" } } }, "then": { "$ref": "#/$defs/Add" } },
+        { "if": { "properties": { "op": { "const": "remove" } } }, "then": { "$ref": "#/$defs/Remove" } },
+        { "if": { "properties": { "op": { "const": "reorder" } } }, "then": { "$ref": "#/$defs/Reorder" } },
+        { "if": { "properties": { "op": { "const": "set" } } }, "then": { "$ref": "#/$defs/Set" } },
+        { "if": { "properties": { "op": { "const": "rename" } } }, "then": { "$ref": "#/$defs/Rename" } },
+        { "if": { "properties": { "op": { "const": "delete" } } }, "then": { "$ref": "#/$defs/Delete" } },
+        { "if": { "properties": { "op": { "const": "restore" } } }, "then": { "$ref": "#/$defs/Restore" } }
+      ]
+    },
+    "Create": {
+      "required": ["name"],
+      "properties": {
+        "op": true, "why": { "$ref": "#/$defs/Why" },
+        "name": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "description": { "type": "string" },
+        "public": { "type": "boolean", "default": false },
+        "tracks": { "$ref": "#/$defs/Tracks", "default": [] }
+      },
+      "additionalProperties": false
+    },
+    "Add": {
+      "required": ["playlist", "tracks"],
+      "properties": {
+        "op": true, "why": { "$ref": "#/$defs/Why" },
+        "playlist": { "$ref": "#/$defs/PlaylistRef" },
+        "tracks": { "$ref": "#/$defs/Tracks", "minItems": 1 },
+        "position": { "type": "integer", "minimum": 0, "description": "Default: the end of the playlist." },
+        "allow_duplicates": { "type": "boolean", "default": false }
+      },
+      "additionalProperties": false
+    },
+    "Remove": {
+      "required": ["playlist", "tracks"],
+      "properties": {
+        "op": true, "why": { "$ref": "#/$defs/Why" },
+        "playlist": { "$ref": "#/$defs/PlaylistRef" },
+        "tracks": { "$ref": "#/$defs/Tracks", "minItems": 1 },
+        "all_copies": { "type": "boolean", "default": false }
+      },
+      "additionalProperties": false
+    },
+    "Reorder": {
+      "required": ["playlist", "tracks"],
+      "properties": {
+        "op": true, "why": { "$ref": "#/$defs/Why" },
+        "playlist": { "$ref": "#/$defs/PlaylistRef" },
+        "tracks": { "$ref": "#/$defs/Tracks" }
+      },
+      "additionalProperties": false
+    },
+    "Set": {
+      "required": ["playlist", "tracks"],
+      "properties": {
+        "op": true, "why": { "$ref": "#/$defs/Why" },
+        "playlist": { "$ref": "#/$defs/PlaylistRef" },
+        "tracks": { "$ref": "#/$defs/Tracks" }
+      },
+      "additionalProperties": false
+    },
+    "Rename": {
+      "required": ["playlist"],
+      "anyOf": [{ "required": ["name"] }, { "required": ["description"] }],
+      "properties": {
+        "op": true, "why": { "$ref": "#/$defs/Why" },
+        "playlist": { "$ref": "#/$defs/PlaylistRef" },
+        "name": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "description": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "Delete": {
+      "oneOf": [{ "required": ["playlist"] }, { "required": ["playlists"] }],
+      "properties": {
+        "op": true, "why": { "$ref": "#/$defs/Why" },
+        "playlist": { "$ref": "#/$defs/PlaylistRef" },
+        "playlists": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/PlaylistRef" } }
+      },
+      "additionalProperties": false
+    },
+    "Restore": {
+      "oneOf": [{ "required": ["playlist"] }, { "required": ["playlists"] }],
+      "properties": {
+        "op": true, "why": { "$ref": "#/$defs/Why" },
+        "playlist": { "$ref": "#/$defs/PlaylistRef" },
+        "playlists": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/PlaylistRef" } },
+        "public": { "type": "boolean", "default": false }
+      },
+      "additionalProperties": false
+    }
+  }
+}

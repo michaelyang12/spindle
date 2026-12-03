@@ -1,0 +1,132 @@
+{
+  "schema": "urn:spindle:show.album:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "saved_tracks": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "saved_albums": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        }
+      }
+    }
+  },
+  "data": {
+    "type": "album",
+    "id": "49MNmJhZQewjt06rpwp6QR",
+    "uri": "spotify:album:49MNmJhZQewjt06rpwp6QR",
+    "name": "Mezzanine",
+    "year": 1998,
+    "artists": [
+      {
+        "type": "artist",
+        "id": "6FXMGgJwohJLUSr5nVlf9X",
+        "uri": "spotify:artist:6FXMGgJwohJLUSr5nVlf9X",
+        "name": "Massive Attack"
+      }
+    ],
+    "album_type": "album",
+    "release": {"date": "1998-04-20", "precision": "day"},
+    "total_track_count": 11,
+    "saved_at": "2023-02-11T21:05:00.000Z",
+    "tags": [
+      {
+        "tag": "trip-hop",
+        "kind": "genre",
+        "tagged_at": "2026-11-18T20:13:02.000Z",
+        "reason": "the canonical Bristol trip-hop record",
+        "judgment_id": 104
+      }
+    ],
+    "notes": {
+      "items": [
+        {
+          "judgment_id": 133,
+          "text": "Late evenings only; Angel is too heavy for dinner.",
+          "created_at": "2026-11-29T10:12:55.000Z"
+        },
+        {
+          "judgment_id": 109,
+          "text": "Start with Teardrop when introducing someone to it.",
+          "created_at": "2026-11-19T08:30:00.000Z"
+        }
+      ],
+      "total": 2,
+      "limit": 0,
+      "offset": 0,
+      "next_offset": null,
+      "order": ["-judgment_id"]
+    },
+    "tracks": {
+      "items": [
+        {
+          "disc_number": 1,
+          "track_number": 1,
+          "track": {
+            "type": "track",
+            "id": "q4nTgu38b3WJVRNxGY1AoX",
+            "uri": "spotify:track:q4nTgu38b3WJVRNxGY1AoX",
+            "name": "Angel",
+            "artists": [
+              {
+                "type": "artist",
+                "id": "6FXMGgJwohJLUSr5nVlf9X",
+                "uri": "spotify:artist:6FXMGgJwohJLUSr5nVlf9X",
+                "name": "Massive Attack"
+              }
+            ],
+            "album": {
+              "type": "album",
+              "id": "49MNmJhZQewjt06rpwp6QR",
+              "uri": "spotify:album:49MNmJhZQewjt06rpwp6QR",
+              "name": "Mezzanine",
+              "year": 1998
+            },
+            "duration_ms": 379533
+          }
+        },
+        {
+          "disc_number": 1,
+          "track_number": 3,
+          "track": {
+            "type": "track",
+            "id": "67Hna13dNDkZvBpTXRIaOJ",
+            "uri": "spotify:track:67Hna13dNDkZvBpTXRIaOJ",
+            "name": "Teardrop",
+            "artists": [
+              {
+                "type": "artist",
+                "id": "6FXMGgJwohJLUSr5nVlf9X",
+                "uri": "spotify:artist:6FXMGgJwohJLUSr5nVlf9X",
+                "name": "Massive Attack"
+              }
+            ],
+            "album": {
+              "type": "album",
+              "id": "49MNmJhZQewjt06rpwp6QR",
+              "uri": "spotify:album:49MNmJhZQewjt06rpwp6QR",
+              "name": "Mezzanine",
+              "year": 1998
+            },
+            "duration_ms": 330773
+          }
+        }
+      ],
+      "total": 2,
+      "limit": 20,
+      "offset": 0,
+      "next_offset": null,
+      "order": ["disc_number", "track_number", "name_key", "id"]
+    }
+  }
+}

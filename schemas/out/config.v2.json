@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:config:2",
+  "title": "spindle config",
+  "description": "Settings and the files spindle uses. Local: never calls Spotify, never opens the database. Secret values are never printed (redacted).",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:config:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/Meta"
+        }
+      ],
+      "properties": {
+        "freshness": {
+          "type": "null"
+        }
+      }
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "keys",
+        "paths"
+      ],
+      "properties": {
+        "keys": {
+          "description": "Every settable key, by name.",
+          "type": "object",
+          "required": [
+            "client_id",
+            "redirect_port"
+          ],
+          "properties": {
+            "client_id": {
+              "allOf": [
+                {
+                  "$ref": "urn:spindle:common:2#/$defs/ConfigKey"
+                }
+              ],
+              "properties": {
+                "key": {
+                  "const": "client_id"
+                },
+                "type": {
+                  "const": "string"
+                },
+                "env": {
+                  "const": "SPINDLE_CLIENT_ID"
+                }
+              }
+            },
+            "redirect_port": {
+              "allOf": [
+                {
+                  "$ref": "urn:spindle:common:2#/$defs/ConfigKey"
+                }
+              ],
+              "properties": {
+                "key": {
+                  "const": "redirect_port"
+                },
+                "type": {
+                  "const": "integer"
+                },
+                "env": {
+                  "const": "SPINDLE_REDIRECT_PORT"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "paths": {
+          "$ref": "#/$defs/Paths"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Paths": {
+      "description": "Every file and directory spindle uses (XDG_CONFIG_HOME and XDG_DATA_HOME move them).",
+      "type": "object",
+      "required": [
+        "config_file",
+        "token_file",
+        "token_lock",
+        "database",
+        "backups_dir",
+        "sync_log",
+        "sync_lock"
+      ],
+      "properties": {
+        "config_file": {
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        },
+        "token_file": {
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        },
+        "token_lock": {
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        },
+        "database": {
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        },
+        "backups_dir": {
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        },
+        "sync_log": {
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        },
+        "sync_lock": {
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

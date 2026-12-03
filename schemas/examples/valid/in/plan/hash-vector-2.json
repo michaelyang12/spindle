@@ -1,0 +1,27 @@
+{
+  "ops": [
+    {
+      "op": "create",
+      "name": "Thursday Dinner",
+      "public": false,
+      "description": "",
+      "tracks": [
+        "https://open.spotify.com/track/2V5VQIpKLaIAuuKfWcl9Sq?si=abc",
+        "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"
+      ]
+    },
+    {
+      "op": "add",
+      "playlist": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+      "tracks": [
+        "https://open.spotify.com/intl-de/track/2V5VQIpKLaIAuuKfWcl9Sq"
+      ],
+      "position": 0,
+      "allow_duplicates": false
+    },
+    {
+      "op": "delete",
+      "playlist": "https://open.spotify.com/playlist/5ABHKGoOzxkaa28ttQV9sE"
+    }
+  ]
+}

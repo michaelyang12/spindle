@@ -1,0 +1,71 @@
+{
+  "schema": "urn:spindle:sql:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "plays": {
+          "read_at": "2026-12-03T15:00:04.000Z",
+          "due_at": "2026-12-03T15:00:04.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "newest_item_at": "2026-12-03T14:41:52.318Z"
+        },
+        "saved_tracks": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "saved_albums": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "followed_artists": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "playlists": {
+          "read_at": "2026-12-03T09:00:05.000Z",
+          "due_at": "2026-12-03T21:00:05.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T09:00:05.000Z",
+          "oldest_item_read_at": "2026-12-02T21:00:07.000Z"
+        },
+        "top": {
+          "read_at": "2026-12-02T21:00:06.000Z",
+          "due_at": "2026-12-03T17:00:06.000Z",
+          "blocked_until": null,
+          "last_error": null
+        }
+      }
+    }
+  },
+  "data": {
+    "columns": [
+      {"name": "id", "decltype": "TEXT"},
+      {"name": "name", "decltype": "TEXT"},
+      {"name": "score", "decltype": null},
+      {"name": "saved", "decltype": null}
+    ],
+    "rows": {
+      "items": [
+        ["2V5VQIpKLaIAuuKfWcl9Sq", "Texas Sun", 12.35, 1],
+        ["1ZFQgnSr4abu0fHJLOMLHj", "Kerala", 11.834, 1],
+        ["67Hna13dNDkZvBpTXRIaOJ", "Teardrop", 10.392, 1]
+      ],
+      "total": 1650,
+      "limit": 3,
+      "offset": 0,
+      "next_offset": 3,
+      "order": []
+    }
+  }
+}

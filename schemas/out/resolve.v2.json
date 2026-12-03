@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:resolve:2",
+  "title": "spindle resolve",
+  "description": "Each query matched to a track: the library first; Spotify search (catalog quota) only for a query whose library status is none. Exit 0 if and only if outcome is complete; otherwise this data is error.partial and the error code is the deferred_reason of the first deferred result. data.results is always complete; --limit (default 5) and --offset cut each result's match.candidates. See docs/contract/guarantees.md#resolve and matching.md.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:resolve:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": { "$ref": "#/$defs/Resolve" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Resolve": {
+      "type": "object",
+      "required": ["outcome", "counts", "results"],
+      "properties": {
+        "outcome": {
+          "description": "complete when no query is deferred, else partial.",
+          "enum": ["complete", "partial"]
+        },
+        "counts": {
+          "description": "Results per status; they sum to query_count.",
+          "type": "object",
+          "required": ["query_count", "unique_count", "ambiguous_count", "none_count", "deferred_count"],
+          "properties": {
+            "query_count": { "type": "integer", "minimum": 1 },
+            "unique_count": { "type": "integer", "minimum": 0 },
+            "ambiguous_count": { "type": "integer", "minimum": 0 },
+            "none_count": { "type": "integer", "minimum": 0 },
+            "deferred_count": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
+        "results": {
+          "description": "Complete array, not a List: a batch's record cannot be paged. One result per query, in input order (index ascending).",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/Result" }
+        }
+      },
+      "additionalProperties": false,
+      "if": { "properties": { "outcome": { "const": "complete" } } },
+      "then": {
+        "properties": {
+          "counts": { "properties": { "deferred_count": { "const": 0 } } },
+          "results": { "items": { "properties": { "status": { "not": { "const": "deferred" } } } } }
+        }
+      },
+      "else": {
+        "properties": {
+          "counts": { "properties": { "deferred_count": { "minimum": 1 } } },
+          "results": { "contains": { "properties": { "status": { "const": "deferred" } } } }
+        }
+      }
+    },
+    "DeferredReason": {
+      "description": "Why a query's Spotify search did not run. Each is also the error code the run fails with when it is the first deferred reason. Open enum.",
+      "x-open-enum": true,
+      "enum": [
+        "backed_off",
+        "rate_limited",
+        "quota_exceeded",
+        "auth_required",
+        "config_missing",
+        "spotify_unavailable",
+        "run_cap"
+      ]
+    },
+    "Result": {
+      "type": "object",
+      "required": ["index", "line", "why", "status", "deferred_reason", "retry", "match"],
+      "properties": {
+        "index": {
+          "description": "0-based position of the query among all queries (arguments, or stdin lines that hold a query).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "line": {
+          "description": "1-based stdin line of the query; null for queries given as arguments.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "why": {
+          "description": "The why of a resolve line, echoed; null when none was given.",
+          "type": ["string", "null"]
+        },
+        "status": {
+          "description": "unique, ambiguous or none per the acceptance rule over the passes that ran; deferred when the library answered none and the Spotify search could not run.",
+          "enum": ["unique", "ambiguous", "none", "deferred"]
+        },
+        "deferred_reason": { "anyOf": [{ "$ref": "#/$defs/DeferredReason" }, { "type": "null" }] },
+        "retry": {
+          "description": "When to retry a deferred query, for the retry-class reasons (backed_off, rate_limited, quota_exceeded, spotify_unavailable, run_cap); else null.",
+          "anyOf": [{ "$ref": "urn:spindle:common:2#/$defs/Retry" }, { "type": "null" }]
+        },
+        "match": {
+          "description": "The match over library and, when searched, Spotify candidates (source spotify, with source_rank and retrieved_at). For a deferred query it is the library pass alone, with status none.",
+          "$ref": "urn:spindle:common:2#/$defs/MatchResult"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "deferred" } } },
+          "then": {
+            "properties": {
+              "deferred_reason": { "$ref": "#/$defs/DeferredReason" },
+              "match": { "properties": { "status": { "const": "none" } } }
+            }
+          },
+          "else": { "properties": { "deferred_reason": { "type": "null" }, "retry": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "unique" } } },
+          "then": { "properties": { "match": { "properties": { "status": { "const": "unique" } } } } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "ambiguous" } } },
+          "then": { "properties": { "match": { "properties": { "status": { "const": "ambiguous" } } } } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "none" } } },
+          "then": { "properties": { "match": { "properties": { "status": { "const": "none" } } } } }
+        },
+        {
+          "if": { "properties": { "deferred_reason": { "enum": ["auth_required", "config_missing"] } } },
+          "then": { "properties": { "retry": { "type": "null" } } }
+        },
+        {
+          "if": {
+            "properties": {
+              "deferred_reason": {
+                "enum": ["backed_off", "rate_limited", "quota_exceeded", "spotify_unavailable", "run_cap"]
+              }
+            }
+          },
+          "then": { "properties": { "retry": { "$ref": "urn:spindle:common:2#/$defs/Retry" } } }
+        }
+      ]
+    }
+  }
+}

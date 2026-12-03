@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:export.write:2",
+  "title": "spindle export --output",
+  "description": "What export wrote with --output. The file holds the urn:spindle:export:2 document (or its YAML rendering), written atomically; an existing path fails with output_exists (exit 5) unless --overwrite.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:export.write:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": {
+      "type": "object",
+      "required": ["path", "format", "bytes", "sha256", "vocab_tag_count", "judgment_count"],
+      "properties": {
+        "path": { "description": "The file written, absolute.", "$ref": "urn:spindle:common:2#/$defs/AbsolutePath" },
+        "format": { "enum": ["json", "yaml"] },
+        "bytes": { "description": "Size of the file written.", "type": "integer", "minimum": 0 },
+        "sha256": {
+          "description": "Lowercase hex SHA-256 of the file's bytes.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "vocab_tag_count": { "type": "integer", "minimum": 0 },
+        "judgment_count": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:vocab.ls:2",
+  "title": "spindle vocab ls",
+  "description": "The tag vocabulary: live tags, with --kind only that kind, with --retired also renamed and dropped tags. Local; reads no synced data (meta.freshness is null).",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:vocab.ls:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": { "$ref": "#/$defs/VocabList" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "VocabList": {
+      "description": "Ordered by kind (mood, energy, context, genre: the TagKind order, not alphabetical), then rank ascending (energy tags; null for the other kinds), then name ascending by byte order. Tag names are unique, so the order is total.",
+      "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+      "properties": {
+        "items": { "items": { "$ref": "urn:spindle:common:2#/$defs/VocabTag" } },
+        "order": { "const": ["kind", "rank", "name"] }
+      }
+    }
+  }
+}

@@ -1,0 +1,544 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:plan.check:2",
+  "title": "spindle plan check",
+  "description": "A recorded check of a plan file: the complete diff plan apply --check-id runs. Refreshes the playlists the plan names and spends catalog quota for tracks not stored locally (guarantee G7). See docs/contract/guarantees.md and inputs.md.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:plan.check:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "$ref": "urn:spindle:common:2#/$defs/Meta"
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "check_id",
+        "checked_at",
+        "expires_at",
+        "source",
+        "plan_hash",
+        "document_hash",
+        "description",
+        "undoes",
+        "normalized_plan",
+        "playlists",
+        "progress",
+        "shared_spotify_requests",
+        "requests",
+        "warnings"
+      ],
+      "properties": {
+        "check_id": {
+          "description": "Pass to plan apply --check-id. Checks and applies share one ID space (plan log).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "checked_at": {
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "expires_at": {
+          "description": "checked_at plus 30 days. After it, plan apply --check-id refuses with check_expired.",
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "source": {
+          "$ref": "urn:spindle:common:2#/$defs/PlanSource"
+        },
+        "plan_hash": {
+          "description": "Lowercase hex SHA-256 of JCS(normalize(plan)); binds the check to plan apply (inputs.md).",
+          "$ref": "urn:spindle:common:2#/$defs/Sha256"
+        },
+        "document_hash": {
+          "description": "Lowercase hex SHA-256 of the plan file's bytes as read, for audit. Not used for binding.",
+          "$ref": "urn:spindle:common:2#/$defs/Sha256"
+        },
+        "description": {
+          "description": "The plan's description, or null when it has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "undoes": {
+          "description": "The plan's undoes object (plans written by undo), or null.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/Undoes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "normalized_plan": {
+          "$ref": "#/$defs/NormalizedPlan"
+        },
+        "playlists": {
+          "description": "Complete array, not a List (README exception: a diff that can be cut cannot be approved). One entry per playlist the plan references, in the order the plan first references it (by op, then by position within the op's playlists array). Keyed by key, the same key plan apply and undo use.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CheckPlaylist"
+          }
+        },
+        "progress": {
+          "description": "What plan apply will report as totals; done is always 0 here. playlists[].progress plus shared_spotify_requests sum to these totals.",
+          "$ref": "#/$defs/PlannedProgress"
+        },
+        "shared_spotify_requests": {
+          "description": "Requests that serve several playlists at once (deletes and restores, batched 40 to a request); done is always 0 here.",
+          "$ref": "#/$defs/PlannedDoneTotal"
+        },
+        "requests": {
+          "description": "HTTP requests this check sent (playlist refreshes, catalog lookups), every attempt counted. Volatile.",
+          "x-volatile": true,
+          "$ref": "urn:spindle:common:2#/$defs/RequestCounts"
+        },
+        "warnings": {
+          "description": "Warning problems (plan_version_missing, noop_reorder, noop_rename, plan_changes_nothing, many_requests, edition_match), ordered by location as in errors.md. Never affect the exit code.",
+          "type": "array",
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/Warning"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "NormalizedPlan": {
+      "description": "normalize(plan) as defined in inputs.md: the plan's effect only. A valid plan:1 document without $schema, description, undoes or any why.",
+      "allOf": [
+        {
+          "$ref": "urn:spindle:plan:1"
+        }
+      ],
+      "required": [
+        "version",
+        "ops"
+      ],
+      "properties": {
+        "$schema": false,
+        "description": false,
+        "undoes": false
+      }
+    },
+    "PlannedDoneTotal": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/DoneTotal"
+        }
+      ],
+      "properties": {
+        "done": {
+          "const": 0
+        }
+      }
+    },
+    "PlannedProgress": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/Progress"
+        }
+      ],
+      "properties": {
+        "steps": {
+          "$ref": "#/$defs/PlannedDoneTotal"
+        },
+        "spotify_requests": {
+          "$ref": "#/$defs/PlannedDoneTotal"
+        }
+      }
+    },
+    "CheckPlaylist": {
+      "description": "What the plan does to one playlist.",
+      "type": "object",
+      "required": [
+        "key",
+        "id",
+        "name",
+        "created",
+        "deleted",
+        "restored",
+        "base_snapshot_id",
+        "before_track_count",
+        "after_track_count",
+        "changes",
+        "added",
+        "removed",
+        "result",
+        "move_count",
+        "progress"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "urn:spindle:common:2#/$defs/PlaylistKey"
+        },
+        "id": {
+          "description": "Spotify ID; null for a playlist the plan creates.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/SpotifyID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "description": "The playlist's name after the plan.",
+          "type": "string"
+        },
+        "created": {
+          "description": "The plan creates it (a create op).",
+          "type": "boolean"
+        },
+        "deleted": {
+          "description": "The plan deletes it: it leaves the user's library.",
+          "type": "boolean"
+        },
+        "restored": {
+          "description": "The plan restores it from being deleted.",
+          "type": "boolean"
+        },
+        "base_snapshot_id": {
+          "description": "The Spotify snapshot the check saw; plan apply refuses with playlist_changed_since_check when the playlist has moved off it. Null for a created playlist.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "before_track_count": {
+          "description": "Entries before the plan; null for a created playlist.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "after_track_count": {
+          "description": "Entries after the plan; the length of result.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "changes": {
+          "$ref": "#/$defs/MetadataChanges"
+        },
+        "added": {
+          "description": "Complete array. Entries the plan adds, ordered by position in result.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AddedOrRemovedEntry"
+          }
+        },
+        "removed": {
+          "description": "Complete array. Entries the plan removes, ordered by position in the playlist as it was (base_snapshot_id).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AddedOrRemovedEntry"
+          }
+        },
+        "result": {
+          "description": "Complete array. Every entry of the playlist after the plan, in order (position equals the array index).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DiffEntry"
+          }
+        },
+        "move_count": {
+          "description": "Reorder moves apply sends for this playlist (each moves one contiguous range).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "progress": {
+          "description": "This playlist's share of data.progress; done is always 0 here. A delete or restore sent together with other playlists counts in data.shared_spotify_requests, not here.",
+          "$ref": "#/$defs/PlannedProgress"
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "created": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "key": {
+            "pattern": "^/ops/"
+          },
+          "id": {
+            "type": "null"
+          },
+          "base_snapshot_id": {
+            "type": "null"
+          },
+          "before_track_count": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "key": {
+            "pattern": "^[0-9A-Za-z]+$"
+          },
+          "id": {
+            "$ref": "urn:spindle:common:2#/$defs/SpotifyID"
+          },
+          "base_snapshot_id": {
+            "type": "string"
+          },
+          "before_track_count": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "MetadataChanges": {
+      "description": "Each field the plan sets, as {from, to}; null when the plan does not set it. A change whose from equals to is a no-op (warning noop_rename).",
+      "type": "object",
+      "required": [
+        "name",
+        "description",
+        "public"
+      ],
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NameChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DescriptionChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "public": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublicChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChangeSource": {
+      "type": "object",
+      "required": [
+        "source",
+        "why"
+      ],
+      "properties": {
+        "source": {
+          "description": "Pointer of the op that sets the final value (the last one, when several do).",
+          "$ref": "urn:spindle:common:2#/$defs/Pointer"
+        },
+        "why": {
+          "description": "That op's why, or null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "NameChange": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/ChangeSource"
+        }
+      ],
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "description": "Null for a created playlist.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "DescriptionChange": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/ChangeSource"
+        }
+      ],
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "description": "Null for a created playlist. \"\" is an empty description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "PublicChange": {
+      "description": "Set by create and restore only.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/ChangeSource"
+        }
+      ],
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "description": "Null for a created playlist, or when Spotify did not say.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "to": {
+          "type": "boolean"
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "DiffEntry": {
+      "description": "One playlist entry in a diff.",
+      "type": "object",
+      "required": [
+        "position",
+        "uri",
+        "item_type",
+        "name",
+        "track",
+        "source",
+        "why"
+      ],
+      "properties": {
+        "position": {
+          "description": "0-based. For added and result entries, the position in the result; for removed entries, the position in the playlist as it was.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "uri": {
+          "$ref": "urn:spindle:common:2#/$defs/TrackURI"
+        },
+        "item_type": {
+          "enum": [
+            "track",
+            "episode",
+            "local"
+          ]
+        },
+        "name": {
+          "description": "The item's own title; null when Spotify gives none (an unavailable entry).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "track": {
+          "description": "The track, for item_type track when spindle knows it; null otherwise. Artists are in credit order.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/TrackRefClosed"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "description": "JSON Pointer of the plan element that produced the entry: a track item (/ops/1/tracks/0) for added entries and for removals by a remove op, the op itself (/ops/4) for removals implied by set. In result, the element that added the entry, or null for an entry the playlist already held.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/Pointer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "why": {
+          "description": "The producing track item's why, else its op's why, else null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "item_type": {
+            "enum": [
+              "episode",
+              "local"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "track": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "AddedOrRemovedEntry": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/DiffEntry"
+        }
+      ],
+      "properties": {
+        "source": {
+          "$ref": "urn:spindle:common:2#/$defs/Pointer"
+        }
+      }
+    }
+  }
+}

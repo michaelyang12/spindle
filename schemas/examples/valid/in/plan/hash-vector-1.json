@@ -1,0 +1,34 @@
+{
+  "$schema": "urn:spindle:plan:1",
+  "version": 1,
+  "description": "dinner",
+  "ops": [
+    {
+      "op": "create",
+      "name": "Thursday Dinner",
+      "why": "asked for",
+      "tracks": [
+        "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+        {
+          "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+          "why": "opener"
+        }
+      ]
+    },
+    {
+      "op": "add",
+      "playlist": "37i9dQZF1DXcBWIGoYBM5M",
+      "tracks": [
+        "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+      ],
+      "position": 0,
+      "why": "x"
+    },
+    {
+      "op": "delete",
+      "playlists": [
+        "5ABHKGoOzxkaa28ttQV9sE"
+      ]
+    }
+  ]
+}

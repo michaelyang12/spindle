@@ -1,0 +1,4 @@
+{"subject": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq", "add": ["warm", "low", "dinner"], "reason": "downtempo from Con Todo El Mundo; sits in Sunday Slow"}
+{"version": 1, "subject": {"uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb"}, "add": ["electronic"], "reason": "Ninja Tune downtempo producer"}
+{"subject": {"type": "album", "id": "7tWn7Qv1Fr1JYM5qTdljOs"}, "remove": ["party"], "reason": "the user said it is too slow for parties"}
+{"subject": "track:\"Bonobo - Kerala\"", "add": ["focus"], "remove": ["calm"], "reason": "the user's own words"}

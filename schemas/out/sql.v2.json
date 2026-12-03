@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:sql:2",
+  "title": "spindle sql",
+  "description": "The result of one read-only query. Local; never calls Spotify. Rows are arrays aligned with columns. --limit (default 20) and --offset cut data.rows, unless the query ends in its own LIMIT: then limit is null and only the query caps the rows.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:sql:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": {
+      "type": "object",
+      "required": ["columns", "rows"],
+      "properties": {
+        "columns": {
+          "description": "The result columns in query order; names are kept as SQLite reports them, duplicates included.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/Column" }
+        },
+        "rows": {
+          "description": "Each row is an array with one value per column. The order is the query's own: spindle adds no ordering, so order is [] and paging with --offset is stable only when the query's ORDER BY is total.",
+          "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+          "properties": {
+            "items": { "items": { "type": "array", "items": { "$ref": "#/$defs/Value" } } },
+            "order": { "maxItems": 0 }
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Column": {
+      "type": "object",
+      "required": ["name", "decltype"],
+      "properties": {
+        "name": { "type": "string" },
+        "decltype": {
+          "description": "The declared type of the table column the result column reads (TEXT, INTEGER, ...); null for expressions and view columns without one.",
+          "type": ["string", "null"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Value": {
+      "description": "A value by SQLite storage class: NULL is null; TEXT a string; INTEGER a number when within +-(2^53 - 1), else {\"integer\": decimal string}; REAL a number, always written with a decimal point or exponent; BLOB {\"blob\": base64}.",
+      "anyOf": [
+        { "type": "null" },
+        { "type": "string" },
+        { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+        { "type": "number" },
+        {
+          "type": "object",
+          "required": ["integer"],
+          "properties": { "integer": { "type": "string", "pattern": "^-?[1-9][0-9]{15,18}$" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["blob"],
+          "properties": {
+            "blob": { "type": "string", "contentEncoding": "base64", "pattern": "^[A-Za-z0-9+/]*={0,2}$" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

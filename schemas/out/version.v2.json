@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:version:2",
+  "title": "spindle version (and --version --json)",
+  "description": "The binary, the contract it implements, and the database's schema version against the one it supports. Local. Reads the database's schema version without opening it for writing, and works with no database or one of another version.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:version:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/Meta"
+        }
+      ],
+      "properties": {
+        "freshness": {
+          "type": "null"
+        }
+      }
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "version",
+        "commit",
+        "go_version",
+        "platform",
+        "contract",
+        "database",
+        "input_formats",
+        "match_key_version"
+      ],
+      "properties": {
+        "version": {
+          "description": "The binary's version: a release tag or a Go pseudo-version.",
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "description": "The VCS revision the binary was built from; null when unknown.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{7,40}$"
+        },
+        "go_version": {
+          "type": "string",
+          "pattern": "^go[0-9]"
+        },
+        "platform": {
+          "type": "object",
+          "required": [
+            "os",
+            "arch"
+          ],
+          "properties": {
+            "os": {
+              "description": "Go's GOOS.",
+              "type": "string"
+            },
+            "arch": {
+              "description": "Go's GOARCH.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "contract": {
+          "description": "Equal to the document's contract.",
+          "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+        },
+        "database": {
+          "$ref": "#/$defs/DatabaseVersion"
+        },
+        "input_formats": {
+          "description": "Every input format, ordered by name.",
+          "type": "array",
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/InputFormat"
+          }
+        },
+        "match_key_version": {
+          "const": 2
+        }
+      },
+      "additionalProperties": false
+    },
+    "DatabaseVersion": {
+      "type": "object",
+      "required": [
+        "path",
+        "exists",
+        "schema_version",
+        "supported_version",
+        "status"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        },
+        "exists": {
+          "type": "boolean"
+        },
+        "schema_version": {
+          "description": "The database's schema version; null when there is no database.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "supported_version": {
+          "description": "The newest schema version this binary knows (its number of migrations).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "status": {
+          "description": "current: equal versions. migration_required: older database (other commands fail with db_migration_required until spindle sync or spindle migrate). newer: the database was migrated by a newer spindle (db_schema_newer). no_database.",
+          "enum": [
+            "current",
+            "migration_required",
+            "newer",
+            "no_database"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "exists": {
+            "const": false
+          }
+        },
+        "required": [
+          "exists"
+        ]
+      },
+      "then": {
+        "properties": {
+          "schema_version": {
+            "type": "null"
+          },
+          "status": {
+            "const": "no_database"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "schema_version": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "current",
+              "migration_required",
+              "newer"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

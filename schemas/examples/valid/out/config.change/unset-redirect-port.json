@@ -1,0 +1,14 @@
+{
+  "schema": "urn:spindle:config.change:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.005Z", "freshness": null},
+  "data": {
+    "op": "unset",
+    "key": "redirect_port",
+    "changed": true,
+    "previous_file_value": 9000,
+    "entry": {"key": "redirect_port", "type": "integer", "description": "Port for the login callback http://127.0.0.1:<port>/callback (default 8765)", "env": "SPINDLE_REDIRECT_PORT",
+              "value": 8765, "source": "default", "file_value": null, "default": 8765, "secret": false, "redacted": false},
+    "config_file": "/home/u/.config/spindle/config.json"
+  }
+}

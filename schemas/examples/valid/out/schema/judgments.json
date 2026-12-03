@@ -1,0 +1,52 @@
+{
+  "schema": "urn:spindle:schema:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.131Z", "freshness": null},
+  "data": {
+    "database": {"path": "/home/user/.local/share/spindle/spindle.db", "schema_version": 11},
+    "tables": {
+      "items": [
+        {
+          "name": "judgments",
+          "kind": "table",
+          "description": "Append-only history of judgments (UPDATE, DELETE and REPLACE are refused): op add or remove of a vocabulary tag, or a note, on a subject, with the reason given for adds and removes. Ordered by id.",
+          "columns": [
+            {"name": "id", "type": "INTEGER", "not_null": false, "references": null},
+            {"name": "subject_type", "type": "TEXT", "not_null": true, "references": null},
+            {"name": "subject_id", "type": "TEXT", "not_null": true, "references": null},
+            {"name": "op", "type": "TEXT", "not_null": true, "references": null},
+            {"name": "tag", "type": "TEXT", "not_null": false, "references": {"table": "tag_vocab", "column": "name"}},
+            {"name": "note", "type": "TEXT", "not_null": false, "references": null},
+            {"name": "reason", "type": "TEXT", "not_null": false, "references": null},
+            {"name": "created_at", "type": "TEXT", "not_null": true, "references": null},
+            {"name": "cause", "type": "TEXT", "not_null": true, "references": null},
+            {"name": "cause_ref", "type": "TEXT", "not_null": false, "references": null}
+          ],
+          "primary_key": ["id"],
+          "sql": "CREATE TABLE judgments (\n    id           INTEGER PRIMARY KEY,\n    subject_type TEXT NOT NULL CHECK (subject_type IN ('track', 'artist', 'album', 'playlist')),\n    subject_id   TEXT NOT NULL,\n    op           TEXT NOT NULL CHECK (op IN ('add', 'remove', 'note')),\n    tag          TEXT REFERENCES tag_vocab (name),\n    note         TEXT,\n    reason       TEXT,\n    created_at   TEXT NOT NULL,\n    cause        TEXT NOT NULL DEFAULT 'requested',\n    cause_ref    TEXT\n)"
+        }
+      ],
+      "total": 1,
+      "limit": 0,
+      "offset": 0,
+      "next_offset": null,
+      "order": ["kind", "name"]
+    },
+    "affinity": {
+      "formula": "track_affinity.score = 3*saved + 1*min(playlists, 5) + 1*album_saved + 1*artist_followed + 2*top(short_rank) + 3*top(medium_rank) + 4*top(long_rank) + 0.5*min(decayed_plays, 10), where top(rank) = (51 - rank)/50 for a track in the latest top 50 of that range (else 0), and decayed_plays sums exp(-age_days/30) over the track's plays up to as_of.",
+      "weights": {
+        "saved": 3,
+        "per_playlist": 1,
+        "playlist_cap": 5,
+        "saved_album": 1,
+        "followed_artist": 1,
+        "top_short": 2,
+        "top_medium": 3,
+        "top_long": 4,
+        "per_play": 0.5,
+        "play_cap": 10,
+        "play_decay_days": 30
+      }
+    }
+  }
+}

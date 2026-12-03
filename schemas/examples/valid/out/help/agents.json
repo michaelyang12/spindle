@@ -1,0 +1,10 @@
+{
+  "schema": "urn:spindle:help:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.001Z", "freshness": null},
+  "data": {
+    "topic": "agents",
+    "media_type": "text/markdown",
+    "text": "# Using spindle\n\nspindle keeps the user's Spotify library in a local SQLite database,\nrecords your judgments about the music, and changes playlists only through plan files the user reviews.\n"
+  }
+}

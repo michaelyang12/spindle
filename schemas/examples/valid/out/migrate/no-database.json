@@ -1,0 +1,13 @@
+{
+  "schema": "urn:spindle:migrate:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:08.001Z", "freshness": null},
+  "data": {
+    "outcome": "no_database",
+    "path": "/home/u/.local/share/spindle/spindle.db",
+    "from_version": null,
+    "to_version": null,
+    "supported_version": 12,
+    "applied": []
+  }
+}

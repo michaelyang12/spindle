@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:schedule:2",
+  "title": "spindle schedule status, schedule install, schedule uninstall",
+  "description": "The background sync job. One shape on every platform, with null for what spindle cannot know. Local: never calls Spotify, never opens the database. schedule install and uninstall exist only where spindle manages the job (macOS launchd); elsewhere they fail with unsupported_platform, whose actions carry the same external crontab actions as this document.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:schedule:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/Meta"
+        }
+      ],
+      "properties": {
+        "freshness": {
+          "type": "null"
+        }
+      }
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/ScheduleSummaryOpen"
+        }
+      ],
+      "required": [
+        "change",
+        "job",
+        "program_problem",
+        "definition_path",
+        "crontab_line",
+        "external_actions"
+      ],
+      "properties": {
+        "change": {
+          "description": "What this invocation changed: null for schedule status; installed (install, also when it replaced an earlier job); removed or unchanged (uninstall, unchanged when no job was installed).",
+          "enum": [
+            "installed",
+            "removed",
+            "unchanged",
+            null
+          ]
+        },
+        "job": {
+          "$ref": "#/$defs/Job"
+        },
+        "program_problem": {
+          "description": "Why job.program cannot be scheduled, or null. Reported here instead of failing: status only reports. install refuses while it is set.",
+          "x-open-enum": true,
+          "enum": [
+            "not_found",
+            "not_executable",
+            "temporary_build",
+            null
+          ]
+        },
+        "definition_path": {
+          "description": "launchd: the LaunchAgent plist path (whether or not it exists). Null where spindle manages no job file.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "crontab_line": {
+          "description": "cron: the crontab entry equivalent to the job; null on launchd or when program_problem is set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "external_actions": {
+          "description": "cron: the shell commands that add (first) and remove (second) spindle's crontab line, as external actions needing confirmation. [] on launchd or when program_problem is set.",
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/Action"
+          }
+        }
+      },
+      "unevaluatedProperties": false,
+      "if": {
+        "properties": {
+          "mechanism": {
+            "const": "launchd"
+          }
+        },
+        "required": [
+          "mechanism"
+        ]
+      },
+      "then": {
+        "properties": {
+          "crontab_line": {
+            "type": "null"
+          },
+          "external_actions": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "change": {
+            "type": "null"
+          },
+          "definition_path": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "Job": {
+      "description": "The job spindle installs, or would install: what it runs and with which environment.",
+      "type": "object",
+      "required": [
+        "program",
+        "argv",
+        "env",
+        "interval_seconds"
+      ],
+      "properties": {
+        "program": {
+          "$ref": "urn:spindle:common:2#/$defs/AbsolutePath"
+        },
+        "argv": {
+          "description": "The full argument vector, program first. The job passes --skip-if-locked so that a run overlapping another sync or a plan apply exits 0 with outcome none.",
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "string"
+          },
+          "contains": {
+            "const": "--skip-if-locked"
+          }
+        },
+        "env": {
+          "description": "Environment variables passed to the job, ordered by name (the XDG directories in effect, which a scheduler does not inherit).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "value"
+            ],
+            "properties": {
+              "name": {
+                "enum": [
+                  "XDG_CONFIG_HOME",
+                  "XDG_DATA_HOME"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "interval_seconds": {
+          "description": "The interval install uses (--every; cron lines are hourly).",
+          "type": "integer",
+          "minimum": 900
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

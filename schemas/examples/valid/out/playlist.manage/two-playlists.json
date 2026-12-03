@@ -1,0 +1,212 @@
+{
+  "schema": "urn:spindle:playlist.manage:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.058Z",
+    "freshness": {
+      "kinds": {
+        "playlists": {
+          "read_at": "2026-12-03T09:00:00.000Z",
+          "due_at": "2026-12-03T21:00:00.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T09:00:00.000Z",
+          "oldest_item_read_at": "2026-12-02T21:00:00.000Z"
+        }
+      }
+    }
+  },
+  "data": {
+    "command": "playlist manage",
+    "managed": true,
+    "results": [
+      {
+        "index": 0,
+        "location": {
+          "source": "args",
+          "path": null,
+          "line": null,
+          "column": null,
+          "arg": 0,
+          "pointer": ""
+        },
+        "playlist": {
+          "type": "playlist",
+          "id": "6aWdjOr3Bf3yLeNhHnXmV1",
+          "uri": "spotify:playlist:6aWdjOr3Bf3yLeNhHnXmV1",
+          "name": "Sunday Slow",
+          "managed": true,
+          "track_count": 4,
+          "public": false
+        },
+        "match": {
+          "query": {
+            "raw": "Sunday Slow",
+            "type": "playlist",
+            "key": "sunday slow",
+            "match_key_version": 2,
+            "interpretations": null
+          },
+          "status": "unique",
+          "top": {
+            "rank": 1,
+            "score": 1.0,
+            "match_type": "exact",
+            "matched_fields": [
+              "name"
+            ],
+            "source": "library",
+            "source_rank": null,
+            "retrieved_at": null,
+            "entity": {
+              "type": "playlist",
+              "id": "6aWdjOr3Bf3yLeNhHnXmV1",
+              "uri": "spotify:playlist:6aWdjOr3Bf3yLeNhHnXmV1",
+              "name": "Sunday Slow",
+              "managed": false,
+              "track_count": 4,
+              "public": false
+            }
+          },
+          "tie_break": null,
+          "candidates": {
+            "items": [
+              {
+                "rank": 1,
+                "score": 1.0,
+                "match_type": "exact",
+                "matched_fields": [
+                  "name"
+                ],
+                "source": "library",
+                "source_rank": null,
+                "retrieved_at": null,
+                "entity": {
+                  "type": "playlist",
+                  "id": "6aWdjOr3Bf3yLeNhHnXmV1",
+                  "uri": "spotify:playlist:6aWdjOr3Bf3yLeNhHnXmV1",
+                  "name": "Sunday Slow",
+                  "managed": false,
+                  "track_count": 4,
+                  "public": false
+                }
+              }
+            ],
+            "total": 1,
+            "limit": 10,
+            "offset": 0,
+            "next_offset": null,
+            "order": [
+              "match_rank",
+              "-score",
+              "source",
+              "-saved",
+              "-affinity",
+              "name_key",
+              "source_rank",
+              "id"
+            ]
+          }
+        },
+        "changed": true,
+        "collaborative": false
+      },
+      {
+        "index": 1,
+        "location": {
+          "source": "args",
+          "path": null,
+          "line": null,
+          "column": null,
+          "arg": 1,
+          "pointer": ""
+        },
+        "playlist": {
+          "type": "playlist",
+          "id": "37i9dQZF1DWZeKCadgRdKQ",
+          "uri": "spotify:playlist:37i9dQZF1DWZeKCadgRdKQ",
+          "name": "Focus Flow",
+          "managed": true,
+          "track_count": 23,
+          "public": true
+        },
+        "match": {
+          "query": {
+            "raw": "37i9dQZF1DWZeKCadgRdKQ",
+            "type": "playlist",
+            "key": "37i9dqzf1dwzekcadgrdkq",
+            "match_key_version": 2,
+            "interpretations": null
+          },
+          "status": "unique",
+          "top": {
+            "rank": 1,
+            "score": 1.0,
+            "match_type": "id",
+            "matched_fields": [
+              "id"
+            ],
+            "source": "library",
+            "source_rank": null,
+            "retrieved_at": null,
+            "entity": {
+              "type": "playlist",
+              "id": "37i9dQZF1DWZeKCadgRdKQ",
+              "uri": "spotify:playlist:37i9dQZF1DWZeKCadgRdKQ",
+              "name": "Focus Flow",
+              "managed": true,
+              "track_count": 23,
+              "public": true
+            }
+          },
+          "tie_break": null,
+          "candidates": {
+            "items": [
+              {
+                "rank": 1,
+                "score": 1.0,
+                "match_type": "id",
+                "matched_fields": [
+                  "id"
+                ],
+                "source": "library",
+                "source_rank": null,
+                "retrieved_at": null,
+                "entity": {
+                  "type": "playlist",
+                  "id": "37i9dQZF1DWZeKCadgRdKQ",
+                  "uri": "spotify:playlist:37i9dQZF1DWZeKCadgRdKQ",
+                  "name": "Focus Flow",
+                  "managed": true,
+                  "track_count": 23,
+                  "public": true
+                }
+              }
+            ],
+            "total": 1,
+            "limit": 10,
+            "offset": 0,
+            "next_offset": null,
+            "order": [
+              "match_rank",
+              "-score",
+              "source",
+              "-saved",
+              "-affinity",
+              "name_key",
+              "source_rank",
+              "id"
+            ]
+          }
+        },
+        "changed": false,
+        "collaborative": true
+      }
+    ],
+    "counts": {
+      "playlist_count": 2,
+      "changed_count": 1
+    }
+  }
+}

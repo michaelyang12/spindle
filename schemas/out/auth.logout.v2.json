@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:auth.logout:2",
+  "title": "spindle auth logout",
+  "description": "Deletes the saved login under the token lock. Local: never calls Spotify. Repeatable: logging out when logged out exits 0 with removed false.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:auth.logout:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": {
+      "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/Meta" }],
+      "properties": { "freshness": { "type": "null" } }
+    },
+    "data": { "$ref": "#/$defs/Data" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": ["removed", "token_file"],
+      "properties": {
+        "removed": { "description": "Whether a saved login existed and was deleted.", "type": "boolean" },
+        "token_file": { "$ref": "urn:spindle:common:2#/$defs/AbsolutePath" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

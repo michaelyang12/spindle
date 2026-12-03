@@ -1,0 +1,93 @@
+{
+  "schema": "urn:spindle:undo:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:11.904Z",
+    "freshness": {
+      "kinds": {
+        "playlists": {
+          "read_at": "2026-12-03T09:00:00.000Z",
+          "due_at": "2026-12-03T21:00:00.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T09:00:00.000Z",
+          "oldest_item_read_at": "2026-12-02T21:00:00.000Z"
+        }
+      }
+    }
+  },
+  "data": {
+    "path": "/home/u/.local/share/spindle/plans/undo-apply-13.json",
+    "plan_hash": "c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8",
+    "plan": {
+      "version": 1,
+      "description": "undo apply 13: delete Thursday Dinner, restore Sunday Slow",
+      "undoes": {
+        "apply_id": 13,
+        "playlists": [
+          "1nq3Hd7hZQYJ3Rx2bXvWcK",
+          "6aWdjOr3Bf3yLeNhHnXmV1"
+        ],
+        "later_applies": []
+      },
+      "ops": [
+        {
+          "op": "delete",
+          "playlists": [
+            "1nq3Hd7hZQYJ3Rx2bXvWcK"
+          ]
+        },
+        {
+          "op": "remove",
+          "playlist": "6aWdjOr3Bf3yLeNhHnXmV1",
+          "tracks": [
+            "spotify:track:1ZFQgnSr4abu0fHJLOMLHj"
+          ]
+        }
+      ]
+    },
+    "apply_id": 13,
+    "later_applies": [],
+    "playlists": [
+      {
+        "key": "1nq3Hd7hZQYJ3Rx2bXvWcK",
+        "id": "1nq3Hd7hZQYJ3Rx2bXvWcK",
+        "name": "Thursday Dinner",
+        "apply_id": 13,
+        "restore_snapshot_id": null,
+        "remove_count": 0,
+        "add_count": 0,
+        "reorder": false,
+        "rename": false,
+        "restore": false,
+        "delete": true,
+        "later_applies": [],
+        "skipped_local_uris": [],
+        "kept_local_copy_uris": []
+      },
+      {
+        "key": "6aWdjOr3Bf3yLeNhHnXmV1",
+        "id": "6aWdjOr3Bf3yLeNhHnXmV1",
+        "name": "Sunday Slow",
+        "apply_id": 13,
+        "restore_snapshot_id": "AAAAB3mT0bXk0Yd9zHqv5Q0uYjY1NjcwN2Y5ZjE4",
+        "remove_count": 1,
+        "add_count": 0,
+        "reorder": false,
+        "rename": false,
+        "restore": false,
+        "delete": false,
+        "later_applies": [],
+        "skipped_local_uris": [],
+        "kept_local_copy_uris": []
+      }
+    ],
+    "requests": {
+      "sent": 4,
+      "by_bucket": {
+        "playlists": 4
+      }
+    }
+  }
+}

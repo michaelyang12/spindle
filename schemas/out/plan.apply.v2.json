@@ -1,0 +1,302 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:plan.apply:2",
+  "title": "spindle plan apply",
+  "description": "The result of running one check (guarantee G7). Exit 0 for outcome applied, resumed or already_applied. A run that stops puts this same document's data, with outcome stopped, in error.partial; fields that exist only after completion are null there.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:plan.apply:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "$ref": "urn:spindle:common:2#/$defs/Meta"
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "apply_id",
+        "check_id",
+        "outcome",
+        "status",
+        "plan_hash",
+        "source",
+        "description",
+        "started_at",
+        "finished_at",
+        "progress",
+        "unsure",
+        "playlists",
+        "shared_spotify_requests",
+        "requests",
+        "duration_ms",
+        "waits",
+        "warnings"
+      ],
+      "properties": {
+        "apply_id": {
+          "description": "Pass to undo --apply. Checks and applies share one ID space (plan log).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "check_id": {
+          "description": "The check this apply ran: --check-id, or the newest check of the plan when the flag was omitted.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "outcome": {
+          "description": "What this invocation did. applied: ran the check from its first step to the end. resumed: continued a stopped or interrupted apply of the same check to the end. already_applied: the check had been applied before; data is the stored result of that apply with only outcome changed, and nothing was sent. stopped: the run stopped part-way; appears only in error.partial.",
+          "enum": [
+            "applied",
+            "resumed",
+            "already_applied",
+            "stopped"
+          ]
+        },
+        "status": {
+          "description": "The apply's lifecycle status (G7) when this document was written: ok when it finished, stopped when it did not. plan log reports the same apply's status later.",
+          "enum": [
+            "ok",
+            "stopped"
+          ]
+        },
+        "plan_hash": {
+          "$ref": "urn:spindle:common:2#/$defs/Sha256"
+        },
+        "source": {
+          "$ref": "urn:spindle:common:2#/$defs/PlanSource"
+        },
+        "description": {
+          "description": "The plan's description, or null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_at": {
+          "description": "When the apply first started (not when it was resumed).",
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "finished_at": {
+          "description": "Null while the apply is not finished (outcome stopped).",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "progress": {
+          "description": "Steps (spindle's resume cursor) and Spotify requests after batching, done of total. Totals equal the check's progress totals.",
+          "$ref": "urn:spindle:common:2#/$defs/Progress"
+        },
+        "unsure": {
+          "description": "The step the run stopped at may have reached Spotify (a network error, a 5xx or an interrupt during a write); a resume checks the playlist before going on. Always false unless outcome is stopped.",
+          "type": "boolean"
+        },
+        "playlists": {
+          "description": "Complete array, keyed and ordered exactly as the check's playlists (first reference in the plan).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AppliedPlaylist"
+          }
+        },
+        "shared_spotify_requests": {
+          "description": "Requests that served several playlists at once (deletes and restores, 40 to a request). playlists[].progress.spotify_requests plus this sum to progress.spotify_requests.",
+          "$ref": "urn:spindle:common:2#/$defs/DoneTotal"
+        },
+        "requests": {
+          "description": "HTTP requests this invocation sent, by bucket, every attempt counted (retries and read-backs included), so sent can exceed progress.spotify_requests.done. For already_applied, the stored run's values, like every other field but outcome. Volatile.",
+          "x-volatile": true,
+          "$ref": "urn:spindle:common:2#/$defs/RequestCounts"
+        },
+        "duration_ms": {
+          "description": "Wall time of this invocation. Volatile.",
+          "x-volatile": true,
+          "type": "integer",
+          "minimum": 0
+        },
+        "waits": {
+          "description": "Every pause this invocation made, in the order made. Volatile.",
+          "x-volatile": true,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Wait"
+          }
+        },
+        "warnings": {
+          "description": "Warning problems (readback_stale, result_mismatch, prune_failed). result_mismatch means a playlist differs from the check's result: tell the person.",
+          "type": "array",
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/Warning"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "stopped"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": "stopped"
+          },
+          "finished_at": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "status": {
+            "const": "ok"
+          },
+          "finished_at": {
+            "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+          },
+          "unsure": {
+            "const": false
+          }
+        }
+      }
+    },
+    "AppliedPlaylist": {
+      "type": "object",
+      "required": [
+        "key",
+        "id",
+        "name",
+        "created",
+        "deleted",
+        "restored",
+        "changed",
+        "snapshot_id",
+        "track_count",
+        "progress"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "urn:spindle:common:2#/$defs/PlaylistKey"
+        },
+        "id": {
+          "description": "Spotify ID. For a created playlist, the ID Spotify assigned; null only while the create has not been sent (outcome stopped).",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/SpotifyID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "description": "The playlist's name as the plan leaves it.",
+          "type": "string"
+        },
+        "created": {
+          "type": "boolean"
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "restored": {
+          "type": "boolean"
+        },
+        "changed": {
+          "description": "Spotify reports a new snapshot for it since the check.",
+          "type": "boolean"
+        },
+        "snapshot_id": {
+          "description": "The snapshot read back after the apply; null when not read (not created yet, or the run stopped before reading it).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "track_count": {
+          "description": "Entries as read back; null when not read.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "progress": {
+          "$ref": "urn:spindle:common:2#/$defs/Progress"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Wait": {
+      "description": "A pause during the run. Same fields as sync's Wait, with playlist_key in place of step.",
+      "type": "object",
+      "required": [
+        "at",
+        "playlist_key",
+        "bucket",
+        "cause",
+        "http_status",
+        "wait_ms"
+      ],
+      "properties": {
+        "at": {
+          "$ref": "urn:spindle:common:2#/$defs/Timestamp"
+        },
+        "bucket": {
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/Bucket"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cause": {
+          "description": "readback: waiting for Spotify's reads to catch up with a write before reading the playlist again; rate_limited: a short Retry-After spindle waited out itself; spotify_unavailable: a pause before retrying a network error or 5xx.",
+          "enum": [
+            "readback",
+            "rate_limited",
+            "spotify_unavailable"
+          ]
+        },
+        "http_status": {
+          "description": "The status that caused the wait; null for a network error and for readback.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wait_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "playlist_key": {
+          "description": "The playlist waited for, or null.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/PlaylistKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

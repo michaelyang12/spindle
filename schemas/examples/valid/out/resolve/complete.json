@@ -1,0 +1,429 @@
+{
+  "schema": "urn:spindle:resolve:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "saved_tracks": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "playlists": {
+          "read_at": "2026-12-03T09:00:05.000Z",
+          "due_at": "2026-12-03T21:00:05.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T09:00:05.000Z",
+          "oldest_item_read_at": "2026-12-02T21:00:07.000Z"
+        },
+        "plays": {
+          "read_at": "2026-12-03T15:00:04.000Z",
+          "due_at": "2026-12-03T15:00:04.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "newest_item_at": "2026-12-03T14:41:52.318Z"
+        },
+        "top": {
+          "read_at": "2026-12-02T21:00:06.000Z",
+          "due_at": "2026-12-03T17:00:06.000Z",
+          "blocked_until": null,
+          "last_error": null
+        }
+      }
+    }
+  },
+  "data": {
+    "outcome": "complete",
+    "counts": {"query_count": 4, "unique_count": 2, "ambiguous_count": 1, "none_count": 1, "deferred_count": 0},
+    "results": [
+      {
+        "index": 0,
+        "line": 1,
+        "why": "opener for the dinner playlist",
+        "status": "unique",
+        "deferred_reason": null,
+        "retry": null,
+        "match": {
+          "query": {
+            "raw": "Bonobo - Kerala",
+            "type": "track",
+            "key": "bonobo kerala",
+            "match_key_version": 2,
+            "interpretations": [{"artists": [], "title": "Bonobo - Kerala"}, {"artists": ["Bonobo"], "title": "Kerala"}]
+          },
+          "status": "unique",
+          "top": {
+            "rank": 1,
+            "score": 1.0,
+            "match_type": "exact",
+            "matched_fields": ["name", "artists/0"],
+            "source": "library",
+            "source_rank": null,
+            "retrieved_at": null,
+            "entity": {
+              "type": "track",
+              "id": "1ZFQgnSr4abu0fHJLOMLHj",
+              "uri": "spotify:track:1ZFQgnSr4abu0fHJLOMLHj",
+              "name": "Kerala",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "0cmWgDlu9CwTgxPhf403hb",
+                  "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+                  "name": "Bonobo"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "7tWn7Qv1Fr1JYM5qTdljOs",
+                "uri": "spotify:album:7tWn7Qv1Fr1JYM5qTdljOs",
+                "name": "Migration",
+                "year": 2017
+              },
+              "duration_ms": 250000,
+              "saved": true,
+              "affinity": 11.834
+            }
+          },
+          "tie_break": null,
+          "candidates": {
+            "items": [
+              {
+                "rank": 1,
+                "score": 1.0,
+                "match_type": "exact",
+                "matched_fields": ["name", "artists/0"],
+                "source": "library",
+                "source_rank": null,
+                "retrieved_at": null,
+                "entity": {
+                  "type": "track",
+                  "id": "1ZFQgnSr4abu0fHJLOMLHj",
+                  "uri": "spotify:track:1ZFQgnSr4abu0fHJLOMLHj",
+                  "name": "Kerala",
+                  "artists": [
+                    {
+                      "type": "artist",
+                      "id": "0cmWgDlu9CwTgxPhf403hb",
+                      "uri": "spotify:artist:0cmWgDlu9CwTgxPhf403hb",
+                      "name": "Bonobo"
+                    }
+                  ],
+                  "album": {
+                    "type": "album",
+                    "id": "7tWn7Qv1Fr1JYM5qTdljOs",
+                    "uri": "spotify:album:7tWn7Qv1Fr1JYM5qTdljOs",
+                    "name": "Migration",
+                    "year": 2017
+                  },
+                  "duration_ms": 250000,
+                  "saved": true,
+                  "affinity": 11.834
+                }
+              }
+            ],
+            "total": 1,
+            "limit": 5,
+            "offset": 0,
+            "next_offset": null,
+            "order": ["match_rank", "-score", "source", "-saved", "-affinity", "name_key", "source_rank", "id"]
+          }
+        }
+      },
+      {
+        "index": 1,
+        "line": 2,
+        "why": null,
+        "status": "unique",
+        "deferred_reason": null,
+        "retry": null,
+        "match": {
+          "query": {
+            "raw": "Men I Trust - Show Me How",
+            "type": "track",
+            "key": "men i trust show me how",
+            "match_key_version": 2,
+            "interpretations": [
+              {"artists": [], "title": "Men I Trust - Show Me How"},
+              {"artists": ["Men I Trust"], "title": "Show Me How"}
+            ]
+          },
+          "status": "unique",
+          "top": {
+            "rank": 1,
+            "score": 1.0,
+            "match_type": "exact",
+            "matched_fields": ["name", "artists/0"],
+            "source": "spotify",
+            "source_rank": 0,
+            "retrieved_at": "2026-12-03T15:20:07.880Z",
+            "entity": {
+              "type": "track",
+              "id": "sVMccPnW4YsnbMMyFa7o0b",
+              "uri": "spotify:track:sVMccPnW4YsnbMMyFa7o0b",
+              "name": "Show Me How",
+              "artists": [
+                {
+                  "type": "artist",
+                  "id": "3zmfs9cQwzJl575W1ZYXeT",
+                  "uri": "spotify:artist:3zmfs9cQwzJl575W1ZYXeT",
+                  "name": "Men I Trust"
+                }
+              ],
+              "album": {
+                "type": "album",
+                "id": "bg6OsYS5BVTAlFNAbQZikU",
+                "uri": "spotify:album:bg6OsYS5BVTAlFNAbQZikU",
+                "name": "Oncle Jazz",
+                "year": 2019
+              },
+              "duration_ms": 215800,
+              "saved": false,
+              "affinity": null
+            }
+          },
+          "tie_break": null,
+          "candidates": {
+            "items": [
+              {
+                "rank": 1,
+                "score": 1.0,
+                "match_type": "exact",
+                "matched_fields": ["name", "artists/0"],
+                "source": "spotify",
+                "source_rank": 0,
+                "retrieved_at": "2026-12-03T15:20:07.880Z",
+                "entity": {
+                  "type": "track",
+                  "id": "sVMccPnW4YsnbMMyFa7o0b",
+                  "uri": "spotify:track:sVMccPnW4YsnbMMyFa7o0b",
+                  "name": "Show Me How",
+                  "artists": [
+                    {
+                      "type": "artist",
+                      "id": "3zmfs9cQwzJl575W1ZYXeT",
+                      "uri": "spotify:artist:3zmfs9cQwzJl575W1ZYXeT",
+                      "name": "Men I Trust"
+                    }
+                  ],
+                  "album": {
+                    "type": "album",
+                    "id": "bg6OsYS5BVTAlFNAbQZikU",
+                    "uri": "spotify:album:bg6OsYS5BVTAlFNAbQZikU",
+                    "name": "Oncle Jazz",
+                    "year": 2019
+                  },
+                  "duration_ms": 215800,
+                  "saved": false,
+                  "affinity": null
+                }
+              },
+              {
+                "rank": 2,
+                "score": 0.7,
+                "match_type": "version",
+                "matched_fields": ["name", "artists/0"],
+                "source": "spotify",
+                "source_rank": 2,
+                "retrieved_at": "2026-12-03T15:20:07.880Z",
+                "entity": {
+                  "type": "track",
+                  "id": "u7EmXKlwiqttG9LPKbCOPI",
+                  "uri": "spotify:track:u7EmXKlwiqttG9LPKbCOPI",
+                  "name": "Show Me How - Live at KEXP",
+                  "artists": [
+                    {
+                      "type": "artist",
+                      "id": "3zmfs9cQwzJl575W1ZYXeT",
+                      "uri": "spotify:artist:3zmfs9cQwzJl575W1ZYXeT",
+                      "name": "Men I Trust"
+                    }
+                  ],
+                  "album": {
+                    "type": "album",
+                    "id": "fB4Pe34a8Bxyt0sUJVIppZ",
+                    "uri": "spotify:album:fB4Pe34a8Bxyt0sUJVIppZ",
+                    "name": "Live at KEXP",
+                    "year": 2022
+                  },
+                  "duration_ms": 230120,
+                  "saved": false,
+                  "affinity": null
+                }
+              }
+            ],
+            "total": 2,
+            "limit": 5,
+            "offset": 0,
+            "next_offset": null,
+            "order": ["match_rank", "-score", "source", "-saved", "-affinity", "name_key", "source_rank", "id"]
+          }
+        }
+      },
+      {
+        "index": 2,
+        "line": 3,
+        "why": null,
+        "status": "ambiguous",
+        "deferred_reason": null,
+        "retry": null,
+        "match": {
+          "query": {
+            "raw": "Caribou - Home",
+            "type": "track",
+            "key": "caribou home",
+            "match_key_version": 2,
+            "interpretations": [{"artists": [], "title": "Caribou - Home"}, {"artists": ["Caribou"], "title": "Home"}]
+          },
+          "status": "ambiguous",
+          "top": null,
+          "tie_break": null,
+          "candidates": {
+            "items": [
+              {
+                "rank": 1,
+                "score": 1.0,
+                "match_type": "exact",
+                "matched_fields": ["name", "artists/0"],
+                "source": "library",
+                "source_rank": null,
+                "retrieved_at": null,
+                "entity": {
+                  "type": "track",
+                  "id": "vhyiHTUQ404zlDGx6KsNtg",
+                  "uri": "spotify:track:vhyiHTUQ404zlDGx6KsNtg",
+                  "name": "Home",
+                  "artists": [
+                    {
+                      "type": "artist",
+                      "id": "4aEnNH9PuU1HF3TsZTru54",
+                      "uri": "spotify:artist:4aEnNH9PuU1HF3TsZTru54",
+                      "name": "Caribou"
+                    }
+                  ],
+                  "album": {
+                    "type": "album",
+                    "id": "6B1by8KrDLGcYtuPisWvRV",
+                    "uri": "spotify:album:6B1by8KrDLGcYtuPisWvRV",
+                    "name": "Suddenly",
+                    "year": 2020
+                  },
+                  "duration_ms": 155760,
+                  "saved": true,
+                  "affinity": 4.2
+                }
+              },
+              {
+                "rank": 2,
+                "score": 1.0,
+                "match_type": "exact",
+                "matched_fields": ["name", "artists/0"],
+                "source": "library",
+                "source_rank": null,
+                "retrieved_at": null,
+                "entity": {
+                  "type": "track",
+                  "id": "9LnMOoYPX3wIIB3N4jMBLh",
+                  "uri": "spotify:track:9LnMOoYPX3wIIB3N4jMBLh",
+                  "name": "Home",
+                  "artists": [
+                    {
+                      "type": "artist",
+                      "id": "4aEnNH9PuU1HF3TsZTru54",
+                      "uri": "spotify:artist:4aEnNH9PuU1HF3TsZTru54",
+                      "name": "Caribou"
+                    }
+                  ],
+                  "album": {
+                    "type": "album",
+                    "id": "KYc9eMIuOpH74FqVD0B6Za",
+                    "uri": "spotify:album:KYc9eMIuOpH74FqVD0B6Za",
+                    "name": "Home (Single)",
+                    "year": 2020
+                  },
+                  "duration_ms": 155760,
+                  "saved": false,
+                  "affinity": null
+                }
+              }
+            ],
+            "total": 2,
+            "limit": 5,
+            "offset": 0,
+            "next_offset": null,
+            "order": ["match_rank", "-score", "source", "-saved", "-affinity", "name_key", "source_rank", "id"]
+          }
+        }
+      },
+      {
+        "index": 3,
+        "line": 5,
+        "why": "deep cut suggested by the user",
+        "status": "none",
+        "deferred_reason": null,
+        "retry": null,
+        "match": {
+          "query": {
+            "raw": "Four Tet - Baby Lou",
+            "type": "track",
+            "key": "four tet baby lou",
+            "match_key_version": 2,
+            "interpretations": [
+              {"artists": [], "title": "Four Tet - Baby Lou"},
+              {"artists": ["Four Tet"], "title": "Baby Lou"}
+            ]
+          },
+          "status": "none",
+          "top": null,
+          "tie_break": null,
+          "candidates": {
+            "items": [
+              {
+                "rank": 1,
+                "score": 0.15,
+                "match_type": "fuzzy",
+                "matched_fields": ["name", "artists/0"],
+                "source": "spotify",
+                "source_rank": 0,
+                "retrieved_at": "2026-12-03T15:20:07.880Z",
+                "entity": {
+                  "type": "track",
+                  "id": "KLEygSkBrChaVmhMyxCwjh",
+                  "uri": "spotify:track:KLEygSkBrChaVmhMyxCwjh",
+                  "name": "Baby",
+                  "artists": [
+                    {
+                      "type": "artist",
+                      "id": "7Eu1txygG6nJttLHbZdQOh",
+                      "uri": "spotify:artist:7Eu1txygG6nJttLHbZdQOh",
+                      "name": "Four Tet"
+                    }
+                  ],
+                  "album": {
+                    "type": "album",
+                    "id": "gVfRDkCgiYx2I4pcByAbNv",
+                    "uri": "spotify:album:gVfRDkCgiYx2I4pcByAbNv",
+                    "name": "Sixteen Oceans",
+                    "year": 2020
+                  },
+                  "duration_ms": 263000,
+                  "saved": false,
+                  "affinity": null
+                }
+              }
+            ],
+            "total": 1,
+            "limit": 5,
+            "offset": 0,
+            "next_offset": null,
+            "order": ["match_rank", "-score", "source", "-saved", "-affinity", "name_key", "source_rank", "id"]
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,1507 @@
+{
+ "schema": "urn:spindle:contract:2",
+ "contract": "2.0.0",
+ "meta": {
+  "as_of": "2026-12-03T15:20:08.000Z",
+  "generated_at": "2026-12-03T15:20:08.002Z",
+  "freshness": null
+ },
+ "data": {
+  "contract": "2.0.0",
+  "invocation": {
+   "synopsis": "spindle <command path> [positional arguments and flags, in any order]",
+   "command_path_first": true,
+   "end_of_flags": "--",
+   "stdin": "-",
+   "bool_true_values": [
+    "1",
+    "t",
+    "T",
+    "TRUE",
+    "true",
+    "True"
+   ],
+   "bool_false_values": [
+    "0",
+    "f",
+    "F",
+    "FALSE",
+    "false",
+    "False"
+   ],
+   "json_flag": "--json",
+   "paging": {
+    "limit_flag": "--limit",
+    "offset_flag": "--offset",
+    "no_cap": 0
+   }
+  },
+  "commands": [
+   {
+    "path": [
+     "auth",
+     "status"
+    ],
+    "summary": "Show the saved login and check the account",
+    "args": [],
+    "flags": [
+     {
+      "name": "--force",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": true,
+      "requires_confirmation": true,
+      "description": "call Spotify even while a recorded back-off is in force"
+     },
+     {
+      "name": "--json",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "write JSON documents (README: Documents)"
+     }
+    ],
+    "effects": {
+     "spotify": {
+      "calls": "read",
+      "buckets": [
+       {
+        "bucket": "account",
+        "when": "always, unless not logged in"
+       }
+      ],
+      "gated_by_backoffs": true
+     },
+     "db": {
+      "access": "write",
+      "must_exist": false,
+      "creates": false,
+      "migrates": false
+     },
+     "lock": "token",
+     "reads_kinds": [],
+     "idempotency": [
+      "read_only"
+     ],
+     "requires_confirmation": false,
+     "user_only": false
+    },
+    "input_schemas": [],
+    "output_schemas": [
+     "urn:spindle:auth.status:2"
+    ],
+    "json_exempt": false,
+    "error_codes": [
+     "backed_off",
+     "busy",
+     "db_schema_newer",
+     "internal",
+     "interrupted",
+     "locked",
+     "quota_exceeded",
+     "rate_limited",
+     "usage"
+    ]
+   },
+   {
+    "path": [
+     "completion"
+    ],
+    "summary": "Print a shell completion script",
+    "args": [
+     {
+      "name": "shell",
+      "required": true,
+      "variadic": false,
+      "accepts_stdin": false,
+      "value_type": "choice"
+     }
+    ],
+    "flags": [],
+    "effects": {
+     "spotify": {
+      "calls": "none",
+      "buckets": [],
+      "gated_by_backoffs": false
+     },
+     "db": {
+      "access": "none",
+      "must_exist": false,
+      "creates": false,
+      "migrates": false
+     },
+     "lock": null,
+     "reads_kinds": [],
+     "idempotency": [
+      "read_only"
+     ],
+     "requires_confirmation": false,
+     "user_only": false
+    },
+    "input_schemas": [],
+    "output_schemas": [],
+    "json_exempt": true,
+    "error_codes": [
+     "internal",
+     "usage"
+    ]
+   },
+   {
+    "path": [
+     "find"
+    ],
+    "summary": "Look up tracks, artists, albums, playlists and tags in the library",
+    "args": [
+     {
+      "name": "words",
+      "required": true,
+      "variadic": true,
+      "accepts_stdin": false,
+      "value_type": "query"
+     }
+    ],
+    "flags": [
+     {
+      "name": "--as-of",
+      "shorthand": null,
+      "value_type": "timestamp",
+      "choices": null,
+      "default": null,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "the evaluation time (default now)"
+     },
+     {
+      "name": "--json",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "write JSON documents (README: Documents)"
+     },
+     {
+      "name": "--limit",
+      "shorthand": null,
+      "value_type": "integer",
+      "choices": null,
+      "default": 20,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "most candidates to list (0 for all)"
+     },
+     {
+      "name": "--offset",
+      "shorthand": null,
+      "value_type": "integer",
+      "choices": null,
+      "default": 0,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "candidates to skip"
+     },
+     {
+      "name": "--type",
+      "shorthand": null,
+      "value_type": "string_list",
+      "choices": [
+       "album",
+       "artist",
+       "playlist",
+       "tag",
+       "track"
+      ],
+      "default": null,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "only these types"
+     }
+    ],
+    "effects": {
+     "spotify": {
+      "calls": "none",
+      "buckets": [],
+      "gated_by_backoffs": false
+     },
+     "db": {
+      "access": "read",
+      "must_exist": true,
+      "creates": false,
+      "migrates": false
+     },
+     "lock": null,
+     "reads_kinds": [
+      "saved_tracks",
+      "saved_albums",
+      "followed_artists",
+      "playlists"
+     ],
+     "idempotency": [
+      "read_only"
+     ],
+     "requires_confirmation": false,
+     "user_only": false
+    },
+    "input_schemas": [],
+    "output_schemas": [
+     "urn:spindle:find:2"
+    ],
+    "json_exempt": false,
+    "error_codes": [
+     "busy",
+     "db_migration_required",
+     "db_schema_newer",
+     "internal",
+     "interrupted",
+     "kind_mismatch",
+     "no_database",
+     "usage"
+    ]
+   },
+   {
+    "path": [
+     "migrate"
+    ],
+    "summary": "Apply the database migrations this binary needs",
+    "args": [],
+    "flags": [
+     {
+      "name": "--json",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "write JSON documents (README: Documents)"
+     }
+    ],
+    "effects": {
+     "spotify": {
+      "calls": "none",
+      "buckets": [],
+      "gated_by_backoffs": false
+     },
+     "db": {
+      "access": "write",
+      "must_exist": false,
+      "creates": false,
+      "migrates": true
+     },
+     "lock": "sync",
+     "reads_kinds": [],
+     "idempotency": [
+      "repeatable"
+     ],
+     "requires_confirmation": true,
+     "user_only": false
+    },
+    "input_schemas": [],
+    "output_schemas": [
+     "urn:spindle:migrate:2"
+    ],
+    "json_exempt": false,
+    "error_codes": [
+     "busy",
+     "db_schema_newer",
+     "internal",
+     "interrupted",
+     "locked",
+     "usage"
+    ]
+   },
+   {
+    "path": [
+     "plan",
+     "apply"
+    ],
+    "summary": "Apply a checked plan to Spotify",
+    "args": [
+     {
+      "name": "file",
+      "required": true,
+      "variadic": false,
+      "accepts_stdin": true,
+      "value_type": "path"
+     }
+    ],
+    "flags": [
+     {
+      "name": "--check-id",
+      "shorthand": null,
+      "value_type": "integer",
+      "choices": null,
+      "default": null,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "apply exactly this check"
+     },
+     {
+      "name": "--force",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": true,
+      "requires_confirmation": true,
+      "description": "call Spotify even while a recorded back-off is in force"
+     },
+     {
+      "name": "--json",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "write JSON documents (README: Documents)"
+     },
+     {
+      "name": "--resend-create",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": true,
+      "requires_confirmation": true,
+      "description": "recreate a playlist the person confirmed was never created"
+     }
+    ],
+    "effects": {
+     "spotify": {
+      "calls": "write",
+      "buckets": [
+       {
+        "bucket": "playlists",
+        "when": "always"
+       },
+       {
+        "bucket": "library",
+        "when": "delete and restore ops"
+       }
+      ],
+      "gated_by_backoffs": true
+     },
+     "db": {
+      "access": "write",
+      "must_exist": true,
+      "creates": false,
+      "migrates": false
+     },
+     "lock": "sync",
+     "reads_kinds": [
+      "playlists"
+     ],
+     "idempotency": [
+      "replay",
+      "resumable"
+     ],
+     "requires_confirmation": true,
+     "user_only": false
+    },
+    "input_schemas": [
+     "urn:spindle:plan:1"
+    ],
+    "output_schemas": [
+     "urn:spindle:plan.apply:2"
+    ],
+    "json_exempt": false,
+    "error_codes": [
+     "auth_required",
+     "backed_off",
+     "busy",
+     "check_expired",
+     "check_mismatch",
+     "check_superseded",
+     "config_invalid",
+     "config_missing",
+     "create_name_taken",
+     "create_pending",
+     "db_migration_required",
+     "db_schema_newer",
+     "forbidden",
+     "internal",
+     "interrupted",
+     "invalid_input",
+     "locked",
+     "no_database",
+     "not_checked",
+     "not_managed",
+     "playlist_changed_since_check",
+     "playlist_not_in_library",
+     "quota_exceeded",
+     "rate_limited",
+     "resume_conflict",
+     "spotify_unavailable",
+     "usage"
+    ]
+   },
+   {
+    "path": [
+     "sync"
+    ],
+    "summary": "Copy the Spotify library into the local database",
+    "args": [],
+    "flags": [
+     {
+      "name": "--artist-lookups",
+      "shorthand": null,
+      "value_type": "integer",
+      "choices": null,
+      "default": 100,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "most artist lookups this run (0 to skip)"
+     },
+     {
+      "name": "--backup",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "also make today's database backup (keeps 7)"
+     },
+     {
+      "name": "--force",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": true,
+      "requires_confirmation": true,
+      "description": "call Spotify even while a recorded back-off is in force"
+     },
+     {
+      "name": "--full",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "re-read and rewrite everything"
+     },
+     {
+      "name": "--json",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "write JSON documents (README: Documents)"
+     },
+     {
+      "name": "--only",
+      "shorthand": null,
+      "value_type": "string_list",
+      "choices": [
+       "plays",
+       "library",
+       "playlists",
+       "top"
+      ],
+      "default": null,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "run only these steps, whatever their interval"
+     },
+     {
+      "name": "--quiet",
+      "shorthand": "-q",
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "no human-readable output; never changes the exit code or a document"
+     },
+     {
+      "name": "--skip-if-locked",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "exit 0 with outcome none when another run holds the lock"
+     }
+    ],
+    "effects": {
+     "spotify": {
+      "calls": "read",
+      "buckets": [
+       {
+        "bucket": "playlists",
+        "when": "playlists step"
+       },
+       {
+        "bucket": "library",
+        "when": "library step"
+       },
+       {
+        "bucket": "plays",
+        "when": "plays step"
+       },
+       {
+        "bucket": "top",
+        "when": "top step"
+       },
+       {
+        "bucket": "catalog",
+        "when": "artist lookups, in every step"
+       },
+       {
+        "bucket": "account",
+        "when": "playlists step, when the user is not stored yet or under --full"
+       }
+      ],
+      "gated_by_backoffs": true
+     },
+     "db": {
+      "access": "write",
+      "must_exist": false,
+      "creates": true,
+      "migrates": true
+     },
+     "lock": "sync",
+     "reads_kinds": [
+      "plays",
+      "saved_tracks",
+      "saved_albums",
+      "followed_artists",
+      "playlists",
+      "top",
+      "artist_details"
+     ],
+     "idempotency": [
+      "resumable"
+     ],
+     "requires_confirmation": false,
+     "user_only": false
+    },
+    "input_schemas": [],
+    "output_schemas": [
+     "urn:spindle:sync:2"
+    ],
+    "json_exempt": false,
+    "error_codes": [
+     "auth_required",
+     "backed_off",
+     "busy",
+     "config_invalid",
+     "config_missing",
+     "db_schema_newer",
+     "forbidden",
+     "internal",
+     "interrupted",
+     "locked",
+     "quota_exceeded",
+     "rate_limited",
+     "spotify_unavailable",
+     "usage"
+    ]
+   },
+   {
+    "path": [
+     "sync",
+     "status"
+    ],
+    "summary": "Show what sync has done and what holds it back",
+    "args": [],
+    "flags": [
+     {
+      "name": "--as-of",
+      "shorthand": null,
+      "value_type": "timestamp",
+      "choices": null,
+      "default": null,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "the evaluation time (default now)"
+     },
+     {
+      "name": "--json",
+      "shorthand": null,
+      "value_type": "bool",
+      "choices": null,
+      "default": false,
+      "override": false,
+      "requires_confirmation": false,
+      "description": "write JSON documents (README: Documents)"
+     }
+    ],
+    "effects": {
+     "spotify": {
+      "calls": "none",
+      "buckets": [],
+      "gated_by_backoffs": false
+     },
+     "db": {
+      "access": "read",
+      "must_exist": true,
+      "creates": false,
+      "migrates": false
+     },
+     "lock": null,
+     "reads_kinds": [
+      "plays",
+      "saved_tracks",
+      "saved_albums",
+      "followed_artists",
+      "playlists",
+      "top",
+      "artist_details"
+     ],
+     "idempotency": [
+      "read_only"
+     ],
+     "requires_confirmation": false,
+     "user_only": false
+    },
+    "input_schemas": [],
+    "output_schemas": [
+     "urn:spindle:sync.status:2"
+    ],
+    "json_exempt": false,
+    "error_codes": [
+     "busy",
+     "db_migration_required",
+     "db_schema_newer",
+     "internal",
+     "interrupted",
+     "no_database",
+     "usage"
+    ]
+   }
+  ],
+  "schemas": [
+   {
+    "name": "auth.logout",
+    "urn": "urn:spindle:auth.logout:2",
+    "kind": "output"
+   },
+   {
+    "name": "auth.status",
+    "urn": "urn:spindle:auth.status:2",
+    "kind": "output"
+   },
+   {
+    "name": "common",
+    "urn": "urn:spindle:common:2",
+    "kind": "common"
+   },
+   {
+    "name": "config.change",
+    "urn": "urn:spindle:config.change:2",
+    "kind": "output"
+   },
+   {
+    "name": "config",
+    "urn": "urn:spindle:config:2",
+    "kind": "output"
+   },
+   {
+    "name": "contract.schema",
+    "urn": "urn:spindle:contract.schema:2",
+    "kind": "output"
+   },
+   {
+    "name": "contract",
+    "urn": "urn:spindle:contract:2",
+    "kind": "output"
+   },
+   {
+    "name": "error",
+    "urn": "urn:spindle:error:2",
+    "kind": "output"
+   },
+   {
+    "name": "find",
+    "urn": "urn:spindle:find:2",
+    "kind": "output"
+   },
+   {
+    "name": "help",
+    "urn": "urn:spindle:help:2",
+    "kind": "output"
+   },
+   {
+    "name": "migrate",
+    "urn": "urn:spindle:migrate:2",
+    "kind": "output"
+   },
+   {
+    "name": "plan.apply",
+    "urn": "urn:spindle:plan.apply:2",
+    "kind": "output"
+   },
+   {
+    "name": "plan",
+    "urn": "urn:spindle:plan:1",
+    "kind": "input"
+   },
+   {
+    "name": "resolve-line",
+    "urn": "urn:spindle:resolve-line:1",
+    "kind": "input"
+   },
+   {
+    "name": "schedule",
+    "urn": "urn:spindle:schedule:2",
+    "kind": "output"
+   },
+   {
+    "name": "subject-line",
+    "urn": "urn:spindle:subject-line:1",
+    "kind": "input"
+   },
+   {
+    "name": "sync.status",
+    "urn": "urn:spindle:sync.status:2",
+    "kind": "output"
+   },
+   {
+    "name": "sync",
+    "urn": "urn:spindle:sync:2",
+    "kind": "output"
+   },
+   {
+    "name": "tag-apply-line",
+    "urn": "urn:spindle:tag-apply-line:1",
+    "kind": "input"
+   },
+   {
+    "name": "version",
+    "urn": "urn:spindle:version:2",
+    "kind": "output"
+   }
+  ],
+  "error_codes": [
+   {
+    "code": "add_remove_overlap",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "ambiguous",
+    "exit_code": 3,
+    "class": "not_found"
+   },
+   {
+    "code": "auth_required",
+    "exit_code": 4,
+    "class": "auth_config"
+   },
+   {
+    "code": "backed_off",
+    "exit_code": 75,
+    "class": "retry_later"
+   },
+   {
+    "code": "busy",
+    "exit_code": 75,
+    "class": "retry_later"
+   },
+   {
+    "code": "check_expired",
+    "exit_code": 5,
+    "class": "conflict"
+   },
+   {
+    "code": "check_mismatch",
+    "exit_code": 5,
+    "class": "conflict"
+   },
+   {
+    "code": "check_superseded",
+    "exit_code": 5,
+    "class": "conflict"
+   },
+   {
+    "code": "comment_not_allowed",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "config_invalid",
+    "exit_code": 4,
+    "class": "auth_config"
+   },
+   {
+    "code": "config_missing",
+    "exit_code": 4,
+    "class": "auth_config"
+   },
+   {
+    "code": "conflict",
+    "exit_code": 5,
+    "class": "conflict"
+   },
+   {
+    "code": "copies_need_all_copies",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "create_name_taken",
+    "exit_code": 5,
+    "class": "conflict"
+   },
+   {
+    "code": "create_pending",
+    "exit_code": 75,
+    "class": "retry_later"
+   },
+   {
+    "code": "db_migration_required",
+    "exit_code": 6,
+    "class": "version_skew"
+   },
+   {
+    "code": "db_schema_newer",
+    "exit_code": 6,
+    "class": "version_skew"
+   },
+   {
+    "code": "duplicate_playlist",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "duplicate_subject",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "duplicate_track",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "forbidden",
+    "exit_code": 4,
+    "class": "auth_config"
+   },
+   {
+    "code": "internal",
+    "exit_code": 1,
+    "class": "internal"
+   },
+   {
+    "code": "interrupted",
+    "exit_code": 130,
+    "class": "interrupted"
+   },
+   {
+    "code": "invalid_input",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "invalid_query",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "invalid_tag_name",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "invalid_type",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "invalid_uri",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "invalid_value",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "json_syntax",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "kind_mismatch",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "line_too_long",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "local_track_not_allowed",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "locked",
+    "exit_code": 75,
+    "class": "retry_later"
+   },
+   {
+    "code": "missing_field",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "multiple_energy",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "no_apply_changed_playlist",
+    "exit_code": 3,
+    "class": "not_found"
+   },
+   {
+    "code": "no_changes",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "no_data_yet",
+    "exit_code": 3,
+    "class": "not_found"
+   },
+   {
+    "code": "no_database",
+    "exit_code": 3,
+    "class": "not_found"
+   },
+   {
+    "code": "not_checked",
+    "exit_code": 5,
+    "class": "conflict"
+   },
+   {
+    "code": "not_deleted",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "not_found",
+    "exit_code": 3,
+    "class": "not_found"
+   },
+   {
+    "code": "not_managed",
+    "exit_code": 5,
+    "class": "conflict"
+   },
+   {
+    "code": "nothing_to_undo",
+    "exit_code": 3,
+    "class": "not_found"
+   },
+   {
+    "code": "op_on_created_playlist",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "op_on_deleted_playlist",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "output_exists",
+    "exit_code": 5,
+    "class": "conflict"
+   },
+   {
+    "code": "playlist_changed_since_check",
+    "exit_code": 5,
+    "class": "conflict"
+   },
+   {
+    "code": "playlist_deleted",
+    "exit_code": 5,
+    "class": "conflict"
+   },
+   {
+    "code": "playlist_not_in_library",
+    "exit_code": 5,
+    "class": "conflict"
+   },
+   {
+    "code": "position_out_of_range",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "position_with_unavailable",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "quota_exceeded",
+    "exit_code": 75,
+    "class": "retry_later"
+   },
+   {
+    "code": "rate_limited",
+    "exit_code": 75,
+    "class": "retry_later"
+   },
+   {
+    "code": "reason_required",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "rename_without_change",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "reorder_mismatch",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "resume_conflict",
+    "exit_code": 5,
+    "class": "conflict"
+   },
+   {
+    "code": "run_cap",
+    "exit_code": 75,
+    "class": "retry_later"
+   },
+   {
+    "code": "spotify_unavailable",
+    "exit_code": 75,
+    "class": "retry_later"
+   },
+   {
+    "code": "stale_read",
+    "exit_code": 75,
+    "class": "retry_later"
+   },
+   {
+    "code": "track_not_in_playlist",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "unknown_field",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "unknown_help_topic",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "unknown_tag",
+    "exit_code": 3,
+    "class": "not_found"
+   },
+   {
+    "code": "unsupported_platform",
+    "exit_code": 69,
+    "class": "unsupported"
+   },
+   {
+    "code": "usage",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "version_mixed",
+    "exit_code": 2,
+    "class": "usage"
+   },
+   {
+    "code": "version_unsupported",
+    "exit_code": 2,
+    "class": "usage"
+   }
+  ],
+  "exit_codes": [
+   {
+    "exit_code": 0,
+    "class": "success",
+    "description": "success",
+    "codes": []
+   },
+   {
+    "exit_code": 1,
+    "class": "internal",
+    "description": "a bug or an unclassified failure",
+    "codes": [
+     "internal"
+    ]
+   },
+   {
+    "exit_code": 2,
+    "class": "usage",
+    "description": "bad arguments or invalid input",
+    "codes": [
+     "add_remove_overlap",
+     "comment_not_allowed",
+     "copies_need_all_copies",
+     "duplicate_playlist",
+     "duplicate_subject",
+     "duplicate_track",
+     "invalid_input",
+     "invalid_query",
+     "invalid_tag_name",
+     "invalid_type",
+     "invalid_uri",
+     "invalid_value",
+     "json_syntax",
+     "kind_mismatch",
+     "line_too_long",
+     "local_track_not_allowed",
+     "missing_field",
+     "multiple_energy",
+     "no_changes",
+     "not_deleted",
+     "op_on_created_playlist",
+     "op_on_deleted_playlist",
+     "position_out_of_range",
+     "position_with_unavailable",
+     "reason_required",
+     "rename_without_change",
+     "reorder_mismatch",
+     "track_not_in_playlist",
+     "unknown_field",
+     "unknown_help_topic",
+     "usage",
+     "version_mixed",
+     "version_unsupported"
+    ]
+   },
+   {
+    "exit_code": 3,
+    "class": "not_found",
+    "description": "not found, ambiguous, or no database yet",
+    "codes": [
+     "ambiguous",
+     "no_apply_changed_playlist",
+     "no_data_yet",
+     "no_database",
+     "not_found",
+     "nothing_to_undo",
+     "unknown_tag"
+    ]
+   },
+   {
+    "exit_code": 4,
+    "class": "auth_config",
+    "description": "login or configuration needed, or Spotify refused the account",
+    "codes": [
+     "auth_required",
+     "config_invalid",
+     "config_missing",
+     "forbidden"
+    ]
+   },
+   {
+    "exit_code": 5,
+    "class": "conflict",
+    "description": "conflicts with the current state",
+    "codes": [
+     "check_expired",
+     "check_mismatch",
+     "check_superseded",
+     "conflict",
+     "create_name_taken",
+     "not_checked",
+     "not_managed",
+     "output_exists",
+     "playlist_changed_since_check",
+     "playlist_deleted",
+     "playlist_not_in_library",
+     "resume_conflict"
+    ]
+   },
+   {
+    "exit_code": 6,
+    "class": "version_skew",
+    "description": "database and binary versions differ",
+    "codes": [
+     "db_migration_required",
+     "db_schema_newer"
+    ]
+   },
+   {
+    "exit_code": 69,
+    "class": "unsupported",
+    "description": "unsupported on this platform",
+    "codes": [
+     "unsupported_platform"
+    ]
+   },
+   {
+    "exit_code": 75,
+    "class": "retry_later",
+    "description": "try again later",
+    "codes": [
+     "backed_off",
+     "busy",
+     "create_pending",
+     "locked",
+     "quota_exceeded",
+     "rate_limited",
+     "run_cap",
+     "spotify_unavailable",
+     "stale_read"
+    ]
+   },
+   {
+    "exit_code": 130,
+    "class": "interrupted",
+    "description": "interrupted",
+    "codes": [
+     "interrupted"
+    ]
+   }
+  ],
+  "quota_model": {
+   "version": 1,
+   "window": "rolling_24h",
+   "window_promised": false,
+   "remaining_known": false,
+   "requests_counted": "every_attempt",
+   "buckets": [
+    {
+     "bucket": "playlists",
+     "endpoints": [
+      "/me/playlists",
+      "/playlists/..."
+     ],
+     "quota_scope": "bucket"
+    },
+    {
+     "bucket": "library",
+     "endpoints": [
+      "/me/tracks",
+      "/me/albums",
+      "/me/following",
+      "/me/library"
+     ],
+     "quota_scope": "bucket"
+    },
+    {
+     "bucket": "plays",
+     "endpoints": [
+      "/me/player/..."
+     ],
+     "quota_scope": "bucket"
+    },
+    {
+     "bucket": "top",
+     "endpoints": [
+      "/me/top/..."
+     ],
+     "quota_scope": "bucket"
+    },
+    {
+     "bucket": "catalog",
+     "endpoints": [
+      "/artists",
+      "/tracks",
+      "/albums",
+      "/search"
+     ],
+     "quota_scope": "bucket"
+    },
+    {
+     "bucket": "account",
+     "endpoints": [
+      "/me"
+     ],
+     "quota_scope": "all"
+    }
+   ]
+  },
+  "sync_policy": {
+   "steps": [
+    {
+     "step": "plays",
+     "min_interval_seconds": 0,
+     "reads_kinds": [
+      "plays"
+     ],
+     "buckets": [
+      "plays",
+      "catalog"
+     ]
+    },
+    {
+     "step": "library",
+     "min_interval_seconds": 43200,
+     "reads_kinds": [
+      "saved_tracks",
+      "saved_albums",
+      "followed_artists"
+     ],
+     "buckets": [
+      "library",
+      "catalog"
+     ]
+    },
+    {
+     "step": "playlists",
+     "min_interval_seconds": 43200,
+     "reads_kinds": [
+      "playlists"
+     ],
+     "buckets": [
+      "playlists",
+      "account",
+      "catalog"
+     ]
+    },
+    {
+     "step": "top",
+     "min_interval_seconds": 72000,
+     "reads_kinds": [
+      "top"
+     ],
+     "buckets": [
+      "top",
+      "catalog"
+     ]
+    }
+   ],
+   "artist_lookups_per_run": 100
+  },
+  "retry_defaults": {
+   "rate_limit_seconds": 60,
+   "quota_seconds": 3600,
+   "poll_seconds": 60,
+   "sync_lock_wait_ms": 3000,
+   "token_lock_wait_ms": 90000,
+   "busy_timeout_ms": 5000,
+   "max_in_process_wait_seconds": 30
+  },
+  "match_key_version": 2,
+  "input_formats": [
+   {
+    "name": "plan",
+    "urn": "urn:spindle:plan:1",
+    "major": 1,
+    "accepted_majors": [
+     1
+    ],
+    "read_by": [
+     "plan apply",
+     "plan check"
+    ]
+   },
+   {
+    "name": "resolve-line",
+    "urn": "urn:spindle:resolve-line:1",
+    "major": 1,
+    "accepted_majors": [
+     1
+    ],
+    "read_by": [
+     "resolve"
+    ]
+   },
+   {
+    "name": "subject-line",
+    "urn": "urn:spindle:subject-line:1",
+    "major": 1,
+    "accepted_majors": [
+     1
+    ],
+    "read_by": [
+     "note",
+     "tag add",
+     "tag rm"
+    ]
+   },
+   {
+    "name": "tag-apply-line",
+    "urn": "urn:spindle:tag-apply-line:1",
+    "major": 1,
+    "accepted_majors": [
+     1
+    ],
+    "read_by": [
+     "tag apply"
+    ]
+   }
+  ],
+  "env": [
+   {
+    "name": "CLICOLOR_FORCE",
+    "affects": [
+     "text_color"
+    ],
+    "description": "colour text output even when not on a terminal (not 0)"
+   },
+   {
+    "name": "NO_COLOR",
+    "affects": [
+     "text_color"
+    ],
+    "description": "never colour text output"
+   },
+   {
+    "name": "SPINDLE_CLIENT_ID",
+    "affects": [
+     "client_id"
+    ],
+    "description": "overrides config client_id"
+   },
+   {
+    "name": "SPINDLE_REDIRECT_PORT",
+    "affects": [
+     "redirect_port"
+    ],
+    "description": "overrides config redirect_port"
+   },
+   {
+    "name": "TERM",
+    "affects": [
+     "text_color"
+    ],
+    "description": "dumb disables colour"
+   },
+   {
+    "name": "XDG_CONFIG_HOME",
+    "affects": [
+     "config_file",
+     "token_file",
+     "token_lock"
+    ],
+    "description": "config directory (default ~/.config)"
+   },
+   {
+    "name": "XDG_DATA_HOME",
+    "affects": [
+     "database",
+     "backups_dir",
+     "sync_log",
+     "sync_lock"
+    ],
+    "description": "data directory (default ~/.local/share)"
+   }
+  ]
+ }
+}

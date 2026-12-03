@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:playlist.ls:2",
+  "title": "spindle playlist ls",
+  "description": "The user's own playlists still in the library (only managed ones with --managed). Local; never calls Spotify. data is a List paged by --limit (default 20) and --offset.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:playlist.ls:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": { "$ref": "urn:spindle:common:2#/$defs/Meta" },
+    "data": {
+      "description": "Order: -managed (managed playlists first), name_key, id.",
+      "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/ListBase" }],
+      "properties": {
+        "items": { "items": { "$ref": "#/$defs/PlaylistInfo" } },
+        "order": { "const": ["-managed", "name_key", "id"] }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "PlaylistInfo": {
+      "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/PlaylistRef" }],
+      "required": ["description", "collaborative", "created_by_spindle", "snapshot_id", "last_added_at", "fetched_at"],
+      "properties": {
+        "description": {
+          "description": "The playlist's description; \"\" when it is empty, null when Spotify returned none.",
+          "type": ["string", "null"]
+        },
+        "collaborative": { "type": "boolean" },
+        "created_by_spindle": { "type": "boolean" },
+        "snapshot_id": {
+          "description": "The Spotify snapshot the stored entries were read at; null until the entries are first read.",
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "last_added_at": {
+          "description": "The newest added_at among the stored entries; null when the playlist is empty or no entry has a date.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "fetched_at": {
+          "description": "When spindle last read the entries from Spotify; null until then.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        }
+      },
+      "unevaluatedProperties": false
+    }
+  }
+}

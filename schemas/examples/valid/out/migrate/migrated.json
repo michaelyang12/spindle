@@ -1,0 +1,16 @@
+{
+  "schema": "urn:spindle:migrate:2",
+  "contract": "2.0.0",
+  "meta": {"as_of": "2026-12-03T15:20:08.000Z", "generated_at": "2026-12-03T15:20:09.871Z", "freshness": null},
+  "data": {
+    "outcome": "migrated",
+    "path": "/home/u/.local/share/spindle/spindle.db",
+    "from_version": 10,
+    "to_version": 12,
+    "supported_version": 12,
+    "applied": [
+      {"version": 11, "name": "as_of_affinity"},
+      {"version": 12, "name": "sync_attempts"}
+    ]
+  }
+}

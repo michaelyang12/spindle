@@ -1,0 +1,88 @@
+{
+  "schema": "urn:spindle:sync:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T16:00:01.000Z",
+    "generated_at": "2026-12-03T16:00:04.009Z",
+    "freshness": null
+  },
+  "data": {
+    "outcome": "none",
+    "skip": {
+      "reason": "locked",
+      "holder": {
+        "command": "plan apply",
+        "argv": [
+          "spindle",
+          "plan",
+          "apply",
+          "/home/u/.local/share/spindle/plans/thursday-dinner.json",
+          "--check-id",
+          "12",
+          "--json"
+        ],
+        "pid": 41231,
+        "started_at": "2026-12-03T15:59:47.000Z"
+      }
+    },
+    "started_at": "2026-12-03T16:00:01.000Z",
+    "duration_ms": 3008,
+    "steps": [],
+    "artist_lookups": null,
+    "warnings": [],
+    "requests": {
+      "sent": 0,
+      "by_bucket": {}
+    },
+    "waits": [],
+    "freshness": {
+      "kinds": {
+        "plays": {
+          "read_at": "2026-12-03T15:00:02.204Z",
+          "due_at": "2026-12-03T15:00:02.204Z",
+          "blocked_until": null,
+          "last_error": null,
+          "newest_item_at": "2026-12-03T14:52:40.000Z"
+        },
+        "saved_tracks": {
+          "read_at": "2026-12-03T15:00:04.302Z",
+          "due_at": "2026-12-04T03:00:04.302Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "saved_albums": {
+          "read_at": "2026-12-03T15:00:04.302Z",
+          "due_at": "2026-12-04T03:00:04.302Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "followed_artists": {
+          "read_at": "2026-12-03T15:00:04.302Z",
+          "due_at": "2026-12-04T03:00:04.302Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "playlists": {
+          "read_at": "2026-12-03T09:00:00.000Z",
+          "due_at": "2026-12-03T21:00:00.000Z",
+          "blocked_until": null,
+          "last_error": null,
+          "list_read_at": "2026-12-03T09:00:00.000Z",
+          "oldest_item_read_at": "2026-12-02T21:00:00.000Z"
+        },
+        "top": {
+          "read_at": "2026-12-03T09:00:00.000Z",
+          "due_at": "2026-12-04T05:00:00.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "artist_details": {
+          "pending": 0,
+          "paused": false
+        }
+      }
+    },
+    "backup": null,
+    "backups_removed": []
+  }
+}

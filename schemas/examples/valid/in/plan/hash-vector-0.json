@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "ops": [
+    {
+      "op": "create",
+      "name": "Thursday Dinner",
+      "tracks": [
+        "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+        "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw"
+      ]
+    },
+    {
+      "op": "add",
+      "playlist": "37i9dQZF1DXcBWIGoYBM5M",
+      "tracks": [
+        "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"
+      ],
+      "position": 0
+    },
+    {
+      "op": "delete",
+      "playlists": [
+        "5ABHKGoOzxkaa28ttQV9sE"
+      ]
+    }
+  ]
+}

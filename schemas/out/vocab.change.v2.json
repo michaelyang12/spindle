@@ -1,0 +1,309 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:vocab.change:2",
+  "title": "spindle vocab add, alias, unalias, rename, rm",
+  "description": "One vocabulary change, written in one transaction, with the tag as stored afterwards (re-read, never built from the arguments) and every judgment the change generated. Local; never calls Spotify.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:vocab.change:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "$ref": "urn:spindle:common:2#/$defs/Meta"
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "command",
+        "action",
+        "tag",
+        "old_name",
+        "old_name_state",
+        "alias",
+        "reason",
+        "match",
+        "recorded_at",
+        "affected",
+        "counts"
+      ],
+      "properties": {
+        "command": {
+          "enum": [
+            "vocab add",
+            "vocab alias",
+            "vocab unalias",
+            "vocab rename",
+            "vocab rm"
+          ]
+        },
+        "action": {
+          "description": "added (vocab add, a new name); revived (vocab add of a retired name, same kind); alias_added; alias_removed; renamed (to a free name, or reviving a retired tag of the same kind); merged (into an existing tag of the same kind); swapped (renamed to one of its own aliases); deleted (vocab rm of a tag never used: removed with its aliases); retired (vocab rm of a used tag: removed from its subjects and kept for its history).",
+          "enum": [
+            "added",
+            "revived",
+            "alias_added",
+            "alias_removed",
+            "renamed",
+            "merged",
+            "swapped",
+            "deleted",
+            "retired"
+          ]
+        },
+        "tag": {
+          "description": "The tag as stored after the change: the added or revived tag; the tag the alias resolves (resolved) to; the tag under its new name, or the tag merged into; the retired tag (retired_at set). Null for deleted.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/VocabTag"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "old_name": {
+          "description": "The name the tag had before: for renamed, merged and swapped the renamed tag's old name; for deleted and retired the dropped tag's name. Null otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "old_name_state": {
+          "description": "What old_name is now, for renamed, merged and swapped: alias (the tag was never used, or swapped: the old name resolves to the new tag as an alias, which vocab unalias frees) or retired (kept for its judgments, resolving to the new tag; vocab add revives it). Null otherwise.",
+          "enum": [
+            "alias",
+            "retired",
+            null
+          ]
+        },
+        "alias": {
+          "description": "The alias, normalized, for alias_added and alias_removed; null otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "--reason, stored on every generated judgment (vocab rename and rm); null otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "match": {
+          "description": "The lookup of the existing tag the command acted on (the target of vocab alias, the alias of vocab unalias, the tag of vocab rename and rm). Null for vocab add, which looks nothing up.",
+          "anyOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/UniqueMatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recorded_at": {
+          "description": "The time stored on the generated judgments; null when none were generated.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "affected": {
+          "description": "Complete array: every subject the change re-tagged (renamed, merged) or untagged (retired), with the judgments generated for it (cause vocab_renamed, vocab_merged or vocab_retired; reason as given). Ordered by the subject's first judgment id ascending. [] for every other action.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Affected"
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": [
+            "affected_count",
+            "judgment_count"
+          ],
+          "properties": {
+            "affected_count": {
+              "description": "Length of affected.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "judgment_count": {
+              "description": "Judgments generated, over every affected subject.",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "deleted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "tag": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "tag": {
+                "$ref": "urn:spindle:common:2#/$defs/VocabTag"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "alias_added",
+                  "alias_removed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "alias": {
+                "type": "string"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "alias": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "renamed",
+                  "merged",
+                  "swapped"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "old_name": {
+                "type": "string"
+              },
+              "old_name_state": {
+                "enum": [
+                  "alias",
+                  "retired"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "old_name_state": {
+                "const": null
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "added",
+                  "revived",
+                  "alias_added",
+                  "alias_removed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "old_name": {
+                "type": "null"
+              },
+              "affected": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "added",
+                  "revived"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "match": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "match": {
+                "$ref": "urn:spindle:common:2#/$defs/UniqueMatch"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Affected": {
+      "type": "object",
+      "required": [
+        "subject",
+        "judgments"
+      ],
+      "properties": {
+        "subject": {
+          "$ref": "urn:spindle:common:2#/$defs/Subject"
+        },
+        "judgments": {
+          "description": "By id ascending.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/JudgmentRecord"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

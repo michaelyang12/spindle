@@ -1,0 +1,268 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:tag.write:2",
+  "title": "spindle tag add, tag rm, tag apply",
+  "description": "Judgments recorded by tag add, tag rm or tag apply, all in one transaction (G8). Local; never calls Spotify. A refused batch records nothing and exits with an error document listing every problem. Replaying a batch records nothing: each tag change reports already_tagged or not_tagged.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:tag.write:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "$ref": "urn:spindle:common:2#/$defs/Meta"
+    },
+    "data": {
+      "$ref": "#/$defs/Data"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": [
+        "command",
+        "recorded_at",
+        "results",
+        "counts",
+        "warnings"
+      ],
+      "properties": {
+        "command": {
+          "enum": [
+            "tag add",
+            "tag rm",
+            "tag apply"
+          ]
+        },
+        "recorded_at": {
+          "description": "The time stored on every judgment this run recorded; null when it recorded none.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "results": {
+          "description": "Complete array, not a List: a write's record cannot be paged. One entry per distinct subject, in input order (index ascending).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SubjectResult"
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": [
+            "subject_count",
+            "judgment_count",
+            "unchanged_count"
+          ],
+          "properties": {
+            "subject_count": {
+              "description": "Length of results.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "judgment_count": {
+              "description": "Judgments recorded, generated ones (energy_replaced) included.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "unchanged_count": {
+              "description": "Requested tag changes that were already as asked (already_tagged plus not_tagged).",
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "warnings": {
+          "description": "Warning problems, ordered by location: edition_match when an edition match decided a subject (a stricter consumer may refuse it).",
+          "type": "array",
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/Warning"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SubjectResult": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/WriteItem"
+        }
+      ],
+      "required": [
+        "status",
+        "reason",
+        "tags",
+        "judgments"
+      ],
+      "properties": {
+        "status": {
+          "description": "recorded when at least one judgment was recorded for the subject, unchanged when every tag change was already as asked.",
+          "enum": [
+            "recorded",
+            "unchanged"
+          ]
+        },
+        "reason": {
+          "description": "The reason stored on the subject's judgments: --reason, or the line's reason.",
+          "type": "string",
+          "minLength": 1
+        },
+        "tags": {
+          "description": "One entry per requested tag change, ordered by location (argument index; on a tag apply line, /add before /remove, array indexes numerically).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TagChange"
+          }
+        },
+        "judgments": {
+          "description": "Every judgment recorded for the subject, generated ones included, by id ascending. A recorded tag change's judgment_id is among them.",
+          "type": "array",
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/JudgmentRecord"
+          }
+        }
+      },
+      "unevaluatedProperties": false,
+      "if": {
+        "properties": {
+          "status": {
+            "const": "unchanged"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "judgments": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "judgments": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "TagChange": {
+      "description": "One requested add or remove of one tag on one subject.",
+      "type": "object",
+      "required": [
+        "op",
+        "given",
+        "tag",
+        "match_type",
+        "location",
+        "status",
+        "judgment_id"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "add",
+            "remove"
+          ]
+        },
+        "given": {
+          "description": "The tag name as written.",
+          "type": "string"
+        },
+        "tag": {
+          "description": "The vocabulary tag it resolved to.",
+          "$ref": "urn:spindle:common:2#/$defs/TagRef"
+        },
+        "match_type": {
+          "description": "How the name reached the tag: exact (equal normalized names), alias, or renamed (through a rename chain).",
+          "enum": [
+            "exact",
+            "alias",
+            "renamed"
+          ]
+        },
+        "location": {
+          "$ref": "urn:spindle:common:2#/$defs/Location"
+        },
+        "status": {
+          "description": "recorded; already_tagged (an add the subject already carried); not_tagged (a remove the subject did not carry). No-ops record nothing (G8).",
+          "enum": [
+            "recorded",
+            "already_tagged",
+            "not_tagged"
+          ]
+        },
+        "judgment_id": {
+          "description": "The judgment recorded, or null for a no-op.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "recorded"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "judgment_id": {
+                "type": "integer"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "judgment_id": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "add"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "recorded",
+                  "already_tagged"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "recorded",
+                  "not_tagged"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

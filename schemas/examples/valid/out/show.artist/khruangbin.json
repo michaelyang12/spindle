@@ -1,0 +1,149 @@
+{
+  "schema": "urn:spindle:show.artist:2",
+  "contract": "2.0.0",
+  "meta": {
+    "as_of": "2026-12-03T15:20:08.000Z",
+    "generated_at": "2026-12-03T15:20:08.131Z",
+    "freshness": {
+      "kinds": {
+        "saved_tracks": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "saved_albums": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "followed_artists": {
+          "read_at": "2026-12-03T09:00:03.000Z",
+          "due_at": "2026-12-03T21:00:03.000Z",
+          "blocked_until": null,
+          "last_error": null
+        },
+        "artist_details": {"pending": 0, "paused": true}
+      }
+    }
+  },
+  "data": {
+    "type": "artist",
+    "id": "2mVVjNmdjXZZDvhgQWiakk",
+    "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+    "name": "Khruangbin",
+    "genres": [],
+    "followed": true,
+    "fetched_at": "2026-11-02T09:00:41.000Z",
+    "saved_track_count": 4,
+    "saved_album_count": 1,
+    "tags": [
+      {
+        "tag": "warm",
+        "kind": "mood",
+        "tagged_at": "2026-11-18T20:11:45.000Z",
+        "reason": "the user's words: 'Khruangbin is my warm-weather band'",
+        "judgment_id": 101
+      },
+      {
+        "tag": "psychedelic rock",
+        "kind": "genre",
+        "tagged_at": "2026-11-18T20:11:45.000Z",
+        "reason": "widely described as psychedelic rock with Thai funk and dub influences",
+        "judgment_id": 102
+      }
+    ],
+    "notes": {"items": [], "total": 0, "limit": 0, "offset": 0, "next_offset": null, "order": ["-judgment_id"]},
+    "tracks": {
+      "items": [
+        {
+          "track": {
+            "type": "track",
+            "id": "2V5VQIpKLaIAuuKfWcl9Sq",
+            "uri": "spotify:track:2V5VQIpKLaIAuuKfWcl9Sq",
+            "name": "Texas Sun",
+            "artists": [
+              {
+                "type": "artist",
+                "id": "2mVVjNmdjXZZDvhgQWiakk",
+                "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                "name": "Khruangbin"
+              },
+              {
+                "type": "artist",
+                "id": "3qnGvpP8Yth1AqSBMqON5x",
+                "uri": "spotify:artist:3qnGvpP8Yth1AqSBMqON5x",
+                "name": "Leon Bridges"
+              }
+            ],
+            "album": {
+              "type": "album",
+              "id": "wuaSAJIoaGHtLwGQ47sRB7",
+              "uri": "spotify:album:wuaSAJIoaGHtLwGQ47sRB7",
+              "name": "Texas Sun",
+              "year": 2020
+            },
+            "duration_ms": 252293
+          },
+          "saved_at": "2026-10-14T18:22:09.000Z"
+        },
+        {
+          "track": {
+            "type": "track",
+            "id": "6Ga9n1uOhK1T1F1oTeNFMw",
+            "uri": "spotify:track:6Ga9n1uOhK1T1F1oTeNFMw",
+            "name": "Maria También",
+            "artists": [
+              {
+                "type": "artist",
+                "id": "2mVVjNmdjXZZDvhgQWiakk",
+                "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                "name": "Khruangbin"
+              }
+            ],
+            "album": {
+              "type": "album",
+              "id": "h9lRJBZHZSX8fP2PmXT2S0",
+              "uri": "spotify:album:h9lRJBZHZSX8fP2PmXT2S0",
+              "name": "Con Todo El Mundo",
+              "year": 2018
+            },
+            "duration_ms": 191306
+          },
+          "saved_at": "2025-07-03T08:15:44.000Z"
+        },
+        {
+          "track": {
+            "type": "track",
+            "id": "g1r9AK6VbbbdDqZtpIcWh0",
+            "uri": "spotify:track:g1r9AK6VbbbdDqZtpIcWh0",
+            "name": "Friday Morning",
+            "artists": [
+              {
+                "type": "artist",
+                "id": "2mVVjNmdjXZZDvhgQWiakk",
+                "uri": "spotify:artist:2mVVjNmdjXZZDvhgQWiakk",
+                "name": "Khruangbin"
+              }
+            ],
+            "album": {
+              "type": "album",
+              "id": "h9lRJBZHZSX8fP2PmXT2S0",
+              "uri": "spotify:album:h9lRJBZHZSX8fP2PmXT2S0",
+              "name": "Con Todo El Mundo",
+              "year": 2018
+            },
+            "duration_ms": 227773
+          },
+          "saved_at": "2025-07-03T08:15:44.000Z"
+        }
+      ],
+      "total": 5,
+      "limit": 3,
+      "offset": 0,
+      "next_offset": 3,
+      "order": ["-saved_at", "name_key", "id"]
+    }
+  }
+}

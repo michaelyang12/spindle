@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:contract.schema:2",
+  "title": "spindle contract schema <name or urn>",
+  "description": "One of the running binary's embedded schemas, exactly as checked in. Local. Without --json the bare schema is printed. An unknown name is not_found.",
+  "type": "object",
+  "required": ["schema", "contract", "meta", "data"],
+  "properties": {
+    "schema": { "const": "urn:spindle:contract.schema:2" },
+    "contract": { "$ref": "urn:spindle:common:2#/$defs/ContractVersion" },
+    "meta": {
+      "allOf": [{ "$ref": "urn:spindle:common:2#/$defs/Meta" }],
+      "properties": { "freshness": { "type": "null" } }
+    },
+    "data": { "$ref": "#/$defs/Data" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Data": {
+      "type": "object",
+      "required": ["name", "urn", "schema"],
+      "properties": {
+        "name": { "description": "The schema's name: sync.status, plan, common.", "type": "string", "pattern": "^[a-z][a-z.-]*$" },
+        "urn": { "type": "string", "pattern": "^urn:spindle:[a-z][a-z.-]*:[0-9]+$" },
+        "schema": {
+          "description": "The JSON Schema (2020-12) document, with $schema https://json-schema.org/draft/2020-12/schema and $id equal to urn. Not constrained further here, since a $id key inside properties would read as a schema identifier.",
+          "type": "object",
+          "required": ["$schema", "$id"]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

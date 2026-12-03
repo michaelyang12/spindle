@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:spindle:show.playlist:2",
+  "title": "spindle show playlist",
+  "description": "One of the user's playlists with its metadata, judgments and stored entries. Local; never calls Spotify. --limit (default 20) and --offset page data.entries; tags and notes are always complete.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contract",
+    "meta",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:spindle:show.playlist:2"
+    },
+    "contract": {
+      "$ref": "urn:spindle:common:2#/$defs/ContractVersion"
+    },
+    "meta": {
+      "$ref": "urn:spindle:common:2#/$defs/Meta"
+    },
+    "data": {
+      "$ref": "#/$defs/PlaylistDetail"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Complete": {
+      "description": "A List not governed by --limit or --offset: it always holds every item, so total equals the number of items.",
+      "properties": {
+        "limit": {
+          "const": 0
+        },
+        "offset": {
+          "const": 0
+        },
+        "next_offset": {
+          "type": "null"
+        }
+      }
+    },
+    "PlaylistDetail": {
+      "allOf": [
+        {
+          "$ref": "urn:spindle:common:2#/$defs/PlaylistRef"
+        }
+      ],
+      "required": [
+        "description",
+        "owner_id",
+        "collaborative",
+        "created_by_spindle",
+        "snapshot_id",
+        "fetched_at",
+        "removed_at",
+        "tags",
+        "notes",
+        "entries"
+      ],
+      "properties": {
+        "description": {
+          "description": "The playlist's description; \"\" when it is empty, null when Spotify returned none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "collaborative": {
+          "type": "boolean"
+        },
+        "created_by_spindle": {
+          "type": "boolean"
+        },
+        "snapshot_id": {
+          "description": "The Spotify snapshot the stored entries were read at; null until the entries are first read.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "fetched_at": {
+          "description": "When spindle last read the entries from Spotify; null until then.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "removed_at": {
+          "description": "When the playlist left the user's library (deleted); null while it is in the library.",
+          "$ref": "urn:spindle:common:2#/$defs/TimestampOrNull"
+        },
+        "tags": {
+          "description": "The playlist's current tags, at most one per vocabulary tag. Ordered by kind (mood, energy, context, genre), then tag.",
+          "type": "array",
+          "items": {
+            "$ref": "urn:spindle:common:2#/$defs/TagEntry"
+          }
+        },
+        "notes": {
+          "description": "Every note on the playlist, newest first. Order: -judgment_id.",
+          "allOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/ListBase"
+            },
+            {
+              "$ref": "#/$defs/Complete"
+            }
+          ],
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "urn:spindle:common:2#/$defs/NoteEntry"
+              }
+            },
+            "order": {
+              "const": [
+                "-judgment_id"
+              ]
+            }
+          }
+        },
+        "entries": {
+          "description": "The stored entries, as of fetched_at. total equals track_count. Order: position.",
+          "allOf": [
+            {
+              "$ref": "urn:spindle:common:2#/$defs/ListBase"
+            }
+          ],
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "urn:spindle:common:2#/$defs/PlaylistEntry"
+              }
+            },
+            "order": {
+              "const": [
+                "position"
+              ]
+            }
+          }
+        }
+      },
+      "unevaluatedProperties": false
+    }
+  }
+}
