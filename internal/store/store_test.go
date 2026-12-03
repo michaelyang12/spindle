@@ -254,22 +254,22 @@ func TestResolveTrack(t *testing.T) {
 	}
 }
 
-func TestGetTrackAndArtist(t *testing.T) {
+func TestShowTrackAndArtist(t *testing.T) {
 	db := openTemp(t)
 	seed(t, db)
 	ctx := context.Background()
-	tr, err := store.GetTrack(ctx, db, fakespotify.TrackTexasSun)
+	tr, err := store.ShowTrack(ctx, db, fakespotify.TrackTexasSun, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tr.Artists) != 2 || tr.Artists[0].Name != "Khruangbin" || tr.Artists[1].Name != "Leon Bridges" || tr.SavedAt == "" {
+	if len(tr.Artists) != 2 || tr.Artists[0].Name != "Khruangbin" || tr.Artists[1].Name != "Leon Bridges" || tr.SavedAt == nil {
 		t.Fatalf("track = %+v", tr)
 	}
-	ar, err := store.GetArtist(ctx, db, fakespotify.ArtistKhruangbin, 10, "")
+	ar, err := store.ShowArtist(ctx, db, fakespotify.ArtistKhruangbin, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ar.Tracks.Total != 4 || ar.SavedTracks != 1 || len(ar.Tracks.Items) != 4 || ar.Tracks.Items[0].ID != fakespotify.TrackTexasSun {
+	if ar.Tracks.Total != 4 || ar.SavedTrackCount != 1 || len(ar.Tracks.Items) != 4 || ar.Tracks.Items[0].Track.ID != fakespotify.TrackTexasSun {
 		t.Fatalf("artist = %+v", ar)
 	}
 	if len(ar.Genres) != 0 {
