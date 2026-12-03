@@ -185,8 +185,9 @@ A refused input lists **every** problem, ordered by `line`, then `pointer`
 
 A refused batch, plan or argument list has `error.code` and
 `error.exit_code` equal to those of its **first problem in severity order**
-2 > 4 > 5 > 3 > 75, ties broken by location order. `problems` lists every
-problem. So a plan whose only problem is an ambiguous playlist name exits 3
+2 > 4 > 5 > 3 > 75, ties broken by location order; `error.details` holds
+that problem's details too, so the code's required details are always
+present. `problems` lists every problem. So a plan whose only problem is an ambiguous playlist name exits 3
 with code `ambiguous`, and a plan with one schema violation and one unknown
 track exits 2.
 

@@ -154,7 +154,7 @@ func (a *app) classify(err error) contract.Error {
 		for _, p := range be.problems {
 			out.Problems = append(out.Problems, a.problemOf(p))
 		}
-		out.Code = firstBySeverity(out.Problems)
+		takeFirstProblem(&out)
 		out.Actions = append(out.Actions, a.fixActions(be.fix, be.note)...)
 	case errors.As(err, &ce) && ce.code == "":
 		inner := a.classify(ce.err)
@@ -234,7 +234,7 @@ func (a *app) classifyKnown(err error, out contract.Error) contract.Error {
 		for _, p := range ip.Problems {
 			out.Problems = append(out.Problems, planProblem(ip.Path, p))
 		}
-		out.Code = firstBySeverity(out.Problems)
+		takeFirstProblem(&out)
 		out.Actions = append(out.Actions, a.fixActions("spindle plan check --help", "fix the plan file and check it again")...)
 	case errors.As(err, &se):
 		code := contract.Code(se.Code)
@@ -418,10 +418,10 @@ func (a *app) problemOf(p problem) contract.Problem {
 	return cp
 }
 
-func firstBySeverity(ps []contract.Problem) contract.Code {
-	best := contract.Internal
-	rank := 99
-	for _, p := range ps {
+// firstProblem is the index of the first error in severity order, or -1.
+func firstProblem(ps []contract.Problem) int {
+	best, rank := -1, 99
+	for i, p := range ps {
 		if p.Severity != "error" {
 			continue
 		}
@@ -430,10 +430,27 @@ func firstBySeverity(ps []contract.Problem) contract.Code {
 			r = 5
 		}
 		if r < rank {
-			best, rank = p.Code, r
+			best, rank = i, r
 		}
 	}
 	return best
+}
+
+// takeFirstProblem gives a refused batch the code of its first problem in
+// severity order, and that problem's details (which the code's schema may
+// require), keeping details the batch already set.
+func takeFirstProblem(out *contract.Error) {
+	i := firstProblem(out.Problems)
+	if i < 0 {
+		out.Code = contract.Internal
+		return
+	}
+	out.Code = out.Problems[i].Code
+	for k, v := range out.Problems[i].Details {
+		if _, ok := out.Details[k]; !ok {
+			out.Details[k] = v
+		}
+	}
 }
 
 func locationText(l *contract.Location) string {
