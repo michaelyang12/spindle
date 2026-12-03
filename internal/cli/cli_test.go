@@ -1628,6 +1628,12 @@ func TestSyncAndResolveDuringBackoff(t *testing.T) {
 		json.Unmarshal([]byte(r.stdout), &rs) != nil || len(rs.Items) != 1 || len(rs.Remaining) != 1 || rs.Remaining[0] != "Leon Bridges - Coming Home" {
 		t.Fatalf("resolve during back-off: %d %s %s", r.code, r.stdout, r.stderr)
 	}
+	// When the library answers every query, nothing waited: exit 0.
+	rs.Remaining = nil
+	e.jsonOK(&rs, "resolve", "Khruangbin - Maria También")
+	if len(rs.Items) != 1 || rs.Remaining == nil || len(rs.Remaining) != 0 || len(e.fake.RequestLog()) != before {
+		t.Fatalf("library-only resolve during back-off = %+v", rs)
+	}
 }
 
 func TestSyncWithoutSpotifyLoginStillBacksUp(t *testing.T) {

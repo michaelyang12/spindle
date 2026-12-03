@@ -128,7 +128,8 @@ recorded (override with --force), and records one when it is rate-limited.`,
 				}
 				results = append(results, res)
 			}
-			if backoff != nil {
+			// The back-off is an error only when it held a query back.
+			if len(waiting) > 0 {
 				runErr = backoff
 				out.Remaining = append(waiting, out.Remaining...)
 			}
