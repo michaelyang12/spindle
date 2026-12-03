@@ -57,6 +57,8 @@ type app struct {
 	newLaunchd      func() (*schedule.Launchd, error)
 
 	db *store.DB
+	// asOf is --as-of, the evaluation time; nil means now.
+	asOf *time.Time
 	// now is the clock; nil means time.Now.
 	now func() time.Time
 
@@ -174,6 +176,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 	root.SetErr(a.stderr)
 	cmd, err := root.ExecuteContextC(ctx)
 	a.close()
+	store.SetAsOf(time.Time{})
 	if err == nil {
 		return 0
 	}
@@ -313,6 +316,7 @@ Agents: spindle help agents.`,
 		a.docTopic("agents", "Instructions and playbooks for AI agents driving spindle (AGENTS.md)", a.docs.Agents),
 		a.docTopic("skill", "A Claude Code skill that points agents at those instructions (SKILL.md)", a.docs.Skill),
 	)
+	a.addAsOfFlags(root)
 	root.SetHelpCommand(helpCmd())
 	root.InitDefaultHelpCmd()
 	root.SetHelpFunc(a.jsonHelp("text/plain", root.HelpFunc()))

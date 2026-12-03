@@ -49,7 +49,7 @@ spindle show and spindle sql. Local: it never calls Spotify.`,
 			if err != nil {
 				return err
 			}
-			asOf := a.clock()
+			asOf := a.evalTime()
 			p, err := store.BuildProfile(cmd.Context(), db, store.ProfileOptions{
 				Paging: store.Paging{Limit: limit, Offset: offset}, AsOf: asOf, Actions: a.fixActions})
 			if err != nil {

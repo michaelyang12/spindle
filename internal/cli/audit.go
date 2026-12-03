@@ -39,7 +39,7 @@ each track once removes its duplicates.`,
 			if err != nil {
 				return err
 			}
-			res, err := store.BuildAudit(cmd.Context(), db, store.AuditOptions{StaleDays: staleDays, AsOf: a.clock(), Limit: limit, Offset: offset})
+			res, err := store.BuildAudit(cmd.Context(), db, store.AuditOptions{StaleDays: staleDays, AsOf: a.evalTime(), Limit: limit, Offset: offset})
 			if err != nil {
 				return err
 			}

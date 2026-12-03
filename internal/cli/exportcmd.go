@@ -45,7 +45,7 @@ written (urn:spindle:export.write:2 with --json).`,
 			}
 			now := a.clock()
 			var buf bytes.Buffer
-			if err := writeJSONTo(&buf, contract.NewDocument("export", exp, now, now, nil)); err != nil {
+			if err := writeJSONTo(&buf, contract.NewDocument("export", exp, a.evalTime(), now, nil)); err != nil {
 				return err
 			}
 			doc := buf.Bytes()

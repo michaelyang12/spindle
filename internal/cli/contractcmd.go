@@ -32,8 +32,7 @@ func (a *app) clock() time.Time {
 
 // writeDoc prints a contract 2 result document for the named output schema.
 func (a *app) writeDoc(schema string, data any, fresh *contract.Freshness) error {
-	now := a.clock()
-	return a.writeJSON(contract.NewDocument(schema, data, now, now, fresh))
+	return a.writeJSON(contract.NewDocument(schema, data, a.evalTime(), a.clock(), fresh))
 }
 
 func (a *app) contractCmd() *cobra.Command {
