@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/store"
 )
 
@@ -31,10 +32,11 @@ func seedTies(t *testing.T, db *store.DB) {
 		('pz', 0, 'spotify:track:tz', 'tz', '2020-01-01T00:00:00Z'), ('pa', 0, 'spotify:track:tz', 'tz', '2020-01-01T00:00:00Z')`)
 }
 
-func profileIDs(s store.Section) []string {
-	ids := make([]string, 0, len(s.Items))
-	for _, it := range s.Items {
-		ids = append(ids, it.ID)
+// idsOf maps list items to their IDs.
+func idsOf[T any](items []T, id func(T) string) []string {
+	ids := make([]string, 0, len(items))
+	for _, it := range items {
+		ids = append(ids, id(it))
 	}
 	return ids
 }
@@ -51,16 +53,16 @@ func TestListsBreakTiesByID(t *testing.T) {
 	seedTies(t, db)
 	ctx := context.Background()
 
-	p, err := store.BuildProfile(ctx, db, 10)
+	p, err := store.BuildProfile(ctx, db, store.ProfileOptions{Paging: store.Paging{Limit: 10}, AsOf: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantIDs(t, "recent_saves", profileIDs(p.RecentSaves), []string{"tx", "ty", "tz"})
-	wantIDs(t, "on_repeat_30d", profileIDs(p.OnRepeat), []string{"tx", "ty", "tz"})
-	wantIDs(t, "most_liked_artists", profileIDs(p.MostLiked), []string{"ar_a", "ar_b"})
-	wantIDs(t, "playlists_by_size", profileIDs(p.PlaylistSizes), []string{"pa", "pz"})
+	wantIDs(t, "recent_saves", idsOf(p.RecentSaves.Items, func(s store.SavedTrack) string { return s.Track.ID }), []string{"tx", "ty", "tz"})
+	wantIDs(t, "on_repeat", idsOf(p.OnRepeat.Items, func(s store.PlayedTrack) string { return s.Track.ID }), []string{"tx", "ty", "tz"})
+	wantIDs(t, "most_liked_artists", idsOf(p.MostLikedArtists.Items, func(a store.LikedArtist) string { return a.Artist.ID }), []string{"ar_a", "ar_b"})
+	wantIDs(t, "playlists_by_size", idsOf(p.PlaylistsBySize.Items, func(r contract.PlaylistRef) string { return r.ID }), []string{"pa", "pz"})
 	// tz sits in two playlists; tx and ty tie on score and name.
-	wantIDs(t, "top_affinity", profileIDs(p.Affinity), []string{"tz", "tx", "ty"})
+	wantIDs(t, "top_affinity", idsOf(p.TopAffinity.Items, func(a store.AffinityTrack) string { return a.Track.ID }), []string{"tz", "tx", "ty"})
 
 	a, err := store.BuildAudit(ctx, db, 30, 0, "")
 	if err != nil {

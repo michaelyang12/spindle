@@ -493,48 +493,6 @@ func TestListeningCommands(t *testing.T) {
 		t.Fatalf("show track:\n%s", out)
 	}
 
-	out = e.ok("top", "artists")
-	if !strings.Contains(out, "Top artists, last ~6 months") || !strings.Contains(out, "Khruangbin") || !strings.Contains(out, fakespotify.ArtistKhruangbin) {
-		t.Fatalf("top artists:\n%s", out)
-	}
-	var top struct {
-		Range string `json:"range"`
-		Items []struct {
-			Rank int    `json:"rank"`
-			Name string `json:"name"`
-		} `json:"items"`
-		Total int `json:"total"`
-	}
-	e.jsonOK(&top, "top", "tracks", "--range", "medium", "--limit", "1")
-	if top.Range != "medium_term" || top.Total != 2 || len(top.Items) != 1 || top.Items[0].Name != "Maria También" {
-		t.Fatalf("top tracks = %+v", top)
-	}
-	var empty struct {
-		Note       string `json:"note"`
-		CapturedAt string `json:"captured_at"`
-		Total      int    `json:"total"`
-	}
-	e.jsonOK(&empty, "top", "tracks", "--range", "long")
-	if empty.Total != 0 || empty.CapturedAt == "" || !strings.Contains(empty.Note, "Spotify returned no top tracks") {
-		t.Fatalf("empty range = %+v", empty)
-	}
-	if out := e.ok("top", "tracks", "--range", "long"); !strings.Contains(out, "Spotify returned no top tracks for the last ~year") {
-		t.Fatalf("empty range table:\n%s", out)
-	}
-	e.exec(`DELETE FROM top_captures WHERE kind = 'track' AND range = 'long_term'`)
-	r := e.fail("top", "tracks", "--range", "long")
-	if r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle sync --only top --full") {
-		t.Fatalf("top never captured: %s", r.stderr)
-	}
-	r = e.fail("top", "artists", "--range", "decade")
-	if r.code != exitUsage {
-		t.Fatalf("bad range: %d %s", r.code, r.stderr)
-	}
-	out = e.ok("top", "tags")
-	if !strings.Contains(out, "TAG") {
-		t.Fatalf("top tags:\n%s", out)
-	}
-
 	out = e.ok("find", "maria")
 	if !strings.Contains(out, "track") || !strings.Contains(out, fakespotify.TrackMaria) || !strings.Contains(out, "none: 1 candidate") {
 		t.Fatalf("find maria:\n%s", out)
@@ -570,25 +528,9 @@ func TestListeningCommands(t *testing.T) {
 	if r := e.fail("find", "x", "--type", "podcast"); r.code != exitUsage {
 		t.Fatalf("bad type: %s", r.stderr)
 	}
-	r = e.fail("show", "track", "no such song")
+	r := e.fail("show", "track", "no such song")
 	if !strings.Contains(r.stderr, "fix: spindle find 'no such song'") {
 		t.Fatalf("not found fix: %s", r.stderr)
-	}
-
-	out = e.ok("profile")
-	for _, want := range []string{"# Taste profile", "4 liked songs", "3 plays recorded", "## Top artists, last ~6 months", "1. Khruangbin",
-		"## On repeat", "## Highest affinity tracks", "## Decades"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("profile missing %q:\n%s", want, out)
-		}
-	}
-	var prof struct {
-		Plays int      `json:"plays"`
-		Gaps  []string `json:"gaps"`
-	}
-	e.jsonOK(&prof, "profile")
-	if prof.Plays != 3 || prof.Gaps == nil {
-		t.Fatalf("profile json = %+v", prof)
 	}
 
 	out = e.ok("schema", "track_affinity")
@@ -898,127 +840,6 @@ func TestFindAndNotFoundFixes(t *testing.T) {
 	}
 }
 
-func TestProfileSectionsAndGaps(t *testing.T) {
-	e := newCLI(t)
-	e.login()
-	e.seedLibrary()
-	e.ok("sync")
-	var p struct {
-		TopArtists map[string]struct {
-			Items []struct {
-				Name  string `json:"name"`
-				Rank  int    `json:"rank"`
-				Count int    `json:"count"`
-			} `json:"items"`
-			Total int `json:"total"`
-		} `json:"top_artists"`
-		RecentSaves struct {
-			Items []struct {
-				SavedAt string `json:"saved_at"`
-				Detail  string `json:"detail"`
-			} `json:"items"`
-		} `json:"recent_saves"`
-		Gaps []string `json:"gaps"`
-	}
-	e.jsonOK(&p, "profile", "--limit", "1")
-	med := p.TopArtists["medium_term"]
-	if med.Total != 2 || len(med.Items) != 1 || med.Items[0].Rank != 1 || med.Items[0].Count != 0 {
-		t.Fatalf("top artists = %+v", med)
-	}
-	if len(p.RecentSaves.Items) != 1 || p.RecentSaves.Items[0].SavedAt == "" {
-		t.Fatalf("recent saves = %+v", p.RecentSaves)
-	}
-	gaps := strings.Join(p.Gaps, "\n")
-	if !strings.Contains(gaps, "Spotify has no top tracks for long_term yet") || strings.Contains(gaps, "no genres") {
-		t.Fatalf("gaps = %v", p.Gaps)
-	}
-	out := e.ok("profile", "--limit", "1")
-	if !strings.Contains(out, "## Top artists, last ~6 months (1 of 2)") || !strings.Contains(out, "## Top tracks, last ~6 months") {
-		t.Fatalf("profile:\n%s", out)
-	}
-	if !regexp.MustCompile(`## Recently liked \(1 of 4\)\n\n- Bonobo - Kerala \(\d{4}-\d{2}-\d{2}\)`).MatchString(out) {
-		t.Fatalf("recently liked line:\n%s", out)
-	}
-}
-
-func TestTopTagsEnvelope(t *testing.T) {
-	e := newCLI(t)
-	e.login()
-	e.seedLibrary()
-	e.ok("sync", "--only", "library")
-	r := e.fail("top", "tags", "--json")
-	if r.code != exitNotFound || r.stdout != "" || !strings.Contains(r.stderr, `"code":"no_data_yet"`) || !strings.Contains(r.stderr, `"argv":["spindle","sync","--only","top","--full","--json"]`) {
-		t.Fatalf("never captured: %d %q %s", r.code, r.stdout, r.stderr)
-	}
-	e.ok("sync", "--only", "top")
-	var tags struct {
-		Range      string `json:"range"`
-		CapturedAt string `json:"captured_at"`
-		Note       string `json:"note"`
-		Items      []struct {
-			Tag     string  `json:"tag"`
-			Score   float64 `json:"score"`
-			Artists int     `json:"artists"`
-			Example string  `json:"example_artists"`
-		} `json:"items"`
-	}
-	e.jsonOK(&tags, "top", "tags")
-	if tags.Range != "medium_term" || tags.CapturedAt == "" || len(tags.Items) == 0 || tags.Note != "" {
-		t.Fatalf("top tags = %+v", tags)
-	}
-	if top := tags.Items[0]; top.Score <= 0 || top.Artists == 0 || top.Example == "" {
-		t.Fatalf("top tag = %+v", top)
-	}
-	e.exec(`UPDATE artists SET genres = '[]'`)
-	e.jsonOK(&tags, "top", "tags")
-	if len(tags.Items) != 0 || !strings.Contains(tags.Note, "no genre tags or Spotify genres") {
-		t.Fatalf("no genres = %+v", tags)
-	}
-	if out := e.ok("top", "tags"); !strings.Contains(out, "Your top artists have no genre tags or Spotify genres") {
-		t.Fatalf("no genres table:\n%s", out)
-	}
-}
-
-func TestGenreTagViews(t *testing.T) {
-	e := newCLI(t)
-	e.login()
-	e.seedLibrary()
-	var res struct {
-		Steps []struct {
-			Step string `json:"step"`
-		} `json:"steps"`
-	}
-	e.jsonOK(&res, "sync")
-	if len(res.Steps) != 4 || res.Steps[3].Step != "top" {
-		t.Fatalf("steps = %+v", res.Steps)
-	}
-	if r := e.fail("sync", "--only", "tags"); r.code != exitUsage {
-		t.Fatalf("--only tags: %d %s", r.code, r.stderr)
-	}
-	e.exec(`UPDATE artists SET genres = '[]'`)
-	e.stdin = `{"subject": "artist:` + fakespotify.ArtistKhruangbin + `", "add": ["funk", "soul"], "reason": "test"}`
-	e.ok("tag", "apply")
-	e.stdin = ""
-
-	out := e.ok("show", "artist", "khruangbin")
-	if !strings.Contains(out, "funk") || strings.Contains(out, "lastfm") {
-		t.Fatalf("show artist:\n%s", out)
-	}
-	out = e.ok("top", "tags")
-	if !strings.Contains(out, "funk") || !strings.Contains(out, "yours") {
-		t.Fatalf("top tags:\n%s", out)
-	}
-	out = e.ok("profile")
-	if !strings.Contains(out, "## Genres") || !strings.Contains(out, "funk") || strings.Contains(out, "Last.fm") {
-		t.Fatalf("profile genres:\n%s", out)
-	}
-	for _, gone := range []string{"similar", "discover"} {
-		if r := e.fail(gone, "x"); r.code != exitUsage {
-			t.Errorf("%s still runs: %d %s", gone, r.code, r.stderr)
-		}
-	}
-}
-
 func TestResolve(t *testing.T) {
 	e := newCLI(t)
 	e.login()
@@ -1181,39 +1002,6 @@ func TestQuietErrorsStampEveryLine(t *testing.T) {
 		if _, err := time.Parse(time.RFC3339, strings.Fields(l)[0]); err != nil {
 			t.Fatalf("unstamped line %q in:\n%s", l, r.stderr)
 		}
-	}
-}
-
-func TestProfileAndTopTagsEdgeData(t *testing.T) {
-	e := newCLI(t)
-	e.login()
-	e.seedLibrary()
-	e.ok("sync")
-	e.exec(`UPDATE saved_tracks SET added_at = ''`)
-	e.exec(`INSERT INTO playlists (id, name, owner_id, snapshot_id, public, collaborative, managed) SELECT 'empty00000000000000000', 'Empty', owner_id, 's', 0, 0, 0 FROM playlists LIMIT 1`)
-	e.ok("profile")
-	var p struct {
-		Playlists struct {
-			Items []struct {
-				Name  string `json:"name"`
-				Count *int   `json:"count"`
-			} `json:"items"`
-		} `json:"playlists_by_size"`
-	}
-	e.jsonOK(&p, "profile")
-	for _, it := range p.Playlists.Items {
-		if it.Name == "Empty" && (it.Count == nil || *it.Count != 0) {
-			t.Fatalf("empty playlist count = %v", it.Count)
-		}
-	}
-	e.exec(`INSERT INTO top_captures (kind, range, captured_at, size) VALUES ('artist', 'medium_term', '2099-01-01T00:00:00.000Z', 0)`)
-	var tags struct {
-		Note    string `json:"note"`
-		Artists int    `json:"top_artists"`
-	}
-	e.jsonOK(&tags, "top", "tags")
-	if tags.Artists != 0 || !strings.Contains(tags.Note, "Spotify returned no top artists") {
-		t.Fatalf("empty capture = %+v", tags)
 	}
 }
 

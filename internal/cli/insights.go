@@ -1,16 +1,16 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
-	"github.com/michaelyang12/spindle/internal/contract"
-	"io"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/store"
 )
 
@@ -31,270 +31,215 @@ func parseRange(cmd *cobra.Command, s string) (string, error) {
 }
 
 func (a *app) profileCmd() *cobra.Command {
-	var limit int
+	var limit, offset int
 	cmd := &cobra.Command{
 		Use:   "profile",
 		Short: "Print a markdown taste profile: top artists and tracks, genres, eras, habits",
 		Long: `Prints a markdown summary of your library and listening: the starting point
-for reasoning about your taste. Each section shows up to --limit entries; dig
-deeper with spindle top, spindle find, spindle show and spindle sql.`,
+for reasoning about your taste. Each section shows up to --limit entries,
+after skipping --offset; decades, play gaps and missing data are always
+complete. Play windows end now. Dig deeper with spindle top, spindle find,
+spindle show and spindle sql. Local: it never calls Spotify.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := checkPage(cmd, limit, offset); err != nil {
+				return err
+			}
 			db, err := a.existingDB()
 			if err != nil {
 				return err
 			}
-			p, err := store.BuildProfile(cmd.Context(), db, limit)
+			asOf := a.clock()
+			p, err := store.BuildProfile(cmd.Context(), db, store.ProfileOptions{
+				Paging: store.Paging{Limit: limit, Offset: offset}, AsOf: asOf, Actions: a.fixActions})
 			if err != nil {
 				return err
 			}
 			if a.jsonOut {
-				return a.writeJSON(p)
+				return a.writeDocAsOf("profile", p, asOf)
 			}
-			writeProfile(a.stdout, a.color, p)
+			writeProfile(a.stdout, a.color, p, asOf)
 			return nil
 		},
 	}
-	cmd.Flags().IntVar(&limit, "limit", 10, "entries per section (0 for all)")
+	addPageFlags(cmd, &limit, &offset, 10)
 	return cmd
 }
 
-// writeProfile prints the profile as markdown; on a terminal the markup is
-// dimmed and the headings coloured.
-func writeProfile(w io.Writer, s style, p *store.Profile) {
-	fmt.Fprintf(w, "%s%s\n\n", s.dim("# "), s.wrap("1;35", "Taste profile"))
-	fmt.Fprintln(w, s.dim(fmt.Sprintf("Generated %s; last sync %s.", localTime(p.GeneratedAt), orDash(localTime(p.LastSync)))))
-	fmt.Fprintln(w)
-	bullet := func(format string, args ...any) { fmt.Fprintln(w, listItem(s, fmt.Sprintf(format, args...))) }
-	bullet("- %d liked songs, %d saved albums, %d followed artists", p.SavedTracks, p.SavedAlbums, p.Followed)
-	bullet("- %d playlists you own (%d managed by spindle)", p.Playlists, p.Managed)
-	if p.Plays > 0 {
-		bullet("- %d plays recorded since %s, %d in the last 7 days", p.Plays, localDate(p.FirstPlay), p.Plays7d)
-	}
-	section := func(title string, sec store.Section, line func(store.ProfileItem) string) {
-		profileSection(w, s, title, sec, line)
-	}
-	for _, r := range store.TopRanges {
-		section("Top artists, "+rangeLabels[r], p.TopArtists[r], func(it store.ProfileItem) string {
-			return withDetail(fmt.Sprintf("%d. %s", it.Rank, it.Name), it.Detail)
-		})
-	}
-	for _, r := range store.TopRanges {
-		if sec := p.TopTracks[r]; sec.Total > 0 {
-			section("Top tracks, "+rangeLabels[r], sec, func(it store.ProfileItem) string {
-				return fmt.Sprintf("%d. %s - %s", it.Rank, it.Detail, it.Name)
-			})
-			break
-		}
-	}
-	section("On repeat (plays, last 30 days)", p.OnRepeat, func(it store.ProfileItem) string {
-		return fmt.Sprintf("- %s - %s (%d)", it.Detail, it.Name, *it.Count)
-	})
-	section("Most-liked artists (liked songs)", p.MostLiked, func(it store.ProfileItem) string {
-		return withDetail(fmt.Sprintf("- %s (%d)", it.Name, *it.Count), it.Detail)
-	})
-	if c := p.TagCoverage; c.Subjects > 0 {
-		fmt.Fprintf(w, "\n%s %d of %d liked songs tagged (mood %d, energy %d, context %d, genre %d); %d subjects tagged in all\n",
-			s.bold("Tag coverage:"), c.Tagged, c.LikedSongs, c.Mood, c.Energy, c.Context, c.Genre, c.Subjects)
-	}
-	section("Your tags (spindle tag)", p.Judged, func(it store.ProfileItem) string {
-		return fmt.Sprintf("- %s, %s", it.Name, it.Detail)
-	})
-	section("Your notes (newest first)", p.Notes, func(it store.ProfileItem) string {
-		return fmt.Sprintf("- %s: %s (%s)", it.Detail, it.Name, localDate(it.NotedAt))
-	})
-	section("Genres (liked songs; your genre tags and Spotify genres)", p.Genres, func(it store.ProfileItem) string {
-		return fmt.Sprintf("- %s (%d)", it.Name, *it.Count)
-	})
-	section("Decades (liked songs)", p.Decades, func(it store.ProfileItem) string {
-		return fmt.Sprintf("- %s: %d", it.Name, *it.Count)
-	})
-	section("Highest affinity tracks", p.Affinity, func(it store.ProfileItem) string {
-		return fmt.Sprintf("- %s - %s (%.2f)", it.Detail, it.Name, it.Score)
-	})
-	section("Recently liked", p.RecentSaves, func(it store.ProfileItem) string {
-		return fmt.Sprintf("- %s - %s (%s)", it.Detail, it.Name, localDate(it.SavedAt))
-	})
-	section("Playlists by size", p.PlaylistSizes, func(it store.ProfileItem) string {
-		return withDetail(fmt.Sprintf("- %s (%d items)", it.Name, *it.Count), it.Detail)
-	})
-	if len(p.Gaps) > 0 {
-		fmt.Fprintf(w, "\n%s%s\n\n", s.dim("## "), s.heading("Missing data"))
-		for _, g := range p.Gaps {
-			bullet("- %s", g)
-		}
-	}
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, s.dim("Affinity weights: spindle schema track_affinity. Explore: spindle top, spindle find, spindle show, spindle sql. More per section: --limit N."))
-}
-
-func withDetail(s, detail string) string {
-	if detail == "" {
-		return s
-	}
-	return s + ": " + detail
-}
-
-// profileSection prints a markdown section, noting when it was cut.
-func profileSection(w io.Writer, s style, title string, sec store.Section, line func(store.ProfileItem) string) {
-	if len(sec.Items) == 0 {
-		return
-	}
-	cut := ""
-	if sec.Total > len(sec.Items) {
-		cut = fmt.Sprintf(" (%d of %d)", len(sec.Items), sec.Total)
-	}
-	fmt.Fprintf(w, "\n%s%s%s\n\n", s.dim("## "), s.heading(title), s.dim(cut))
-	for _, it := range sec.Items {
-		fmt.Fprintln(w, listItem(s, oneLine(line(it))))
-	}
-}
-
-var listMarker = regexp.MustCompile(`^(- |\d+\. )`)
-
-// listItem dims a markdown list item's marker.
-func listItem(s style, line string) string {
-	m := listMarker.FindString(line)
-	return s.dim(m) + line[len(m):]
-}
-
-func orDash(s string) string {
-	if s == "" {
-		return "never"
-	}
-	return s
+// writeDocAsOf prints a result document whose data was evaluated at asOf.
+func (a *app) writeDocAsOf(schema string, data any, asOf time.Time) error {
+	return a.writeJSON(contract.NewDocument(schema, data, asOf, a.clock(), nil))
 }
 
 func (a *app) topCmd() *cobra.Command {
 	var rng string
-	var limit int
+	var limit, offset int
 	cmd := &cobra.Command{
 		Use:   "top",
 		Short: "Show your Spotify top artists, tracks or tags for a time range",
 		Long: `Shows the latest capture of Spotify's top items. --range is short (~4 weeks),
 medium (~6 months, the default) or long (~1 year). MOVE compares with the
 previous capture: +3 means up three places, new means not in it. For artists,
-detail is up to three genre tags recorded on them, or Spotify genres when
-they have none.`,
+GENRES is up to three genre tags recorded on them, or Spotify genres when
+they have none. Local: it never calls Spotify.`,
 	}
 	cmd.PersistentFlags().StringVar(&rng, "range", "medium", "time range: short, medium or long")
-	cmd.PersistentFlags().IntVar(&limit, "limit", defaultLimit, "maximum rows to show (0 for all)")
-	const hint = "Pass --limit N (0 for all)."
-	neverCaptured := func(kind, r string) error {
+	cmd.PersistentFlags().IntVar(&limit, "limit", defaultLimit, "maximum items to list (0 for all)")
+	cmd.PersistentFlags().IntVar(&offset, "offset", 0, "skip this many items of the ordered list")
+	// open checks the flags and opens the database.
+	open := func(cmd *cobra.Command) (string, *store.DB, error) {
+		if err := checkPage(cmd, limit, offset); err != nil {
+			return "", nil, err
+		}
+		r, err := parseRange(cmd, rng)
+		if err != nil {
+			return "", nil, err
+		}
+		db, err := a.existingDB()
+		return r, db, err
+	}
+	neverCaptured := func(err error, kind, r string) error {
+		if !errors.Is(err, store.ErrNeverCaptured) {
+			return err
+		}
 		return &cliError{err: fmt.Errorf("no top %ss captured yet for %s", kind, r), fix: "spindle sync --only top --full", code: contract.NoDataYet,
 			details: map[string]any{"kind": "top_" + kind + "s"}}
 	}
-	for _, kind := range []string{"artist", "track"} {
-		cmd.AddCommand(&cobra.Command{
-			Use:   kind + "s",
-			Short: "Top " + kind + "s",
-			Args:  cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, _ []string) error {
-				r, err := parseRange(cmd, rng)
-				if err != nil {
-					return err
-				}
-				db, err := a.existingDB()
-				if err != nil {
-					return err
-				}
-				top, err := store.TopItems(cmd.Context(), db, kind, r, limit, hint)
-				if err != nil {
-					return err
-				}
-				if top.CapturedAt == "" {
-					return neverCaptured(kind, r)
-				}
-				if top.Total == 0 {
-					top.Note = fmt.Sprintf("Spotify returned no top %ss for the %s (checked %s)", kind, rangeLabels[r], localTime(top.CapturedAt))
-				}
-				if a.jsonOut {
-					return a.writeJSON(top)
-				}
-				if top.Note != "" {
-					fmt.Fprintln(a.stdout, top.Note+".")
-					return nil
-				}
-				rows := make([][]string, len(top.Items))
-				for i, e := range top.Items {
-					rows[i] = []string{strconv.Itoa(e.Rank), move(e), e.ID, e.Name, e.Detail}
-				}
-				detail := "TAGS"
-				if kind == "track" {
-					detail = "ARTISTS"
-				}
-				when := "captured " + localTime(top.CapturedAt)
-				if top.PrevCapturedAt != "" {
-					when += "; MOVE vs " + localTime(top.PrevCapturedAt)
-				}
-				fmt.Fprintln(a.stdout, a.color.heading(fmt.Sprintf("Top %ss, %s", kind, rangeLabels[r]))+a.color.dim(" ("+when+")"))
-				a.printRows([]string{"#", "MOVE", strings.ToUpper(kind) + "_ID", "NAME", detail}, rows, top.Total, hint)
-				return nil
-			},
-		})
-	}
+	pg := func() store.Paging { return store.Paging{Limit: limit, Offset: offset} }
+	cmd.AddCommand(&cobra.Command{
+		Use:   "artists",
+		Short: "Top artists",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			r, db, err := open(cmd)
+			if err != nil {
+				return err
+			}
+			top, err := store.GetTopArtists(cmd.Context(), db, r, pg())
+			if err != nil {
+				return neverCaptured(err, "artist", r)
+			}
+			if a.jsonOut {
+				return a.writeDoc("top.artists", top, nil)
+			}
+			rows := make([][]string, len(top.Artists.Items))
+			for i, e := range top.Artists.Items {
+				rows[i] = []string{strconv.Itoa(e.Rank), move(e.Movement, e.Rank, e.PreviousRank), e.Artist.ID, e.Artist.Name, strings.Join(e.Genres, ", ")}
+			}
+			a.printTop("artist", top.TopCapture, []string{"#", "MOVE", "ARTIST_ID", "NAME", "GENRES"}, rows, top.Artists.Total)
+			return nil
+		},
+	})
+	cmd.AddCommand(&cobra.Command{
+		Use:   "tracks",
+		Short: "Top tracks",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			r, db, err := open(cmd)
+			if err != nil {
+				return err
+			}
+			top, err := store.GetTopTracks(cmd.Context(), db, r, pg())
+			if err != nil {
+				return neverCaptured(err, "track", r)
+			}
+			if a.jsonOut {
+				return a.writeDoc("top.tracks", top, nil)
+			}
+			rows := make([][]string, len(top.Tracks.Items))
+			for i, e := range top.Tracks.Items {
+				rows[i] = []string{strconv.Itoa(e.Rank), move(e.Movement, e.Rank, e.PreviousRank), e.Track.ID, e.Track.Name, artistNames(e.Track.Artists)}
+			}
+			a.printTop("track", top.TopCapture, []string{"#", "MOVE", "TRACK_ID", "NAME", "ARTISTS"}, rows, top.Tracks.Total)
+			return nil
+		},
+	})
 	cmd.AddCommand(&cobra.Command{
 		Use:   "tags",
 		Short: "Genres of your top artists, weighted by rank",
-		Long: `Scores each genre over your top artists: an artist at rank r adds
+		Long: `Weights each genre over your top artists: an artist at rank r adds
 (51 - r) / 50 for each genre tag recorded on it (spindle tag) and each
-Spotify genre, counting a genre once when both name it. Scores compare
-genres within one range; they have no fixed maximum. sources says where a
-genre came from: yours (your genre tags), spotify, or both. Spotify returns
-no genres in development mode, so genres usually come from your tags.`,
+Spotify genre, counting a genre once when both name it. Weights compare
+genres within one range; each artist adds at most 1. SOURCES says where a
+genre came from: tag (your genre tags), spotify, or both. Spotify returns
+no genres in development mode, so genres usually come from your tags.
+Local: it never calls Spotify.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			r, err := parseRange(cmd, rng)
+			r, db, err := open(cmd)
 			if err != nil {
 				return err
 			}
-			db, err := a.existingDB()
+			tags, err := store.GetTopTags(cmd.Context(), db, r, pg())
 			if err != nil {
-				return err
-			}
-			tags, err := store.TopTags(cmd.Context(), db, r, limit, hint)
-			if err != nil {
-				return err
-			}
-			if tags.CapturedAt == "" {
-				return neverCaptured("artist", r)
-			}
-			switch {
-			case tags.Artists == 0:
-				tags.Note = fmt.Sprintf("Spotify returned no top artists for the %s (checked %s)", rangeLabels[r], localTime(tags.CapturedAt))
-			case tags.Total == 0:
-				tags.Note = "your top artists have no genre tags or Spotify genres: tag them (spindle vocab ls, then spindle tag apply); Spotify returns no genres in development mode"
+				return neverCaptured(err, "artist", r)
 			}
 			if a.jsonOut {
-				return a.writeJSON(tags)
+				return a.writeDoc("top.tags", tags, nil)
 			}
-			if tags.Note != "" {
-				fmt.Fprintln(a.stdout, strings.ToUpper(tags.Note[:1])+tags.Note[1:]+".")
+			switch tags.State {
+			case store.TopStateEmptyCapture:
+				fmt.Fprintf(a.stdout, "Spotify returned no top artists for the %s (checked %s).\n", rangeLabels[r], localTime(tags.CapturedAt))
+				return nil
+			case store.TopStateNoGenres:
+				fmt.Fprintln(a.stdout, "Your top artists have no genre tags or Spotify genres: tag them (spindle vocab ls, then spindle tag apply); Spotify returns no genres in development mode.")
 				return nil
 			}
-			rows := make([][]string, len(tags.Items))
-			for i, t := range tags.Items {
-				rows[i] = []string{t.Tag, strconv.FormatFloat(t.Score, 'f', 2, 64), strconv.Itoa(t.Artists), t.Example, strings.Join(t.Sources, ",")}
+			rows := make([][]string, len(tags.Tags.Items))
+			for i, t := range tags.Tags.Items {
+				rows[i] = []string{t.Tag, strconv.FormatFloat(t.Weight, 'f', 2, 64), strconv.Itoa(t.ArtistCount),
+					artistNames(t.ExampleArtists), strings.Join(t.Sources, ",")}
 			}
-			a.printRows([]string{"TAG", "SCORE", "ARTISTS", "EXAMPLES", "SOURCES"}, rows, tags.Total, hint)
+			a.printRows([]string{"TAG", "WEIGHT", "ARTISTS", "EXAMPLES", "SOURCES"}, rows, tags.Tags.Total, pageHint)
 			return nil
 		},
 	})
 	return cmd
 }
 
-func move(e store.TopEntry) string {
-	switch {
-	case e.New:
-		return "new"
-	case e.PrevRank == nil:
-		return ""
-	case *e.PrevRank > e.Rank:
-		return fmt.Sprintf("+%d", *e.PrevRank-e.Rank)
-	case *e.PrevRank < e.Rank:
-		return fmt.Sprintf("-%d", e.Rank-*e.PrevRank)
+// pageHint is the footer of a cut top table.
+const pageHint = "Pass --limit N (0 for all) or --offset N."
+
+// printTop prints a top capture's heading and table, or says that the
+// capture was empty.
+func (a *app) printTop(kind string, c store.TopCapture, cols []string, rows [][]string, total int) {
+	label := rangeLabels[c.Range]
+	if c.State == store.TopStateEmptyCapture {
+		fmt.Fprintf(a.stdout, "Spotify returned no top %ss for the %s (checked %s).\n", kind, label, localTime(c.CapturedAt))
+		return
 	}
-	return "="
+	when := "captured " + localTime(c.CapturedAt)
+	if c.PreviousCapturedAt != nil {
+		when += "; MOVE vs " + localTime(*c.PreviousCapturedAt)
+	}
+	fmt.Fprintln(a.stdout, a.color.heading(fmt.Sprintf("Top %ss, %s", kind, label))+a.color.dim(" ("+when+")"))
+	a.printRows(cols, rows, total, pageHint)
+}
+
+// move renders a movement for the MOVE column: +3 up three places, -2
+// down two, = the same, new, or blank with no previous capture.
+func move(movement string, rank int, prev *int) string {
+	switch movement {
+	case store.MoveNew:
+		return "new"
+	case store.MoveUp:
+		return fmt.Sprintf("+%d", *prev-rank)
+	case store.MoveDown:
+		return fmt.Sprintf("-%d", rank-*prev)
+	case store.MoveSame:
+		return "="
+	}
+	return ""
+}
+
+// artistNames joins artist names for a person with "; ", since names such
+// as "Tyler, The Creator" contain commas.
+func artistNames(refs []contract.ArtistRef) string {
+	names := make([]string, len(refs))
+	for i, r := range refs {
+		names[i] = r.Name
+	}
+	return strings.Join(names, "; ")
 }
 
 func (a *app) findCmd() *cobra.Command {

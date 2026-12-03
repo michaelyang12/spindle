@@ -3,10 +3,12 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,23 +88,31 @@ func TestTopItemsAndTags(t *testing.T) {
 		('artist', 'medium_term', 3, ?3, '2026-11-02T00:00:00.000Z')`,
 		fakespotify.ArtistKhruangbin, fakespotify.ArtistBonobo, fakespotify.ArtistLeon)
 	recordCaptures(t, db)
-	top, err := store.TopItems(ctx, db, "artist", "medium_term", 20, "")
+	top, err := store.GetTopArtists(ctx, db, "medium_term", store.Paging{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if top.Total != 3 || top.Items[0].ID != fakespotify.ArtistBonobo || *top.Items[0].PrevRank != 2 || !top.Items[2].New {
+	items := top.Artists.Items
+	if top.Artists.Total != 3 || items[0].Artist.ID != fakespotify.ArtistBonobo || *items[0].PreviousRank != 2 || items[0].Movement != store.MoveUp ||
+		items[1].Movement != store.MoveDown || items[2].Movement != store.MoveNew || items[2].PreviousRank != nil {
 		t.Fatalf("top = %+v", top)
 	}
-	tags, err := store.TopTags(ctx, db, "medium_term", 20, "")
+	if top.State != store.TopStateOK || top.PreviousCapturedAt == nil || *top.PreviousCapturedAt != "2026-11-01T00:00:00.000Z" {
+		t.Fatalf("top capture = %+v", top.TopCapture)
+	}
+	if g := items[0].ArtistGenres; len(g.Genres) != 2 || g.Genres[0] != "downtempo" || *g.GenreSource != store.GenreSourceSpotify {
+		t.Fatalf("spotify genres = %+v", g)
+	}
+	tags, err := store.GetTopTags(ctx, db, "medium_term", store.Paging{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tags.Total != 3 || tags.Items[0].Tag != "funk" || tags.Items[0].Score != 1.98 || tags.Items[0].Artists != 2 {
+	if tags.Tags.Total != 3 || tags.Tags.Items[0].Tag != "funk" || tags.Tags.Items[0].Weight != 1.98 || tags.Tags.Items[0].ArtistCount != 2 ||
+		tags.Tags.Items[0].ExampleArtists[0].ID != fakespotify.ArtistBonobo || tags.TopArtistCount != 3 {
 		t.Fatalf("tags = %+v", tags)
 	}
-	empty, err := store.TopItems(ctx, db, "track", "short_term", 20, "")
-	if err != nil || empty.CapturedAt != "" || empty.Total != 0 {
-		t.Fatalf("empty = %+v, %v", empty, err)
+	if _, err := store.GetTopTracks(ctx, db, "short_term", store.Paging{Limit: 20}); !errors.Is(err, store.ErrNeverCaptured) {
+		t.Fatalf("never captured: %v", err)
 	}
 }
 
@@ -143,22 +153,42 @@ func TestBackupDailyAndPruned(t *testing.T) {
 func TestProfileOnEmptyAndSeededLibrary(t *testing.T) {
 	ctx := context.Background()
 	db := openTemp(t)
-	p, err := store.BuildProfile(ctx, db, 5)
+	now := time.Now()
+	opts := store.ProfileOptions{Paging: store.Paging{Limit: 5}, AsOf: now}
+	p, err := store.BuildProfile(ctx, db, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Gaps) < 2 || p.SavedTracks != 0 {
+	if codes := gapCodes(p); !slices.Contains(codes, store.GapLibraryEmpty) || !slices.Contains(codes, store.GapNoPlays) || p.Library.SavedTrackCount != 0 {
 		t.Fatalf("empty profile = %+v", p)
 	}
 	seed(t, db)
-	exec(t, db, `INSERT INTO plays (played_at, track_id) VALUES (?, ?)`, time.Now().UTC().Format(store.MilliTime), fakespotify.TrackMaria)
-	p, err = store.BuildProfile(ctx, db, 5)
+	exec(t, db, `INSERT INTO plays (played_at, track_id) VALUES (?, ?)`, now.UTC().Format(store.MilliTime), fakespotify.TrackMaria)
+	p, err = store.BuildProfile(ctx, db, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.SavedTracks != 1 || p.Plays != 1 || p.Plays7d != 1 || len(p.OnRepeat.Items) != 1 || *p.OnRepeat.Items[0].Count != 1 || len(p.Affinity.Items) == 0 || p.Affinity.Items[0].Score <= 0 || len(p.Decades.Items) == 0 {
+	if p.Library.SavedTrackCount != 1 || p.Plays.PlayCount != 1 || p.Plays.RecentPlayCount != 1 || len(p.OnRepeat.Items) != 1 ||
+		p.OnRepeat.Items[0].PlayCount != 1 || len(p.TopAffinity.Items) == 0 || p.TopAffinity.Items[0].Affinity.Score <= 0 || len(p.Decades.Items) == 0 {
 		t.Fatalf("profile = %+v", p)
 	}
+	// The windows end at the evaluation time: a day earlier, the play is
+	// in the future and does not count.
+	p, err = store.BuildProfile(ctx, db, store.ProfileOptions{Paging: opts.Paging, AsOf: now.Add(-24 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Plays.RecentPlayCount != 0 || p.OnRepeat.Total != 0 {
+		t.Fatalf("as of yesterday = %+v %+v", p.Plays, p.OnRepeat)
+	}
+}
+
+func gapCodes(p *store.Profile) []string {
+	var codes []string
+	for _, g := range p.Gaps.Items {
+		codes = append(codes, g.Code)
+	}
+	return codes
 }
 
 // TestTopTotalCountsListedRows checks that a top item whose artist or track
@@ -173,23 +203,24 @@ func TestTopTotalCountsListedRows(t *testing.T) {
 		('track', 'short_term', 1, 'gone', '2026-11-02T00:00:00.000Z'), ('track', 'short_term', 2, ?2, '2026-11-02T00:00:00.000Z')`,
 		fakespotify.ArtistBonobo, fakespotify.TrackKerala)
 	recordCaptures(t, db)
-	for _, kind := range []string{"artist", "track"} {
-		top, err := store.TopItems(ctx, db, kind, "short_term", 0, "narrow it")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if top.Total != 1 || top.Shown != 1 || top.Hint != "" {
-			t.Errorf("%s: total %d, shown %d, hint %q; want 1, 1 and no hint", kind, top.Total, top.Shown, top.Hint)
-		}
-	}
-	p, err := store.BuildProfile(ctx, db, 10)
+	artists, err := store.GetTopArtists(ctx, db, "short_term", store.Paging{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for label, sec := range map[string]store.Section{"top_artists": p.TopArtists["short_term"], "top_tracks": p.TopTracks["short_term"]} {
-		if sec.Total != 1 || len(sec.Items) != 1 {
-			t.Errorf("profile %s: total %d, items %d; want 1 and 1", label, sec.Total, len(sec.Items))
-		}
+	tracks, err := store.GetTopTracks(ctx, db, "short_term", store.Paging{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if artists.Artists.Total != 1 || len(artists.Artists.Items) != 1 || tracks.Tracks.Total != 1 || len(tracks.Tracks.Items) != 1 ||
+		artists.Artists.NextOffset != nil {
+		t.Errorf("top: artists %+v, tracks %+v; want 1 each", artists.Artists, tracks.Tracks)
+	}
+	p, err := store.BuildProfile(ctx, db, store.ProfileOptions{Paging: store.Paging{Limit: 10}, AsOf: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, tr := p.TopArtists["short_term"], p.TopTracks["short_term"]; a.Total != 1 || len(a.Items) != 1 || tr.Total != 1 || len(tr.Items) != 1 {
+		t.Errorf("profile top: artists %+v, tracks %+v; want 1 each", a, tr)
 	}
 }
 
@@ -205,17 +236,18 @@ func TestProfileArtistLookupGaps(t *testing.T) {
 	db := openTemp(t)
 	seed(t, db)
 	exec(t, db, `UPDATE artists SET fetched_at = NULL, raw = NULL`)
-	p, err := store.BuildProfile(ctx, db, 5)
+	opts := store.ProfileOptions{Paging: store.Paging{Limit: 5}, AsOf: time.Now()}
+	p, err := store.BuildProfile(ctx, db, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gaps := strings.Join(p.Gaps, "\n")
-	if !strings.Contains(gaps, "artists not looked up yet") || strings.Contains(gaps, "no genres") {
-		t.Fatalf("before lookups: %v", p.Gaps)
+	i := slices.IndexFunc(p.Gaps.Items, func(g store.Gap) bool { return g.Code == store.GapArtistLookupsPending })
+	if i < 0 || slices.Contains(gapCodes(p), store.GapGenresUnavailable) || p.Gaps.Items[i].Details["per_run"] != store.DefaultArtistLookups {
+		t.Fatalf("before lookups: %+v", p.Gaps)
 	}
 	exec(t, db, `UPDATE artists SET fetched_at = '2026-11-01T00:00:00Z'`)
-	if p, _ = store.BuildProfile(ctx, db, 5); strings.Contains(strings.Join(p.Gaps, "\n"), "not looked up") {
-		t.Fatalf("artists marked missing still pending: %v", p.Gaps)
+	if p, _ = store.BuildProfile(ctx, db, opts); slices.Contains(gapCodes(p), store.GapArtistLookupsPending) {
+		t.Fatalf("artists marked missing still pending: %+v", p.Gaps)
 	}
 	for i := range 25 {
 		exec(t, db, `INSERT INTO artists (id, name, genres, raw, fetched_at) VALUES (?, ?, '[]', '{}', '2026-11-01T00:00:00Z')`,
@@ -223,10 +255,12 @@ func TestProfileArtistLookupGaps(t *testing.T) {
 	}
 	exec(t, db, `UPDATE artists SET genres = '[]'`)
 	exec(t, db, `INSERT INTO artists (id, name) VALUES ('pending0000000000000000', 'Pending')`)
-	p, _ = store.BuildProfile(ctx, db, 5)
-	gaps = strings.Join(p.Gaps, "\n")
-	if !strings.Contains(gaps, "Spotify returns no genres") || strings.Contains(gaps, "--artist-lookups") || strings.Contains(gaps, "not looked up") {
-		t.Fatalf("genres empty: %v", p.Gaps)
+	p, _ = store.BuildProfile(ctx, db, opts)
+	if codes := gapCodes(p); !slices.Contains(codes, store.GapGenresUnavailable) || slices.Contains(codes, store.GapArtistLookupsPending) {
+		t.Fatalf("genres empty: %v", codes)
+	}
+	if !slices.IsSortedFunc(p.Gaps.Items, func(a, b store.Gap) int { return strings.Compare(a.Code, b.Code) }) {
+		t.Fatalf("gaps out of order: %v", gapCodes(p))
 	}
 }
 
@@ -254,31 +288,34 @@ func TestGenresMergeYourTagsAndSpotify(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	top, err := store.TopTags(ctx, db, "medium_term", 0, "")
-	if err != nil || len(top.Items) != 2 {
+	top, err := store.GetTopTags(ctx, db, "medium_term", store.Paging{})
+	if err != nil || len(top.Tags.Items) != 2 {
 		t.Fatalf("top tags = %+v, %v", top, err)
 	}
-	for _, tg := range top.Items {
-		want := map[string]string{"funk": "yours,spotify", "soul": "yours"}[tg.Tag]
-		if tg.Score != 1 || strings.Join(tg.Sources, ",") != want {
-			t.Errorf("%s = %+v, want score 1 from %s (counted once)", tg.Tag, tg, want)
+	for _, tg := range top.Tags.Items {
+		want := map[string]string{"funk": "tag,spotify", "soul": "tag"}[tg.Tag]
+		if tg.Weight != 1 || strings.Join(tg.Sources, ",") != want {
+			t.Errorf("%s = %+v, want weight 1 from %s (counted once)", tg.Tag, tg, want)
 		}
 	}
 
 	// Texas Sun is the liked song; its artists are Khruangbin and Leon Bridges.
-	p, err := store.BuildProfile(ctx, db, 10)
+	p, err := store.BuildProfile(ctx, db, store.ProfileOptions{Paging: store.Paging{Limit: 10}, AsOf: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]int{}
 	for _, it := range p.Genres.Items {
-		got[it.Name] = *it.Count
+		got[it.Genre] = it.LikedSongCount
 	}
 	if p.Genres.Total != 2 || got["funk"] != 1 || got["soul"] != 1 {
 		t.Fatalf("profile genres = %+v", p.Genres)
 	}
-	items, err := store.TopItems(ctx, db, "artist", "medium_term", 0, "")
-	if err != nil || len(items.Items) != 1 || items.Items[0].Detail != "funk, soul" {
-		t.Fatalf("top artist detail = %+v, %v", items, err)
+	items, err := store.GetTopArtists(ctx, db, "medium_term", store.Paging{})
+	if err != nil || len(items.Artists.Items) != 1 {
+		t.Fatalf("top artists = %+v, %v", items, err)
+	}
+	if g := items.Artists.Items[0].ArtistGenres; strings.Join(g.Genres, ", ") != "funk, soul" || *g.GenreSource != store.GenreSourceTag {
+		t.Fatalf("top artist genres = %+v", g)
 	}
 }
