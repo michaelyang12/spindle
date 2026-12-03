@@ -21,6 +21,7 @@ import (
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 	"github.com/michaelyang12/spindle/internal/syncer"
+	"github.com/michaelyang12/spindle/schemas"
 )
 
 const planHelp = `A plan file is JSON:
@@ -405,9 +406,12 @@ was not made; otherwise you get a duplicate to delete).`,
 				return err
 			}
 			defer unlock()
-			res, err := plan.Apply(ctx, db, api, file, p, plan.ApplyOptions{ResendCreate: resendCreate})
+			res, err := plan.Apply(ctx, db, api, file, p, plan.ApplyOptions{ResendCreate: resendCreate, Source: pf.source})
 			var ae *plan.ApplyError
 			if errors.As(err, &ae) {
+				if ae.Result != nil {
+					a.partial = &contract.Partial{Schema: schemas.OutputURN("plan.apply"), Data: ae.Result}
+				}
 				// Apply recorded any rate limit itself; the requests Spotify
 				// answered before it stopped still end back-offs (even after
 				// an interrupt).
@@ -423,33 +427,9 @@ was not made; otherwise you get a duplicate to delete).`,
 				return planError(pf.source, err)
 			}
 			if a.jsonOut {
-				return a.writeJSON(res)
+				return a.writeDoc("plan.apply", res, nil)
 			}
-			verb := "Applied"
-			if res.Resumed {
-				verb = "Resumed and finished"
-			}
-			fmt.Fprintf(a.stdout, "%s plan %d %s\n", a.color.green(verb), res.PlanID, a.color.dim("("+plural(res.Requests, "Spotify request", "Spotify requests")+")"))
-			rows := make([][]string, len(res.Playlists))
-			for i, p := range res.Playlists {
-				note := ""
-				switch {
-				case p.New:
-					note = "new"
-				case p.Removed:
-					note = "deleted"
-				case !p.Changed:
-					note = "unchanged"
-				}
-				rows[i] = []string{p.ID, p.Name, strconv.Itoa(p.Tracks), p.Snapshot, note}
-			}
-			a.printTable([]string{"ID", "NAME", "TRACKS", "SNAPSHOT_ID", ""}, rows)
-			for _, w := range res.Warnings {
-				a.warn("%s", w)
-			}
-			if res.Requests > 0 {
-				fmt.Fprintf(a.stdout, "Undo with: %s\n", a.color.command(fmt.Sprintf("spindle undo --plan %d -o undo.json", res.PlanID)))
-			}
+			a.printApply(res)
 			return nil
 		},
 	}

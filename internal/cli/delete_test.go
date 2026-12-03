@@ -65,8 +65,8 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 	if text := e.ok("plan", "check", del); !strings.Contains(text, "(deleted: removed from your library)") {
 		t.Fatalf("check text:\n%s", text)
 	}
-	var app plan.Applied
-	e.jsonOK(&app, "plan", "apply", del)
+	var app plan.ApplyResult
+	e.docOK("plan.apply", &app, "plan", "apply", del)
 	if gone, public := e.fakeLibraryState(sundayID); !gone || !public {
 		t.Fatalf("after delete: unfollowed %v public %v", gone, public)
 	}
@@ -92,8 +92,8 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 		t.Fatalf("undo delete = %+v", undone)
 	}
 	e.ok("plan", "check", undoPath)
-	var restored plan.Applied
-	e.jsonOK(&restored, "plan", "apply", undoPath)
+	var restored plan.ApplyResult
+	e.docOK("plan.apply", &restored, "plan", "apply", undoPath)
 	if gone, public := e.fakeLibraryState(sundayID); gone || !public {
 		t.Fatalf("after undo: unfollowed %v public %v", gone, public)
 	}
@@ -104,7 +104,7 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 	// Undoing the restore deletes it again.
 	undone = undoJSON{}
 	e.jsonOK(&undone, "undo", sundayID, "-o", undoPath)
-	if u := undone.Playlists[0]; !u.Delete || undone.Plan.Ops[0].Op != "delete" || u.FromPlan != restored.PlanID {
+	if u := undone.Playlists[0]; !u.Delete || undone.Plan.Ops[0].Op != "delete" || u.FromPlan != restored.ApplyID {
 		t.Fatalf("undo restore = %+v", undone)
 	}
 }
@@ -124,9 +124,9 @@ func TestPlanDeleteResumes(t *testing.T) {
 	if gone, public := e.fakeLibraryState(sundayID); gone || !public {
 		t.Fatalf("after the stop: unfollowed %v public %v", gone, public)
 	}
-	var app plan.Applied
-	e.jsonOK(&app, "plan", "apply", del)
-	if gone, _ := e.fakeLibraryState(sundayID); !gone || !app.Resumed || !e.storedRemoved(sundayID) {
+	var app plan.ApplyResult
+	e.docOK("plan.apply", &app, "plan", "apply", del)
+	if gone, _ := e.fakeLibraryState(sundayID); !gone || app.Outcome != "resumed" || !e.storedRemoved(sundayID) {
 		t.Fatalf("resume: unfollowed %v, %+v", gone, app)
 	}
 }
@@ -158,10 +158,10 @@ func TestPlanDeleteManyIsBatched(t *testing.T) {
 	if !strings.Contains(text, "2 Spotify requests.") || strings.Contains(text, "1 request") || strings.Contains(text, "warning") {
 		t.Fatalf("check output:\n%s", text)
 	}
-	var app plan.Applied
-	e.jsonOK(&app, "plan", "apply", del)
-	if app.Requests != 2 {
-		t.Fatalf("apply requests = %d, want 2", app.Requests)
+	var app plan.ApplyResult
+	e.docOK("plan.apply", &app, "plan", "apply", del)
+	if app.Progress.SpotifyRequests.Total != 2 {
+		t.Fatalf("apply requests = %d, want 2", app.Progress.SpotifyRequests.Total)
 	}
 	reqs := e.fake.RequestLog()[before:]
 	count := func(prefix string) int {
@@ -184,7 +184,7 @@ func TestPlanDeleteManyIsBatched(t *testing.T) {
 		t.Fatalf("%d requests for 45 deletes", len(reqs))
 	}
 	for _, p := range app.Playlists {
-		if !p.Removed {
+		if !p.Deleted {
 			t.Fatalf("apply result = %+v", app.Playlists)
 		}
 	}
@@ -197,7 +197,7 @@ func TestPlanDeleteManyIsBatched(t *testing.T) {
 	undoPath := t.TempDir() + "/undo.json"
 	before = len(e.fake.RequestLog())
 	var undone undoJSON
-	e.jsonOK(&undone, "undo", "--plan", strconv.FormatInt(app.PlanID, 10), "-o", undoPath)
+	e.jsonOK(&undone, "undo", "--plan", strconv.FormatInt(app.ApplyID, 10), "-o", undoPath)
 	if len(undone.Plan.Ops) != 45 {
 		t.Fatalf("undo ops = %+v", undone.Plan.Ops)
 	}

@@ -11,31 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 	"github.com/michaelyang12/spindle/internal/syncer"
 )
-
-// Applied is a plan that ran to the end.
-type Applied struct {
-	PlanID    int64             `json:"plan_id"`
-	Hash      string            `json:"plan_hash"`
-	Resumed   bool              `json:"resumed"`
-	Requests  int               `json:"requests"`
-	Playlists []AppliedPlaylist `json:"playlists"`
-	Warnings  []string          `json:"warnings"`
-}
-
-type AppliedPlaylist struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	New      bool   `json:"new"`
-	Changed  bool   `json:"changed"`
-	Snapshot string `json:"snapshot_id"`
-	Tracks   int    `json:"tracks"`
-	// Removed: not in the library after the apply (deleted).
-	Removed bool `json:"removed,omitempty"`
-}
 
 // ApplyError is an apply that stopped part way. Rerunning plan apply
 // resumes it while the playlists are as it left them.
@@ -46,6 +26,8 @@ type ApplyError struct {
 	Total     int
 	Playlists []string
 	Err       error
+	// Result is the apply as it stopped (outcome stopped).
+	Result *ApplyResult
 }
 
 func (e *ApplyError) Error() string {
@@ -65,9 +47,12 @@ func (e *ApplyError) Unwrap() error { return e.Err }
 // outcome is unknown when no playlist it may have made can be found.
 type ApplyOptions struct {
 	ResendCreate bool
+	// Source is where the plan was read from.
+	Source contract.PlanSource
 }
 
-func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, p *Plan, opts ApplyOptions) (*Applied, error) {
+func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, p *Plan, opts ApplyOptions) (*ApplyResult, error) {
+	measure := newRun(api)
 	hash := p.Hash()
 	check, err := store.LatestPlanLog(ctx, db, hash, "check")
 	if err != nil {
@@ -94,10 +79,15 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 	}
 	if !resumed {
 		st.CheckID = row.ID
+	} else if st.CheckID, err = checkIDOf(ctx, db, st, hash, row.ID); err != nil {
+		return nil, err
 	}
-	a := &applier{db: db, api: api, st: st, file: file, resumed: resumed, resendCreate: opts.ResendCreate, bg: context.WithoutCancel(ctx)}
+	a := &applier{db: db, api: api, st: st, file: file, resumed: resumed, resendCreate: opts.ResendCreate, bg: context.WithoutCancel(ctx),
+		hash: hash, source: opts.Source, description: p.Description, run: measure}
+	created := time.Now().UTC().Truncate(time.Second)
+	a.startedAt = contract.Time(created)
 	if resumed {
-		a.done = row.Done
+		a.done, a.startedAt = row.Done, startedAt(row.CreatedAt)
 	}
 	if err := a.verify(ctx); err != nil {
 		return nil, err
@@ -106,8 +96,8 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 		a.planID = row.ID
 		err = a.save("running", "")
 	} else {
-		a.planID, err = store.InsertPlanLog(ctx, db, &store.PlanLog{Action: "apply", Hash: hash, Plan: document(p), File: file,
-			Status: "running", State: a.state(), Total: len(st.Requests)})
+		a.planID, err = store.InsertPlanLog(ctx, db, &store.PlanLog{Action: "apply", Hash: hash, Plan: document(p), File: sourcePath(opts.Source),
+			Status: "running", State: a.state(), Total: len(st.Requests), CreatedAt: created.Format(time.RFC3339)})
 	}
 	if err != nil {
 		return nil, err
@@ -130,6 +120,7 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 		}
 		// Consecutive deletes (or restores) go to Spotify together.
 		n := LibraryRun(st.Requests, a.done)
+		a.mark(r.Playlist)
 		if isLibrary(r) {
 			err = a.setInLibrary(ctx, a.done, n)
 		} else {
@@ -144,7 +135,7 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 			return nil, a.fail(err)
 		}
 	}
-	return a.finish(ctx, hash)
+	return a.finish(ctx)
 }
 
 type applier struct {
@@ -156,6 +147,12 @@ type applier struct {
 	resendCreate bool
 	planID       int64
 	done         int
+	hash         string
+	source       contract.PlanSource
+	description  *string
+	startedAt    string
+	run          *run
+	warnings     []contract.Problem
 	// bg outlives an interrupt, so bookkeeping after a write is kept.
 	bg context.Context
 }
@@ -174,7 +171,11 @@ func (a *applier) fail(err error) error {
 	if serr := a.save("partial", err.Error()); serr != nil {
 		err = errors.Join(err, serr)
 	}
-	return &ApplyError{PlanID: a.planID, Done: Calls(a.st.Requests[:a.done]), Total: Calls(a.st.Requests), Playlists: a.touched(), Err: err}
+	res, rerr := a.result(a.bg, "stopped", nil)
+	if rerr != nil {
+		err = errors.Join(err, rerr)
+	}
+	return &ApplyError{PlanID: a.planID, Done: Calls(a.st.Requests[:a.done]), Total: Calls(a.st.Requests), Playlists: a.touched(), Err: err, Result: res}
 }
 
 // stop records an apply that stopped on err. After an error other than a
@@ -683,34 +684,23 @@ func keepsSnapshot(st *State, id string) bool {
 var ErrStaleRead = errors.New("spotify has not caught up with the last apply")
 
 // finish reads every changed playlist back and records the apply as done.
-func (a *applier) finish(ctx context.Context, hash string) (*Applied, error) {
-	out := &Applied{PlanID: a.planID, Hash: hash, Resumed: a.resumed, Requests: Calls(a.st.Requests), Warnings: []string{}, Playlists: []AppliedPlaylist{}}
-	var keys []string
-	for _, r := range a.st.Requests {
-		if !slices.Contains(keys, r.Playlist) {
-			keys = append(keys, r.Playlist)
-		}
-	}
-	changed := len(keys)
-	for _, k := range slices.Sorted(maps.Keys(a.st.Expected)) {
-		if !slices.Contains(keys, k) {
-			keys = append(keys, k)
-		}
-	}
-	for n, key := range keys {
+func (a *applier) finish(ctx context.Context) (*ApplyResult, error) {
+	read := map[string]readBackInfo{}
+	for _, sp := range a.playlists() {
+		key := sp.Key
 		pid := a.id(key)
-		ap := AppliedPlaylist{ID: pid, Name: a.st.Names[key], New: strings.HasPrefix(key, "new:"), Changed: n < changed}
-		// A playlist the plan only deleted or restored kept its entries:
-		// there is nothing to read back (sync stores its new snapshot).
-		if !ap.Changed || a.onlyLibrary(key) {
+		// A playlist the plan did not write to, or only deleted or
+		// restored, kept its entries: there is nothing to read back (sync
+		// stores its new snapshot).
+		if a.onlyLibrary(key) {
 			info, err := store.GetPlaylistInfo(ctx, a.db, pid)
 			if err != nil {
 				return nil, err
 			}
-			ap.Snapshot, ap.Tracks, ap.Removed = info.SnapshotID, info.Tracks, info.RemovedAt != ""
-			out.Playlists = append(out.Playlists, ap)
+			read[key] = readBackInfo{snapshot: info.SnapshotID, tracks: info.Tracks}
 			continue
 		}
+		a.mark(key)
 		meta, caughtUp, err := a.readBack(ctx, pid)
 		if err != nil {
 			var rl *spotify.RateLimitError
@@ -720,10 +710,9 @@ func (a *applier) finish(ctx context.Context, hash string) (*Applied, error) {
 			return nil, a.fail(fmt.Errorf("every change was made, but reading %s back failed (rerunning plan apply finishes this): %w", a.st.Names[key], err))
 		}
 		if !caughtUp {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("Spotify still shows %s as it was before this apply after waiting %s (its reads can lag its writes); run spindle sync later and compare with spindle show playlist %s",
+			a.warn("readback_stale", key, fmt.Sprintf("Spotify still shows %s as it was before this apply after waiting %s (its reads can lag its writes); run spindle sync later and compare with spindle show playlist %s",
 				meta.Name, readBackWait(), pid))
-			ap.Name, ap.Snapshot = meta.Name, meta.SnapshotID
-			out.Playlists = append(out.Playlists, ap)
+			read[key] = readBackInfo{snapshot: meta.SnapshotID, tracks: -1}
 			continue
 		}
 		items, err := store.PlaylistItems(ctx, a.db, pid)
@@ -739,10 +728,9 @@ func (a *applier) finish(ctx context.Context, hash string) (*Applied, error) {
 			if slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(exp))) {
 				what = "the same entries in another order"
 			}
-			out.Warnings = append(out.Warnings, fmt.Sprintf("%s does not match the plan's result (%s); compare with spindle show playlist %s", meta.Name, what, pid))
+			a.warn("result_mismatch", key, fmt.Sprintf("%s does not match the plan's result (%s); compare with spindle show playlist %s", meta.Name, what, pid))
 		}
-		ap.Name, ap.Snapshot, ap.Tracks = meta.Name, meta.SnapshotID, len(got)
-		out.Playlists = append(out.Playlists, ap)
+		read[key] = readBackInfo{snapshot: meta.SnapshotID, tracks: len(got)}
 	}
 	if err := a.save("ok", ""); err != nil {
 		return nil, err
@@ -750,7 +738,11 @@ func (a *applier) finish(ctx context.Context, hash string) (*Applied, error) {
 	// The apply is done and recorded; failing to tidy old checks must not
 	// report it as failed (rerunning would say it was already applied).
 	if err := store.PruneChecks(a.bg, a.db); err != nil {
-		out.Warnings = append(out.Warnings, "could not delete old plan checks (the next check or apply retries): "+err.Error())
+		a.warnings = append(a.warnings, applyWarning("prune_failed", "could not delete old plan checks (the next check or apply retries): "+err.Error(), nil))
 	}
-	return out, nil
+	outcome := "applied"
+	if a.resumed {
+		outcome = "resumed"
+	}
+	return a.result(ctx, outcome, read)
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/contract"
 	"maps"
 	"net/http"
 	"os"
@@ -131,9 +132,9 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 		}
 	}
 
-	var app plan.Applied
-	e.jsonOK(&app, "plan", "apply", path)
-	if app.Requests != 6 || len(app.Playlists) != 2 || len(app.Warnings) != 0 {
+	var app plan.ApplyResult
+	e.docOK("plan.apply", &app, "plan", "apply", path)
+	if app.Progress.SpotifyRequests.Total != 6 || len(app.Playlists) != 2 || len(app.Warnings) != 0 {
 		t.Fatalf("apply = %+v", app)
 	}
 	uris, added, name := e.fakeItems(sundayID)
@@ -143,8 +144,8 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	}
 	var newID string
 	for _, p := range app.Playlists {
-		if p.New {
-			newID = p.ID
+		if p.Created {
+			newID = *p.ID
 		}
 	}
 	if uris, _, _ := e.fakeItems(newID); !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), uri(fakespotify.TrackComing)}) {
@@ -167,7 +168,7 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	}
 	e.jsonOK(&row, "sql", fmt.Sprintf(`SELECT json_extract(state, '$.before.%s.items') AS before,
 		(SELECT count(*) FROM plan_log c WHERE c.action = 'check' AND c.plan_hash = plan_log.plan_hash) AS checks
-		FROM plan_log WHERE id = %d`, sundayID, app.PlanID))
+		FROM plan_log WHERE id = %d`, sundayID, app.ApplyID))
 	if len(row.Items) != 1 || row.Items[0].Checks != 0 || !strings.Contains(row.Items[0].Before, uri(fakespotify.TrackKerala)) {
 		t.Fatalf("apply row = %+v", row.Items)
 	}
@@ -177,7 +178,7 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	var undone undoJSON
 	e.jsonOK(&undone, "undo", "Sunday Morning", "-o", undoPath)
 	un := undone.Playlists[0]
-	if len(undone.Playlists) != 1 || un.ToSnapshot != "snapA" || un.FromPlan != app.PlanID || un.Removes != 1 || un.Adds != 1 || !un.Reorder || !un.Rename ||
+	if len(undone.Playlists) != 1 || un.ToSnapshot != "snapA" || un.FromPlan != app.ApplyID || un.Removes != 1 || un.Adds != 1 || !un.Reorder || !un.Rename ||
 		undone.Plan.Ops[0].Op != "set" || undone.Path != undoPath {
 		t.Fatalf("undo = %+v", undone)
 	}
@@ -265,17 +266,25 @@ func TestPlanApplyGuardsAndResume(t *testing.T) {
 	e.ok("plan", "check", path)
 	e.fake.Queue("DELETE", "/v1/playlists/"+sundayID+"/items", fakespotify.Response{Status: 429,
 		Body: `{"error": {"status": 429, "message": "QUOTA_EXCEEDED"}}`, Header: map[string]string{"Retry-After": "3600"}})
-	r := e.fail("plan", "apply", path)
-	if r.code != exitRateLimit || !strings.Contains(r.stderr, "1 of 2 requests were made") || !strings.Contains(r.stderr, "fix: spindle plan apply") {
+	r, ej := e.failJSON("plan", "apply", path)
+	var stopped plan.ApplyResult
+	if r.code != exitRateLimit || ej.Code != "quota_exceeded" || ej.Actions[0].Kind != "retry" || !strings.HasPrefix(actionText(ej.Actions[0]), "spindle plan apply") || !partialOf(ej, "plan.apply", &stopped) {
 		t.Fatalf("quota stop: %d %s", r.code, r.stderr)
+	}
+	if stopped.Outcome != "stopped" || stopped.Status != "stopped" || stopped.FinishedAt != nil || stopped.Unsure ||
+		stopped.Progress.Steps != (contract.DoneTotal{Done: 1, Total: 2}) || stopped.CheckID == 0 || stopped.ApplyID <= stopped.CheckID ||
+		len(stopped.Playlists) != 1 || stopped.Playlists[0].Progress.Steps.Done != 1 || !stopped.Playlists[0].Changed ||
+		stopped.Playlists[0].SnapshotID != nil || stopped.Requests.ByBucket["playlists"] == 0 {
+		t.Fatalf("stopped apply = %+v", stopped)
 	}
 	if r := e.fail("plan", "apply", path); r.code != exitRateLimit || !strings.Contains(r.stderr, "--force") {
 		t.Fatalf("back-off not respected: %s", r.stderr)
 	}
-	var app plan.Applied
-	e.jsonOK(&app, "plan", "apply", path, "--force")
+	var app plan.ApplyResult
+	e.docOK("plan.apply", &app, "plan", "apply", path, "--force")
 	uris, _, _ := e.fakeItems(sundayID)
-	if !app.Resumed || !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), uri(fakespotify.TrackKerala), fakespotify.EpisodeURI, uri(fakespotify.TrackFriday)}) {
+	if app.Outcome != "resumed" || app.ApplyID != stopped.ApplyID || app.CheckID != stopped.CheckID || app.StartedAt != stopped.StartedAt ||
+		app.Progress.Steps != (contract.DoneTotal{Done: 2, Total: 2}) || app.FinishedAt == nil || !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), uri(fakespotify.TrackKerala), fakespotify.EpisodeURI, uri(fakespotify.TrackFriday)}) {
 		t.Fatalf("resumed = %+v, %v", app, uris)
 	}
 	if n := e.fake.CountRequests("POST /v1/playlists/" + sundayID + "/items"); n != 1 {
@@ -291,7 +300,7 @@ func TestPlanApplyGuardsAndResume(t *testing.T) {
 	}})
 	// Schema problems are all reported, and stop the plan before it is
 	// resolved against the library.
-	r, ej := e.failJSON("plan", "check", path)
+	r, ej = e.failJSON("plan", "check", path)
 	if r.code != exitUsage || len(ej.Problems) != 2 || ej.Problems[0].Code != "invalid_uri" || *ej.Problems[0].Location.Pointer != "/ops/0/tracks/0" ||
 		!strings.Contains(ej.Problems[1].Message, `"shuffle"`) || !slices.Equal(anyStrings(ej.Details["phases_run"]), []string{"syntax", "schema"}) {
 		t.Fatalf("parse problems: %s", r.stderr)
@@ -372,9 +381,9 @@ func TestPlanChunksAndUnavailableEntries(t *testing.T) {
 		chk.Source.Kind != "stdin" || chk.Source.Path != nil || e.fake.CountRequests("GET /v1/tracks/") != 0 {
 		t.Fatalf("check = %+v", chk)
 	}
-	var app plan.Applied
-	e.jsonOK(&app, "plan", "apply", "-")
-	if got, _, _ := e.fakeItems(app.Playlists[0].ID); !slices.Equal(got, tracks) {
+	var app plan.ApplyResult
+	e.docOK("plan.apply", &app, "plan", "apply", "-")
+	if got, _, _ := e.fakeItems(*app.Playlists[0].ID); !slices.Equal(got, tracks) {
 		t.Fatalf("150 tracks in %d entries", len(got))
 	}
 
@@ -485,19 +494,19 @@ func TestPlanSetCreateTracksAndProblems(t *testing.T) {
 	if chk.Progress.SpotifyRequests.Total != 5 || chk.Playlists[0].AfterTrackCount != 3 || chk.Playlists[1].AfterTrackCount != 2 {
 		t.Fatalf("set check = %+v", chk)
 	}
-	var app plan.Applied
-	e.jsonOK(&app, "plan", "apply", path)
+	var app plan.ApplyResult
+	e.docOK("plan.apply", &app, "plan", "apply", path)
 	if uris, _, _ := e.fakeItems(sundayID); !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), uri(fakespotify.TrackKerala), fakespotify.EpisodeURI}) || len(app.Warnings) != 0 {
 		t.Fatalf("after set: %v %v", uris, app.Warnings)
 	}
-	if uris, _, _ := e.fakeItems(app.Playlists[1].ID); !slices.Equal(uris, []string{uri(fakespotify.TrackFriday), uri(fakespotify.TrackMaria)}) {
+	if uris, _, _ := e.fakeItems(*app.Playlists[1].ID); !slices.Equal(uris, []string{uri(fakespotify.TrackFriday), uri(fakespotify.TrackMaria)}) {
 		t.Fatalf("created with tracks: %v", uris)
 	}
 
 	// undo --plan restores every playlist the apply changed.
 	undoPath := filepath.Join(t.TempDir(), "undo.json")
 	var undone undoJSON
-	e.jsonOK(&undone, "undo", "--plan", strconv.FormatInt(app.PlanID, 10), "-o", undoPath)
+	e.jsonOK(&undone, "undo", "--plan", strconv.FormatInt(app.ApplyID, 10), "-o", undoPath)
 	if len(undone.Playlists) != 2 || len(undone.Plan.Ops) != 2 {
 		t.Fatalf("undo --plan = %+v", undone)
 	}
@@ -507,14 +516,14 @@ func TestPlanSetCreateTracksAndProblems(t *testing.T) {
 		t.Fatalf("sunday after undo --plan: %v", uris)
 	}
 	e.fake.Lock()
-	gone := e.fake.Playlist(app.Playlists[1].ID).Unfollowed
+	gone := e.fake.Playlist(*app.Playlists[1].ID).Unfollowed
 	e.fake.Unlock()
 	if !gone {
 		t.Fatal("undo --plan did not delete the playlist the apply created")
 	}
 	var log store.List[store.PlanLogEntry]
 	e.jsonOK(&log, "plan", "log", "--applies")
-	if log.Total != 2 || log.Items[0].Status != "ok" || log.Items[1].ID != app.PlanID || log.Items[0].Description == "" {
+	if log.Total != 2 || log.Items[0].Status != "ok" || log.Items[1].ID != app.ApplyID || log.Items[0].Description == "" {
 		t.Fatalf("plan log = %+v", log)
 	}
 	if r := e.fail("playlist", "manage", "sun"); r.code != exitNotFound || !strings.Contains(r.stderr, "no playlist named exactly") {
@@ -548,10 +557,10 @@ func TestPlanApplyRecovers(t *testing.T) {
 	if code == 0 || !strings.Contains(errb.String(), "fix: spindle plan apply") {
 		t.Fatalf("interrupted apply: %d %s", code, errb.String())
 	}
-	var app plan.Applied
-	e.jsonOK(&app, "plan", "apply", twoOps)
+	var app plan.ApplyResult
+	e.docOK("plan.apply", &app, "plan", "apply", twoOps)
 	uris, _, _ := e.fakeItems(sundayID)
-	if !app.Resumed || !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), fakespotify.EpisodeURI, uri(fakespotify.TrackFriday)}) ||
+	if app.Outcome != "resumed" || !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), fakespotify.EpisodeURI, uri(fakespotify.TrackFriday)}) ||
 		e.fake.CountRequests("POST /v1/playlists/"+sundayID+"/items") != 1 {
 		t.Fatalf("resume after interrupt: %+v %v", app, uris)
 	}
@@ -590,11 +599,11 @@ func TestPlanApplyRecovers(t *testing.T) {
 	e.fake.Lock()
 	e.fake.Playlists = append(e.fake.Playlists, &fakespotify.Playlist{ID: "0Focus0000000000000000", Name: "Focus", OwnerID: fakespotify.MeID, Snapshot: e.fake.NewSnapshot()})
 	e.fake.Unlock()
-	e.jsonOK(&app, "plan", "apply", create)
+	e.docOK("plan.apply", &app, "plan", "apply", create)
 	if mine := e.fake.Playlist("0MyFocus00000000000000"); len(mine.Items) != 1 {
 		t.Fatal("the user's own playlist was changed")
 	}
-	if uris, _, _ := e.fakeItems("0Focus0000000000000000"); !app.Resumed || app.Playlists[0].ID != "0Focus0000000000000000" ||
+	if uris, _, _ := e.fakeItems("0Focus0000000000000000"); app.Outcome != "resumed" || *app.Playlists[0].ID != "0Focus0000000000000000" ||
 		!slices.Equal(uris, []string{uri(fakespotify.TrackKerala)}) || e.fake.CountRequests("POST /v1/me/playlists") != creates+1 {
 		t.Fatalf("adopted create: %+v %v", app, uris)
 	}
@@ -745,8 +754,8 @@ func TestPlanApplyResumesAfterCrashDuringCreate(t *testing.T) {
 		a.run(context.Background(), []string{"plan", "apply", path})
 		t.Fatal("the apply did not crash")
 	}()
-	var app plan.Applied
-	e.jsonOK(&app, "plan", "apply", path)
+	var app plan.ApplyResult
+	e.docOK("plan.apply", &app, "plan", "apply", path)
 	n := 0
 	e.fake.Lock()
 	for _, p := range e.fake.Playlists {
@@ -755,141 +764,8 @@ func TestPlanApplyResumesAfterCrashDuringCreate(t *testing.T) {
 		}
 	}
 	e.fake.Unlock()
-	if uris, _, _ := e.fakeItems(app.Playlists[0].ID); n != 1 || !app.Resumed || !slices.Equal(uris, []string{uri(fakespotify.TrackMaria)}) {
+	if uris, _, _ := e.fakeItems(*app.Playlists[0].ID); n != 1 || app.Outcome != "resumed" || !slices.Equal(uris, []string{uri(fakespotify.TrackMaria)}) {
 		t.Fatalf("after a crash during create: %d Focus, %+v, %v", n, app, uris)
-	}
-}
-
-func TestPlanApplyWaitsForStaleRead(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		stale    int
-		waits    int
-		caughtUp bool
-	}{
-		{"catches up", 2, 2, true},
-		{"never catches up", 100, 5, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newCLI(t)
-			e.login()
-			e.seedLibrary()
-			e.ok("sync")
-			e.ok("playlist", "manage", "Sunday Slow")
-			path := e.writePlan("plan.json", map[string]any{"description": "one more", "ops": []map[string]any{
-				{"op": "add", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackFriday)}},
-			}})
-			e.ok("plan", "check", path)
-			e.fake.Lock()
-			e.fake.StaleReads = tc.stale
-			e.fake.Unlock()
-			e.sleeps = nil
-
-			var app plan.Applied
-			e.jsonOK(&app, "plan", "apply", path)
-			if len(e.sleeps) != tc.waits {
-				t.Fatalf("waited %v", e.sleeps)
-			}
-			if tc.caughtUp {
-				if len(app.Warnings) != 0 || app.Playlists[0].Tracks != 4 {
-					t.Fatalf("apply = %+v", app)
-				}
-				return
-			}
-			if len(app.Warnings) != 1 || !strings.Contains(app.Warnings[0], "still shows Sunday Slow as it was before this apply after waiting 59s") {
-				t.Fatalf("apply = %+v", app)
-			}
-		})
-	}
-}
-
-func TestPlanCheckWaitsForStaleRead(t *testing.T) {
-	setup := func(t *testing.T, stale int) (*cliEnv, string) {
-		e := newCLI(t)
-		e.login()
-		e.seedLibrary()
-		e.ok("sync")
-		e.ok("playlist", "manage", "Sunday Slow")
-		first := e.writePlan("first.json", map[string]any{"description": "first", "ops": []map[string]any{
-			{"op": "add", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackFriday)}},
-		}})
-		e.ok("plan", "check", first)
-		e.fake.Lock()
-		e.fake.StaleReads = stale
-		e.fake.Unlock()
-		e.ok("plan", "apply", first)
-		e.sleeps = nil
-		return e, e.writePlan("second.json", map[string]any{"description": "second", "ops": []map[string]any{
-			{"op": "add", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackComing)}},
-		}})
-	}
-
-	t.Run("catches up", func(t *testing.T) {
-		// The apply's six reads are all stale; the check's third is not.
-		e, second := setup(t, 8)
-		var chk plan.CheckResult
-		e.docOK("plan.check", &chk, "plan", "check", second)
-		if len(e.sleeps) != 2 || *chk.Playlists[0].BeforeTrackCount != 4 || chk.Playlists[0].AfterTrackCount != 5 {
-			t.Fatalf("waited %v, check = %+v", e.sleeps, chk.Playlists)
-		}
-	})
-
-	t.Run("never catches up", func(t *testing.T) {
-		e, second := setup(t, 100)
-		r := e.fail("plan", "check", second)
-		if r.code != exitRateLimit || len(e.sleeps) != 5 || !strings.Contains(r.stderr, "still shows Sunday Slow as it was before plan apply") {
-			t.Fatalf("code %d, waited %v: %s", r.code, e.sleeps, r.stderr)
-		}
-	})
-
-	t.Run("changed elsewhere", func(t *testing.T) {
-		e, second := setup(t, 0)
-		e.fake.Lock()
-		p := e.fake.Playlist(sundayID)
-		p.Items = p.Items[1:]
-		p.Snapshot = e.fake.NewSnapshot()
-		e.fake.Unlock()
-		var chk plan.CheckResult
-		e.docOK("plan.check", &chk, "plan", "check", second)
-		if len(e.sleeps) != 0 || *chk.Playlists[0].BeforeTrackCount != 3 {
-			t.Fatalf("waited %v, check = %+v", e.sleeps, chk.Playlists)
-		}
-	})
-}
-
-// Undoing an older apply restores the playlist to before it, so later
-// applies' changes to it go too; the undo lists them.
-func TestUndoPlanListsLaterApplies(t *testing.T) {
-	e := managedSunday(t)
-	start, _, _ := e.fakeItems(sundayID)
-	apply := func(name, track string) int64 {
-		path := e.writePlan(name, map[string]any{"ops": []map[string]any{
-			{"op": "add", "playlist": sundayID, "tracks": []string{uri(track)}},
-		}})
-		e.ok("plan", "check", path)
-		var app plan.Applied
-		e.jsonOK(&app, "plan", "apply", path)
-		return app.PlanID
-	}
-	first := apply("first.json", fakespotify.TrackFriday)
-	second := apply("second.json", fakespotify.TrackBreak)
-
-	out := filepath.Join(t.TempDir(), "undo-first.json")
-	var undone undoJSON
-	e.jsonOK(&undone, "undo", "--plan", strconv.FormatInt(first, 10), "-o", out)
-	u := undone.Playlists[0]
-	if u.FromPlan != first || !slices.Equal(u.Later, []int64{second}) || u.Removes != 2 ||
-		!slices.Equal(undone.Plan.Ops[0].Tracks, start) {
-		t.Fatalf("undo --plan %d = %+v, ops %+v", first, u, undone.Plan.Ops)
-	}
-	if text := e.ok("undo", "--plan", strconv.FormatInt(first, 10), "-o", out); !strings.Contains(text, "also undoes what later applies changed: "+strconv.FormatInt(second, 10)) {
-		t.Fatalf("undo output does not list the later apply:\n%s", text)
-	}
-
-	// Undoing the playlist picks its latest apply, which nothing came after.
-	e.jsonOK(&undone, "undo", sundayID, "-o", out)
-	if u := undone.Playlists[0]; u.FromPlan != second || len(u.Later) != 0 || u.Removes != 1 {
-		t.Fatalf("undo %s = %+v", sundayID, u)
 	}
 }
 

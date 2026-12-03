@@ -221,12 +221,8 @@ func (a *app) classifyKnown(err error, out contract.Error) contract.Error {
 	case errors.As(err, &ape):
 		out = a.classifyKnown(ape.Err, out)
 		out.Message = err.Error()
-		details["apply_id"], details["steps_done"], details["steps_total"] = ape.PlanID, ape.Done, ape.Total
-		playlists := ape.Playlists
-		if playlists == nil {
-			playlists = []string{}
-		}
-		details["playlists"] = playlists
+		// Progress, the playlists and unsure are in error.partial.
+		details["apply_id"] = ape.PlanID
 		out.Actions = append(out.Actions, a.fixActions(fmt.Sprintf("spindle undo --plan %d -o <undo.json>", ape.PlanID),
 			"roll the playlists back instead of resuming")...)
 	case errors.As(err, &ip):

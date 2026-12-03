@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -207,13 +208,24 @@ func firstTag(m any) string {
 	return r.Candidates.Items[0].Entity.Tag
 }
 
+// unmigratedPartial are the commands whose partial results do not follow
+// their contract-2 schema yet (migration-2.0.md step 8); partialOf does not
+// validate them.
+var unmigratedPartial = map[string]bool{"sync": true}
+
 // partialOf decodes an error's partial result, checking its schema names
-// the command's result schema.
+// the command's result schema and that its data is valid there.
 func partialOf(e contract.Error, schema string, v any) bool {
 	if e.Partial == nil || e.Partial.Schema != schemas.OutputURN(schema) {
 		return false
 	}
 	data, _ := json.Marshal(e.Partial.Data)
+	at := "2026-12-03T00:00:00.000Z"
+	doc, _ := json.Marshal(contract.Document{Schema: e.Partial.Schema, Contract: contract.Version,
+		Meta: contract.Meta{AsOf: at, GeneratedAt: at}, Data: json.RawMessage(data)})
+	if err := schematest.Validate(schema, doc); err != nil && !unmigratedPartial[schema] {
+		panic(fmt.Sprintf("partial %s data does not match its schema: %v\n%s", schema, err, data))
+	}
 	return json.Unmarshal(data, v) == nil
 }
 

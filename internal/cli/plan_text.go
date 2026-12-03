@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/michaelyang12/spindle/internal/plan"
@@ -114,4 +115,47 @@ func diffLabel(e plan.DiffEntry) string {
 		return *e.Name
 	}
 	return e.URI
+}
+
+// printApply shows an apply's result for people.
+func (a *app) printApply(res *plan.ApplyResult) {
+	verb := "Applied"
+	if res.Outcome == "resumed" {
+		verb = "Resumed and finished"
+	}
+	requests := res.Progress.SpotifyRequests.Total
+	fmt.Fprintf(a.stdout, "%s apply %d of check %d %s\n", a.color.green(verb), res.ApplyID, res.CheckID,
+		a.color.dim("("+plural(requests, "Spotify request", "Spotify requests")+")"))
+	rows := make([][]string, len(res.Playlists))
+	for i, p := range res.Playlists {
+		note := ""
+		switch {
+		case p.Created:
+			note = "new"
+		case p.Deleted:
+			note = "deleted"
+		case p.Restored:
+			note = "restored"
+		case !p.Changed:
+			note = "unchanged"
+		}
+		id, tracks, snap := "", "", ""
+		if p.ID != nil {
+			id = *p.ID
+		}
+		if p.TrackCount != nil {
+			tracks = strconv.Itoa(*p.TrackCount)
+		}
+		if p.SnapshotID != nil {
+			snap = *p.SnapshotID
+		}
+		rows[i] = []string{id, p.Name, tracks, snap, note}
+	}
+	a.printTable([]string{"ID", "NAME", "TRACKS", "SNAPSHOT_ID", ""}, rows)
+	for _, w := range res.Warnings {
+		a.warn("%s", w.Message)
+	}
+	if requests > 0 {
+		fmt.Fprintf(a.stdout, "Undo with: %s\n", a.color.command(fmt.Sprintf("spindle undo --plan %d -o undo.json", res.ApplyID)))
+	}
 }

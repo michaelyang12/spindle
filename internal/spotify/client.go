@@ -9,8 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -37,6 +39,34 @@ type Client struct {
 	requests atomic.Int64
 	sent     bucketCounts
 	answered bucketCounts
+
+	waitMu sync.Mutex
+	waits  []Wait
+}
+
+// Wait is a pause the client made. Cause is rate_limited (a short
+// Retry-After waited out), spotify_unavailable (before retrying a network
+// error or 5xx) or readback (Pause). HTTPStatus is 0 for a network error
+// and a readback; Bucket is "" when the path has none.
+type Wait struct {
+	At         time.Time
+	Bucket     string
+	Cause      string
+	HTTPStatus int
+	Duration   time.Duration
+}
+
+// Waits is every pause so far, in the order made.
+func (c *Client) Waits() []Wait {
+	c.waitMu.Lock()
+	defer c.waitMu.Unlock()
+	return slices.Clone(c.waits)
+}
+
+func (c *Client) logWait(w Wait) {
+	c.waitMu.Lock()
+	defer c.waitMu.Unlock()
+	c.waits = append(c.waits, w)
 }
 
 // APIError is a non-retryable error response from the Web API.
@@ -127,6 +157,7 @@ func (c *Client) sleep(ctx context.Context, d time.Duration) error {
 
 // Pause waits for d, or until ctx is done, with the client's Sleep.
 func (c *Client) Pause(ctx context.Context, d time.Duration) error {
+	c.logWait(Wait{At: time.Now(), Cause: "readback", Duration: d})
 	return c.sleep(ctx, d)
 }
 
@@ -141,7 +172,9 @@ func (c *Client) maxWait() time.Duration {
 // process; a longer one fails with a RateLimitError.
 const DefaultMaxWait = 30 * time.Second
 
-func (c *Client) wait(ctx context.Context, d time.Duration, reason string) error {
+func (c *Client) wait(ctx context.Context, d time.Duration, reason string, w Wait) error {
+	w.At, w.Duration = time.Now(), d
+	c.logWait(w)
 	if c.OnWait != nil {
 		c.OnWait(d, reason)
 	}
@@ -195,7 +228,7 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 			if ctx.Err() != nil || attempt >= maxAttempts || method != http.MethodGet {
 				return fmt.Errorf("spotify %s %s: %w", method, path, err)
 			}
-			if err := c.wait(ctx, backoff, "network error"); err != nil {
+			if err := c.wait(ctx, backoff, "network error", Wait{Bucket: BucketOf(path), Cause: "spotify_unavailable"}); err != nil {
 				return err
 			}
 			backoff *= 2
@@ -238,14 +271,14 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 			if wait > c.maxWait() || attempt >= maxAttempts {
 				return &RateLimitError{RetryAfter: header, Message: errorMessage(data)}
 			}
-			if err := c.wait(ctx, wait, "rate limited"); err != nil {
+			if err := c.wait(ctx, wait, "rate limited", Wait{Bucket: BucketOf(path), Cause: "rate_limited", HTTPStatus: resp.StatusCode}); err != nil {
 				return err
 			}
 			backoff *= 2
 			continue
 
 		case resp.StatusCode >= 500 && attempt < maxAttempts && method == http.MethodGet:
-			if err := c.wait(ctx, backoff, fmt.Sprintf("server error %d", resp.StatusCode)); err != nil {
+			if err := c.wait(ctx, backoff, fmt.Sprintf("server error %d", resp.StatusCode), Wait{Bucket: BucketOf(path), Cause: "spotify_unavailable", HTTPStatus: resp.StatusCode}); err != nil {
 				return err
 			}
 			backoff *= 2
