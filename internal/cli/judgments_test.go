@@ -381,8 +381,13 @@ func TestVocabChanges(t *testing.T) {
 }
 
 // The vocabulary can be maintained before the first sync.
-func TestVocabBeforeSync(t *testing.T) {
+func TestVocabUnusedTags(t *testing.T) {
 	e := newCLI(t)
+	if r, ej := e.failJSON("vocab", "add", "chill", "--kind", "mood"); ej.Code != "no_database" || r.code != exitNotFound {
+		t.Fatalf("vocab before sync = %d %+v", r.code, ej)
+	}
+	e.login()
+	e.ok("sync")
 	if r := e.fail("vocab", "add", "chill", "--kind", "mood"); !strings.Contains(r.stderr, "fix: spindle vocab unalias chill") {
 		t.Fatalf("alias clash fix: %s", r.stderr)
 	}

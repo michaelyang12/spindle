@@ -291,6 +291,7 @@ Agents: spindle help agents.`,
 		a.authCmd(),
 		a.configCmd(),
 		a.syncCmd(),
+		a.migrateCmd(),
 		a.scheduleCmd(),
 		a.profileCmd(),
 		a.topCmd(),
@@ -337,12 +338,22 @@ func (a *app) config() (config.Config, error) {
 	return config.Load(a.paths)
 }
 
-// openDB opens the read-write database, creating it if needed.
+// openDB opens the database as the running command's manifest entry says
+// (guarantee G9): only a command that creates the database (sync) creates
+// and migrates it; every other command opens an existing one without
+// migrating it, read-only when it only reads.
 func (a *app) openDB() (*store.DB, error) {
 	if a.db != nil {
 		return a.db, nil
 	}
-	db, err := store.Open(a.paths.DBFile())
+	spec, _ := contract.FindCommand(commandOf(append([]string{"spindle"}, a.argv...)))
+	var db *store.DB
+	var err error
+	if spec.Effects.DB.Creates {
+		db, err = store.Open(a.paths.DBFile())
+	} else {
+		db, err = store.OpenExisting(a.paths.DBFile(), spec.Effects.DB.Access != "write")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +361,8 @@ func (a *app) openDB() (*store.DB, error) {
 	return db, nil
 }
 
-// existingDB opens the database for commands that only make sense after a sync.
+// existingDB opens the database only if it exists, even for sync (which
+// without a login backs up an existing database but creates none).
 func (a *app) existingDB() (*store.DB, error) {
 	if _, err := os.Stat(a.paths.DBFile()); errors.Is(err, fs.ErrNotExist) {
 		return nil, store.ErrNoDatabase

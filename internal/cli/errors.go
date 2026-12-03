@@ -212,6 +212,7 @@ func (a *app) classifyKnown(err error, out contract.Error) contract.Error {
 		ve      *store.VocabError
 		inv     *store.InvalidError
 		newer   *store.SchemaNewerError
+		older   *store.MigrationRequiredError
 		se      *plan.StateError
 		ip      *plan.InvalidPlanError
 		ape     *plan.ApplyError
@@ -299,6 +300,9 @@ func (a *app) classifyKnown(err error, out contract.Error) contract.Error {
 	case errors.As(err, &newer):
 		details["db_version"], details["supported_version"] = newer.DB, newer.Supported
 		out.Code = contract.DBSchemaNewer
+	case errors.As(err, &older):
+		details["db_version"], details["supported_version"] = older.DB, older.Supported
+		set(contract.DBMigrationRequired, "spindle migrate", "upgrade the database; older spindles then refuse it")
 	case errors.As(err, &ut):
 		out.Code = contract.UnknownTag
 		details["tag"] = ut.Tags[0]
