@@ -55,6 +55,8 @@ type app struct {
 	newLaunchd      func() (*schedule.Launchd, error)
 
 	db *store.DB
+	// now is the clock; nil means time.Now.
+	now func() time.Time
 
 	docs Docs
 }
@@ -129,6 +131,11 @@ func (a *app) run(ctx context.Context, args []string) int {
 	a.jsonOut = jsonFlag(args, a.jsonOut)
 	if err := commandFirst(root, args); err != nil {
 		return a.printError(err, root.CommandPath())
+	}
+	if a.jsonOut && slices.Contains(args, "--version") {
+		if c, _, err := root.Find(args); err == nil && c == root {
+			args = []string{"version", "--json"}
+		}
 	}
 	root.SetArgs(args)
 	if a.stdin != nil {
@@ -213,6 +220,10 @@ func guardUsage(cmd *cobra.Command) {
 		}
 	}
 	if cmd.HasSubCommands() && cmd.RunE == nil && cmd.Run == nil && cmd.HasParent() {
+		if cmd.Annotations == nil {
+			cmd.Annotations = map[string]string{}
+		}
+		cmd.Annotations["group"] = "true"
 		cmd.RunE = func(c *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				return usageError(c, fmt.Errorf("unknown command %q for %q", args[0], c.CommandPath()))
@@ -261,17 +272,22 @@ Agents: spindle help agents.`,
 		a.schemaCmd(),
 		a.sqlCmd(),
 		a.showCmd(),
-		docTopic("agents", "Instructions and playbooks for AI agents driving spindle (AGENTS.md)", a.docs.Agents),
-		docTopic("skill", "A Claude Code skill that points agents at those instructions (SKILL.md)", a.docs.Skill),
+		a.contractCmd(),
+		a.versionCmd(),
+		a.docTopic("agents", "Instructions and playbooks for AI agents driving spindle (AGENTS.md)", a.docs.Agents),
+		a.docTopic("skill", "A Claude Code skill that points agents at those instructions (SKILL.md)", a.docs.Skill),
 	)
+	root.SetHelpCommand(helpCmd())
+	root.InitDefaultHelpCmd()
+	root.SetHelpFunc(a.jsonHelp("text/plain", root.HelpFunc()))
 	guardUsage(root)
 	return root
 }
 
 // docTopic is a help topic (spindle help <name>) that prints text as is.
-func docTopic(name, short, text string) *cobra.Command {
-	c := &cobra.Command{Use: name, Short: short}
-	c.SetHelpFunc(func(c *cobra.Command, _ []string) { io.WriteString(c.OutOrStdout(), text) })
+func (a *app) docTopic(name, short, text string) *cobra.Command {
+	c := &cobra.Command{Use: name, Short: short, Annotations: map[string]string{"help_topic": "true"}}
+	c.SetHelpFunc(a.jsonHelp("text/markdown", func(c *cobra.Command, _ []string) { io.WriteString(c.OutOrStdout(), text) }))
 	return c
 }
 
