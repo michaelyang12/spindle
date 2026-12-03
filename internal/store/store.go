@@ -7,6 +7,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"github.com/michaelyang12/spindle/internal/match"
 	"io/fs"
 	"net/url"
 	"os"
@@ -28,6 +29,13 @@ import (
 var migrationFS embed.FS
 
 func init() {
+	// The match key functions of docs/contract/matching.md; the key columns'
+	// triggers call them.
+	for name, f := range map[string]func(string) string{
+		"match_key": match.Key, "artist_key": match.ArtistKey, "edition_key": match.EditionKey, "root_key": match.RootKey,
+	} {
+		sqlite.MustRegisterDeterministicScalarFunction(name, 1, textFunc(f))
+	}
 	// fold lower-cases with Unicode rules and strips diacritics (SQLite's
 	// lower and LIKE only fold ASCII), so "bjork" and "BJÖRK" match "Björk".
 	sqlite.MustRegisterDeterministicScalarFunction("fold", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
@@ -39,6 +47,20 @@ func init() {
 		}
 		return args[0], nil
 	})
+}
+
+// textFunc adapts a string function to SQL: text in, text out; NULL and
+// other types pass through.
+func textFunc(f func(string) string) func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+	return func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		switch v := args[0].(type) {
+		case string:
+			return f(v), nil
+		case []byte:
+			return f(string(v)), nil
+		}
+		return args[0], nil
+	}
 }
 
 var stripMarks = runes.Remove(runes.In(unicode.Mn))
