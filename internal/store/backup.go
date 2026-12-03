@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/michaelyang12/spindle/internal/contract"
 )
 
 const backupPrefix, backupSuffix = "spindle-", ".db"
@@ -28,7 +30,7 @@ func (db *DB) Backup(ctx context.Context, dir string, now time.Time, keep int) (
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	res := &BackupResult{Path: filepath.Join(dir, backupPrefix+now.Format("2006-01-02")+backupSuffix)}
+	res := &BackupResult{Path: BackupPath(dir, now)}
 	if _, err := os.Stat(res.Path); errors.Is(err, fs.ErrNotExist) {
 		tmp := res.Path + ".tmp"
 		os.Remove(tmp)
@@ -56,6 +58,11 @@ func (db *DB) Backup(ctx context.Context, dir string, now time.Time, keep int) (
 		all = all[1:]
 	}
 	return res, nil
+}
+
+// BackupPath is where Backup writes the backup of now's local date.
+func BackupPath(dir string, now time.Time) string {
+	return filepath.Join(dir, backupPrefix+now.Format("2006-01-02")+backupSuffix)
 }
 
 // finishBackup checks the copy, makes it private and durable (SQLite does
@@ -93,6 +100,34 @@ func syncPath(path string) error {
 	}
 	defer f.Close()
 	return f.Sync()
+}
+
+// BackupInfo describes the backup file at path: its date from the file
+// name, when it was written (the file's modification time) and its size.
+func BackupInfo(path string) (contract.Backup, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return contract.Backup{}, err
+	}
+	date := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), backupPrefix), backupSuffix)
+	return contract.Backup{Path: path, Date: date, MadeAt: contract.TimeOrNull(fi.ModTime()), Bytes: fi.Size()}, nil
+}
+
+// ListBackups describes the backups in dir, newest first.
+func ListBackups(dir string) ([]contract.Backup, error) {
+	paths, err := Backups(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := []contract.Backup{}
+	for _, p := range slices.Backward(paths) {
+		b, err := BackupInfo(p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, nil
 }
 
 // Backups lists backup files in dir, oldest first.
