@@ -34,9 +34,9 @@ It never creates a database: with none it reports outcome no_database.`,
 			ctx := cmd.Context()
 			path := a.paths.DBFile()
 			data := migrateData{Outcome: "no_database", Path: path, SupportedVersion: store.SchemaVersion(), Applied: []store.Applied{}}
-			unlock, err := fsutil.Lock(ctx, a.paths.SyncLock(), lockWait)
+			unlock, err := a.takeSyncLock(ctx, lockWait, a.clock())
 			if errors.Is(err, fsutil.ErrLocked) {
-				return lockedError("another spindle sync or apply is running")
+				return syncLockedError("a spindle sync or plan apply is running", a.syncLockHolder())
 			}
 			if err != nil {
 				return err

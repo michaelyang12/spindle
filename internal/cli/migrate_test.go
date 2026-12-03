@@ -38,6 +38,16 @@ func TestMigrate(t *testing.T) {
 		t.Fatalf("up to date = %+v", m)
 	}
 
+	// migrate takes sync.lock: a running sync or apply makes it wait, then
+	// fail with the holder.
+	noLockWait(t)
+	release := e.holdSyncLock()
+	r, ej := e.failJSON("migrate")
+	if holder, _ := ej.Details["holder"].(map[string]any); ej.Code != "locked" || r.code != exitRateLimit || holder["command"] != "plan apply" {
+		t.Fatalf("migrate while locked = %d %+v", r.code, ej)
+	}
+	release()
+
 	path := e.paths.DBFile()
 	setUserVersion(t, path, store.SchemaVersion()-1)
 	for _, args := range [][]string{{"show", "track", "kerala"}, {"vocab", "add", "brand-new", "--kind", "mood"}, {"plan", "log"}} {

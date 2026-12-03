@@ -118,11 +118,6 @@ func backedOff(b syncer.Backoff, fix string) error {
 		code: contract.BackedOff, retry: backoffRetry(b), fix: fix, note: "ignore the back-off; may spend more quota"}
 }
 
-// lockedError reports the sync lock held by another process.
-func lockedError(msg string) error {
-	return &cliError{err: errors.New(msg), code: contract.Locked, details: map[string]any{"lock": "sync", "holder": nil}}
-}
-
 // batchError reports every bad item of a batch at once. Its code is that of
 // its first problem in severity order (errors.md#refused-batches).
 type batchError struct {
