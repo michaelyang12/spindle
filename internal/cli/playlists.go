@@ -86,22 +86,25 @@ were before it, so its changes can be undone (spindle undo).`,
 
 func (a *app) playlistLsCmd() *cobra.Command {
 	var managed bool
-	var limit int
+	var limit, offset int
 	cmd := &cobra.Command{
 		Use:   "ls",
 		Short: "List your own playlists (managed ones first)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := checkPage(cmd, limit, offset); err != nil {
+				return err
+			}
 			db, err := a.existingDB()
 			if err != nil {
 				return err
 			}
-			res, err := store.ListPlaylists(cmd.Context(), db, managed, limit, narrowHint)
+			res, err := store.ListPlaylists(cmd.Context(), db, managed, limit, offset)
 			if err != nil {
 				return err
 			}
 			if a.jsonOut {
-				return a.writeJSON(res)
+				return a.writeDoc("playlist.ls", res, nil)
 			}
 			rows := make([][]string, len(res.Items))
 			for i, p := range res.Items {
@@ -109,14 +112,14 @@ func (a *app) playlistLsCmd() *cobra.Command {
 				if p.Public != nil {
 					public = yesNo(*p.Public)
 				}
-				rows[i] = []string{p.ID, p.Name, strconv.Itoa(p.Tracks), yesNo(p.Managed), public, day(p.LastAdded)}
+				rows[i] = []string{p.ID, p.Name, strconv.Itoa(p.TrackCount), yesNo(p.Managed), public, day(deref(p.LastAddedAt))}
 			}
 			a.printRows([]string{"ID", "NAME", "TRACKS", "MANAGED", "PUBLIC", "LAST_ADDED"}, rows, res.Total, narrowHint)
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&managed, "managed", false, "only managed playlists")
-	addLimitFlag(cmd, &limit)
+	addPageFlags(cmd, &limit, &offset, defaultLimit)
 	return cmd
 }
 

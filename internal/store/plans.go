@@ -176,36 +176,6 @@ func GetPlaylistInfo(ctx context.Context, q Querier, id string) (PlaylistInfo, e
 	return p, err
 }
 
-// ListPlaylists lists the user's playlists still in the library, managed
-// ones first, then by name.
-func ListPlaylists(ctx context.Context, q Querier, managedOnly bool, limit int, hint string) (List[PlaylistInfo], error) {
-	where := ` WHERE p.removed_at IS NULL`
-	if managedOnly {
-		where += ` AND p.managed = 1`
-	}
-	var total int
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM playlists p`+where).Scan(&total); err != nil {
-		return List[PlaylistInfo]{}, err
-	}
-	if limit <= 0 {
-		limit = -1
-	}
-	rows, err := q.QueryContext(ctx, playlistInfoSQL+where+` ORDER BY p.managed DESC, fold(p.name), p.id LIMIT ?`, limit)
-	if err != nil {
-		return List[PlaylistInfo]{}, err
-	}
-	defer rows.Close()
-	var out []PlaylistInfo
-	for rows.Next() {
-		p, err := scanPlaylistInfo(rows)
-		if err != nil {
-			return List[PlaylistInfo]{}, err
-		}
-		out = append(out, p)
-	}
-	return NewList(out, total, hint), rows.Err()
-}
-
 // SetManaged opts the playlists prepare resolves in to (managed) or out of
 // plan changes, in one transaction with the resolution: all or none.
 // changed[i] is false when the i-th playlist already was in that state. A

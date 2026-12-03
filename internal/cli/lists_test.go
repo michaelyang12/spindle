@@ -7,6 +7,7 @@ import (
 
 	"github.com/michaelyang12/spindle/internal/contract"
 	"github.com/michaelyang12/spindle/internal/fakespotify"
+	"github.com/michaelyang12/spindle/internal/store"
 )
 
 // taggedRow decodes a tag ls item.
@@ -99,5 +100,53 @@ func TestTagLs(t *testing.T) {
 	}
 	if out := e.ok("tag", "ls", "warm"); !strings.Contains(out, "Khruangbin") || !strings.Contains(out, "warm, funk") {
 		t.Fatalf("tag ls table:\n%s", out)
+	}
+}
+
+func TestPlaylistLs(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.fake.Lock()
+	e.fake.Playlists = append(e.fake.Playlists,
+		&fakespotify.Playlist{ID: "0ZetaPlaylist000000000", Name: "Zeta", Description: "last", OwnerID: fakespotify.MeID, Snapshot: "snapZ"},
+		&fakespotify.Playlist{ID: "0AlphaPlaylist00000000", Name: "alpha", OwnerID: fakespotify.MeID, Collaborative: true, Snapshot: "snapL"})
+	e.fake.Unlock()
+	e.ok("sync")
+	e.ok("playlist", "manage", sundayID)
+	e.exec(`UPDATE playlists SET snapshot_id = NULL WHERE id = '0ZetaPlaylist000000000'`)
+
+	var ls contract.List[store.PlaylistListing]
+	e.docOK("playlist.ls", &ls, "playlist", "ls")
+	ids := make([]string, len(ls.Items))
+	for i, p := range ls.Items {
+		ids[i] = p.ID
+	}
+	if ls.Total != 3 || !slices.Equal(ids, []string{sundayID, "0AlphaPlaylist00000000", "0ZetaPlaylist000000000"}) ||
+		!slices.Equal(ls.Order, []string{"-managed", "name_key", "id"}) {
+		t.Fatalf("playlist ls = %+v", ls)
+	}
+	s := ls.Items[0]
+	if !s.Managed || s.TrackCount != 3 || s.URI != "spotify:playlist:"+sundayID || s.Description == nil || *s.Description != "" ||
+		s.SnapshotID == nil || *s.SnapshotID != "snapA" || s.LastAddedAt == nil || *s.LastAddedAt != "2026-10-03T00:00:00.000Z" ||
+		s.FetchedAt == nil || s.CreatedBySpindle || s.Collaborative {
+		t.Fatalf("sunday = %+v", s)
+	}
+	if a := ls.Items[1]; !a.Collaborative || a.LastAddedAt != nil || a.TrackCount != 0 {
+		t.Fatalf("alpha = %+v", a)
+	}
+	if z := ls.Items[2]; z.SnapshotID != nil || z.FetchedAt != nil || *z.Description != "last" {
+		t.Fatalf("never read = %+v", z)
+	}
+	e.docOK("playlist.ls", &ls, "playlist", "ls", "--managed")
+	if ls.Total != 1 || ls.Items[0].ID != sundayID {
+		t.Fatalf("--managed = %+v", ls)
+	}
+	e.docOK("playlist.ls", &ls, "playlist", "ls", "--limit", "1", "--offset", "1")
+	if ls.Total != 3 || len(ls.Items) != 1 || ls.Items[0].Name != "alpha" || *ls.NextOffset != 2 {
+		t.Fatalf("page = %+v", ls)
+	}
+	if out := e.ok("playlist", "ls"); !strings.Contains(out, "Sunday Slow") || !strings.Contains(out, "2026-10-03") {
+		t.Fatalf("playlist ls table:\n%s", out)
 	}
 }

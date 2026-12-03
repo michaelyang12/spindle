@@ -69,9 +69,9 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	e.seedLibrary()
 	e.ok("sync")
 
-	var pls store.List[store.PlaylistInfo]
-	e.jsonOK(&pls, "playlist", "ls")
-	if pls.Total != 1 || pls.Items[0].Name != "Sunday Slow" || pls.Items[0].Managed || pls.Items[0].Tracks != 3 {
+	var pls contract.List[store.PlaylistListing]
+	e.docOK("playlist.ls", &pls, "playlist", "ls")
+	if pls.Total != 1 || pls.Items[0].Name != "Sunday Slow" || pls.Items[0].Managed || pls.Items[0].TrackCount != 3 {
 		t.Fatalf("playlist ls = %+v", pls)
 	}
 
@@ -150,7 +150,7 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	if uris, _, _ := e.fakeItems(newID); !slices.Equal(uris, []string{uri(fakespotify.TrackMaria), uri(fakespotify.TrackComing)}) {
 		t.Fatalf("new playlist = %v", uris)
 	}
-	e.jsonOK(&pls, "playlist", "ls", "--managed")
+	e.docOK("playlist.ls", &pls, "playlist", "ls", "--managed")
 	if pls.Total != 2 || !pls.Items[0].CreatedBySpindle && !pls.Items[1].CreatedBySpindle {
 		t.Fatalf("managed after apply = %+v", pls)
 	}
