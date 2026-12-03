@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,9 +22,18 @@ import (
 
 const sundayID = "6aWdjOr3Bf3yLeNhHnXmV1"
 
+// writePlan writes v as a plan file, indented so problems fall on distinct
+// lines; a map without "version" gets version 1.
 func (e *cliEnv) writePlan(name string, v any) string {
 	e.t.Helper()
-	data, err := json.Marshal(v)
+	if m, ok := v.(map[string]any); ok {
+		if _, has := m["version"]; !has {
+			m = maps.Clone(m)
+			m["version"] = 1
+			v = m
+		}
+	}
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -77,7 +87,7 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 
 	// Unmanaged playlists are refused, with the command that opts them in.
 	r, ej := e.failJSON("plan", "check", path)
-	if r.code != exitConflict || len(ej.Problems) != 4 || ej.Problems[0].Code != "not_managed" || *ej.Problems[0].Location.Pointer != "/ops/2" ||
+	if r.code != exitConflict || len(ej.Problems) != 4 || ej.Problems[0].Code != "not_managed" || *ej.Problems[0].Location.Pointer != "/ops/2/playlist" || *ej.Problems[0].Location.Line != 19 || *ej.Problems[0].Phase != "resolve" ||
 		*ej.Problems[0].Location.Path != path || actionText(ej.Problems[0].Actions[0]) != "spindle playlist manage "+sundayID {
 		t.Fatalf("unmanaged: %s", r.stderr)
 	}
@@ -91,16 +101,24 @@ func TestPlanCheckApplyUndo(t *testing.T) {
 	before := e.fake.CountRequests("POST ")
 	lookups := e.fake.CountRequests("GET /v1/tracks/" + fakespotify.TrackComing)
 
-	var chk plan.Checked
-	e.jsonOK(&chk, "plan", "check", path)
-	if chk.Requests != 6 || len(chk.Playlists) != 2 || e.fake.CountRequests("POST ") != before {
+	var chk plan.CheckResult
+	e.docOK("plan.check", &chk, "plan", "check", path)
+	if chk.Progress.SpotifyRequests.Total != 6 || len(chk.Playlists) != 2 || e.fake.CountRequests("POST ") != before {
 		t.Fatalf("check = %+v", chk)
 	}
 	newPl, sunday := chk.Playlists[0], chk.Playlists[1]
-	if !newPl.New || newPl.After != 2 || newPl.Added[1].Name != "Coming Home" || *newPl.Public ||
-		sunday.ID != sundayID || sunday.Name != "Sunday Morning" || sunday.RenamedFrom != "Sunday Slow" || sunday.Before != 3 || sunday.After != 3 ||
-		len(sunday.Added) != 1 || sunday.Added[0].Position != 2 || len(sunday.Removed) != 1 || sunday.Removed[0].Name != "Kerala" || sunday.Moves != 1 {
-		t.Fatalf("check playlists = %+v", chk.Playlists)
+	if !newPl.Created || newPl.Key != "/ops/0" || newPl.ID != nil || newPl.AfterTrackCount != 2 || *newPl.Added[1].Name != "Coming Home" ||
+		newPl.Added[1].Track == nil || newPl.Added[1].Track.Artists[0].Name == "" || *newPl.Added[1].Source != "/ops/1/tracks/1" ||
+		newPl.Changes.Public == nil || newPl.Changes.Public.To || newPl.Changes.Public.From != nil ||
+		*sunday.ID != sundayID || sunday.Key != sundayID || sunday.Name != "Sunday Morning" || sunday.Changes.Name == nil || *sunday.Changes.Name.From != "Sunday Slow" ||
+		*sunday.BeforeTrackCount != 3 || sunday.AfterTrackCount != 3 || len(sunday.Result) != 3 ||
+		len(sunday.Added) != 1 || sunday.Added[0].Position != 2 || len(sunday.Removed) != 1 || *sunday.Removed[0].Name != "Kerala" ||
+		sunday.Removed[0].Source == nil || sunday.MoveCount != 1 {
+		data, _ := json.MarshalIndent(chk.Playlists, "", " ")
+		t.Fatalf("check playlists = %s", data)
+	}
+	if chk.Requests.Sent == 0 || chk.Requests.ByBucket["playlists"] == 0 || chk.CheckID == 0 || chk.Source.Kind != "file" || !filepath.IsAbs(*chk.Source.Path) {
+		t.Fatalf("check requests %+v, id %d, source %+v", chk.Requests, chk.CheckID, chk.Source)
 	}
 	if e.fake.CountRequests("GET /v1/tracks/"+fakespotify.TrackComing) != lookups+1 {
 		t.Fatal("a track not stored locally was not looked up")
@@ -271,20 +289,23 @@ func TestPlanApplyGuardsAndResume(t *testing.T) {
 		{"op": "remove", "playlist": "Nope", "tracks": []string{uri(fakespotify.TrackMaria)}},
 		{"op": "shuffle"},
 	}})
+	// Schema problems are all reported, and stop the plan before it is
+	// resolved against the library.
 	r, ej := e.failJSON("plan", "check", path)
-	if r.code != exitUsage || len(ej.Problems) != 1 || !strings.Contains(ej.Problems[0].Message, `unknown op "shuffle"`) {
+	if r.code != exitUsage || len(ej.Problems) != 2 || ej.Problems[0].Code != "invalid_uri" || *ej.Problems[0].Location.Pointer != "/ops/0/tracks/0" ||
+		!strings.Contains(ej.Problems[1].Message, `"shuffle"`) || !slices.Equal(anyStrings(ej.Details["phases_run"]), []string{"syntax", "schema"}) {
 		t.Fatalf("parse problems: %s", r.stderr)
 	}
 	path = e.writePlan("d.json", map[string]any{"ops": []map[string]any{
-		{"op": "add", "playlist": "Sunday Slow", "tracks": []string{"6Ga9n1uOhK1T1F1oTeNFMw", uri(fakespotify.TrackMaria)}},
+		{"op": "add", "playlist": "Sunday Slow", "tracks": []string{uri(fakespotify.TrackComing), uri(fakespotify.TrackMaria)}},
 		{"op": "reorder", "playlist": "Sunday Slow", "tracks": []string{uri(fakespotify.TrackMaria)}},
 		{"op": "remove", "playlist": "Nope", "tracks": []string{uri(fakespotify.TrackMaria)}},
 	}})
 	r, ej = e.failJSON("plan", "check", path)
-	if len(ej.Problems) != 4 {
+	if len(ej.Problems) != 3 {
 		t.Fatalf("problems: %s", r.stderr)
 	}
-	for i, want := range []string{"is not a track URI", "already in Sunday Slow", "must list every entry", `no playlist of yours is named "Nope"`} {
+	for i, want := range []string{"already in Sunday Slow", "must list every entry", `no playlist of yours is named "Nope"`} {
 		if !strings.Contains(ej.Problems[i].Message, want) {
 			t.Fatalf("problem %d = %+v, want %q", i, ej.Problems[i], want)
 		}
@@ -292,7 +313,7 @@ func TestPlanApplyGuardsAndResume(t *testing.T) {
 	if os.WriteFile(path, []byte(`{"ops": [{"op": "add", "uris": []}]}`), 0o644) != nil {
 		t.Fatal("write")
 	}
-	if r := e.fail("plan", "check", path); !strings.Contains(r.stderr, `unknown field "uris"`) {
+	if r := e.fail("plan", "check", path); !strings.Contains(r.stderr, `unknown key "uris"`) {
 		t.Fatalf("unknown field: %s", r.stderr)
 	}
 }
@@ -345,9 +366,10 @@ func TestPlanChunksAndUnavailableEntries(t *testing.T) {
 	}}
 	data, _ := json.Marshal(plan1)
 	e.stdin = string(data)
-	var chk plan.Checked
-	e.jsonOK(&chk, "plan", "check", "-")
-	if chk.Requests != 3 || chk.Playlists[0].After != 150 || !*chk.Playlists[0].Public || e.fake.CountRequests("GET /v1/tracks/") != 0 {
+	var chk plan.CheckResult
+	e.docOK("plan.check", &chk, "plan", "check", "-")
+	if chk.Progress.SpotifyRequests.Total != 3 || chk.Playlists[0].AfterTrackCount != 150 || !chk.Playlists[0].Changes.Public.To ||
+		chk.Source.Kind != "stdin" || chk.Source.Path != nil || e.fake.CountRequests("GET /v1/tracks/") != 0 {
 		t.Fatalf("check = %+v", chk)
 	}
 	var app plan.Applied
@@ -400,7 +422,7 @@ func (e *cliEnv) planErrors(path string) []string {
 	_, ej := e.failJSON("plan", "check", path)
 	var out []string
 	for _, p := range ej.Problems {
-		out = append(out, locationText(p.Location)+": "+p.Message)
+		out = append(out, *p.Location.Pointer+": "+p.Message)
 	}
 	return out
 }
@@ -420,17 +442,16 @@ func TestPlanSetCreateTracksAndProblems(t *testing.T) {
 	probs := e.planErrors(e.writePlan("bad.json", map[string]any{"ops": []map[string]any{
 		{"op": "remove", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackMaria)}},
 		{"op": "add", "playlist": "Chill", "tracks": []string{uri(fakespotify.TrackMaria)}},
-		{"op": "add", "playlist": sundayID, "tracks": []string{"spotify:track:abc-def-ghi-jkl-mno-pq", uri(fakespotify.TrackKerala)}},
+		{"op": "add", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackKerala)}},
 		{"op": "rename", "playlist": sundayID, "name": "CHILL"},
 		{"op": "reorder", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackKerala)}},
 	}}))
 	want := []string{
-		`op 1: Khruangbin - Maria También is in Sunday Slow 2 times (positions 0, 3)`,
-		`op 2: 2 playlists are named "Chill" (0Chi11A000000000000000, 0Chi11B000000000000000) and none is managed`,
-		`op 3: "spotify:track:abc-def-ghi-jkl-mno-pq" is not a track URI`,
-		`op 3: Bonobo - Kerala is already in Sunday Slow (position 1)`,
-		`op 4: you already have a playlist named "CHILL" (0Chi11A000000000000000)`,
-		`op 5: reorder must list every entry of Sunday Slow exactly once`, // the refused rename is not simulated
+		`/ops/0/tracks/0: Khruangbin - Maria También is in Sunday Slow 2 times (positions 0, 3)`,
+		`/ops/1/playlist: 2 playlists match "Chill" (0Chi11A000000000000000, 0Chi11B000000000000000) and the managed tie-break does not settle it`,
+		`/ops/2/tracks/0: Bonobo - Kerala is already in Sunday Slow (position 1)`,
+		`/ops/3/name: you already have a playlist named "CHILL" (0Chi11A000000000000000)`,
+		`/ops/4/tracks: reorder must list every entry of Sunday Slow exactly once`, // the refused rename is not simulated
 	}
 	if len(probs) != len(want) {
 		t.Fatalf("problems:\n%s", strings.Join(probs, "\n"))
@@ -440,9 +461,14 @@ func TestPlanSetCreateTracksAndProblems(t *testing.T) {
 			t.Fatalf("problem %d = %q, want %q", i, probs[i], want[i])
 		}
 	}
+	if probs := e.planErrors(e.writePlan("uri.json", map[string]any{"ops": []map[string]any{
+		{"op": "add", "playlist": sundayID, "tracks": []string{"spotify:track:abc-def-ghi-jkl-mno-pq"}},
+	}})); len(probs) != 1 || !strings.HasPrefix(probs[0], `/ops/0/tracks/0: "spotify:track:abc-def-ghi-jkl-mno-pq" is not a track URI`) {
+		t.Fatalf("bad URI: %q", probs)
+	}
 	syntax := filepath.Join(t.TempDir(), "syntax.json")
 	os.WriteFile(syntax, []byte("{\n  \"ops\": [\n    {\"op\": \"add\",}\n  ]\n}\n"), 0o644)
-	if r := e.fail("plan", "check", syntax); !strings.Contains(r.stderr, "(line 3, column 19)") {
+	if r := e.fail("plan", "check", syntax); !strings.Contains(r.stderr, "line 3, column 18") {
 		t.Fatalf("syntax error position: %s", r.stderr)
 	}
 	if r, ej := e.failJSON("plan", "check", filepath.Join(t.TempDir(), "missing.json")); r.code != exitUsage || ej.Code != "invalid_input" || ej.Details["reason"] != "not_found" {
@@ -454,9 +480,9 @@ func TestPlanSetCreateTracksAndProblems(t *testing.T) {
 		{"op": "set", "playlist": sundayID, "tracks": []string{uri(fakespotify.TrackMaria), uri(fakespotify.TrackKerala), fakespotify.EpisodeURI}},
 		{"op": "create", "name": "Mixed", "tracks": []string{uri(fakespotify.TrackFriday), uri(fakespotify.TrackMaria)}},
 	}})
-	var chk plan.Checked
-	e.jsonOK(&chk, "plan", "check", path)
-	if chk.Requests != 5 || chk.Playlists[0].After != 3 || chk.Playlists[1].After != 2 {
+	var chk plan.CheckResult
+	e.docOK("plan.check", &chk, "plan", "check", path)
+	if chk.Progress.SpotifyRequests.Total != 5 || chk.Playlists[0].AfterTrackCount != 3 || chk.Playlists[1].AfterTrackCount != 2 {
 		t.Fatalf("set check = %+v", chk)
 	}
 	var app plan.Applied
@@ -801,9 +827,9 @@ func TestPlanCheckWaitsForStaleRead(t *testing.T) {
 	t.Run("catches up", func(t *testing.T) {
 		// The apply's six reads are all stale; the check's third is not.
 		e, second := setup(t, 8)
-		var chk plan.Checked
-		e.jsonOK(&chk, "plan", "check", second)
-		if len(e.sleeps) != 2 || chk.Playlists[0].Before != 4 || chk.Playlists[0].After != 5 {
+		var chk plan.CheckResult
+		e.docOK("plan.check", &chk, "plan", "check", second)
+		if len(e.sleeps) != 2 || *chk.Playlists[0].BeforeTrackCount != 4 || chk.Playlists[0].AfterTrackCount != 5 {
 			t.Fatalf("waited %v, check = %+v", e.sleeps, chk.Playlists)
 		}
 	})
@@ -823,9 +849,9 @@ func TestPlanCheckWaitsForStaleRead(t *testing.T) {
 		p.Items = p.Items[1:]
 		p.Snapshot = e.fake.NewSnapshot()
 		e.fake.Unlock()
-		var chk plan.Checked
-		e.jsonOK(&chk, "plan", "check", second)
-		if len(e.sleeps) != 0 || chk.Playlists[0].Before != 3 {
+		var chk plan.CheckResult
+		e.docOK("plan.check", &chk, "plan", "check", second)
+		if len(e.sleeps) != 0 || *chk.Playlists[0].BeforeTrackCount != 3 {
 			t.Fatalf("waited %v, check = %+v", e.sleeps, chk.Playlists)
 		}
 	})
@@ -865,4 +891,14 @@ func TestUndoPlanListsLaterApplies(t *testing.T) {
 	if u := undone.Playlists[0]; u.FromPlan != second || len(u.Later) != 0 || u.Removes != 1 {
 		t.Fatalf("undo %s = %+v", sundayID, u)
 	}
+}
+
+// anyStrings is a decoded JSON array of strings.
+func anyStrings(v any) []string {
+	xs, _ := v.([]any)
+	out := make([]string, len(xs))
+	for i, x := range xs {
+		out[i], _ = x.(string)
+	}
+	return out
 }

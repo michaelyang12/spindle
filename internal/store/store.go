@@ -7,7 +7,6 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"github.com/michaelyang12/spindle/internal/match"
 	"io/fs"
 	"net/url"
 	"os"
@@ -18,6 +17,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/michaelyang12/spindle/internal/match"
+	"github.com/michaelyang12/spindle/internal/planfile"
 	"golang.org/x/text/runes"
 	"golang.org/x/text/transform"
 	"golang.org/x/text/unicode/norm"
@@ -36,6 +37,11 @@ func init() {
 	} {
 		sqlite.MustRegisterDeterministicScalarFunction(name, 1, textFunc(f))
 	}
+	// The plan hash of docs/contract/inputs.md, for migrations that rehash
+	// recorded plans; '' for a plan it cannot read.
+	sqlite.MustRegisterDeterministicScalarFunction("plan_hash_v1", 1, textFunc(func(s string) string {
+		return planfile.HashJSON([]byte(s))
+	}))
 	// fold lower-cases with Unicode rules and strips diacritics (SQLite's
 	// lower and LIKE only fold ASCII), so "bjork" and "BJÖRK" match "Björk".
 	sqlite.MustRegisterDeterministicScalarFunction("fold", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {

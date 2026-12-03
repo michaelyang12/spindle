@@ -65,7 +65,7 @@ func TestClassificationSurvivesWrapping(t *testing.T) {
 		{"state", &plan.StateError{Code: "not_checked", Msg: "not checked", Fix: "spindle plan check x.json"}, contract.NotChecked},
 		{"state cause", &plan.StateError{Code: "stale_read", Msg: "still old", Err: plan.ErrStaleRead}, contract.StaleRead},
 		{"apply stopped", &plan.ApplyError{PlanID: 3, Done: 1, Total: 2, Err: &spotify.RateLimitError{}}, contract.RateLimited},
-		{"invalid plan", &plan.InvalidPlanError{Problems: []plan.Problem{{Op: 2, Kind: "add", Code: "not_managed", Message: "x"}, {Op: 1, Kind: "add", Message: "y"}}}, contract.InvalidValue},
+		{"invalid plan", &plan.InvalidPlanError{Problems: []plan.Problem{{Code: "invalid_value", Severity: "error", Message: "y", Pointer: ptr("/ops/0")}, {Code: "not_managed", Severity: "error", Message: "x", Pointer: ptr("/ops/1/playlist")}}}, contract.InvalidValue},
 	}
 	a := &app{argv: []string{"sync"}, now: func() time.Time { return until }}
 	for _, c := range cases {
@@ -99,7 +99,7 @@ func TestClassificationSurvivesWrapping(t *testing.T) {
 	}
 	// A refused plan takes the code of its most severe problem: usage (2)
 	// before conflict (5).
-	if got := a.classify(&plan.InvalidPlanError{Problems: []plan.Problem{{Op: 1, Code: "not_managed"}, {Op: 2, Code: "duplicate_track"}}}); got.Code != contract.DuplicateTrack {
+	if got := a.classify(&plan.InvalidPlanError{Problems: []plan.Problem{{Code: "not_managed", Severity: "error", Pointer: ptr("/ops/0/playlist")}, {Code: "duplicate_track", Severity: "error", Pointer: ptr("/ops/1/tracks/1")}}}); got.Code != contract.DuplicateTrack {
 		t.Errorf("plan severity: %s", got.Code)
 	}
 	// A retry-class error leads with the retry of the same command, and a
@@ -133,3 +133,5 @@ func TestSplitCommand(t *testing.T) {
 		t.Errorf("shell action: %+v", acts)
 	}
 }
+
+func ptr(s string) *string { return &s }

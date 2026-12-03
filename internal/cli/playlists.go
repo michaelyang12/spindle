@@ -17,6 +17,7 @@ import (
 
 	"github.com/michaelyang12/spindle/internal/fsutil"
 	"github.com/michaelyang12/spindle/internal/plan"
+	"github.com/michaelyang12/spindle/internal/planfile"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 	"github.com/michaelyang12/spindle/internal/syncer"
@@ -256,28 +257,45 @@ func planBuckets(p *plan.Plan) []string {
 	return buckets
 }
 
-func readPlanFile(cmd *cobra.Command, file string) (*plan.Plan, error) {
+// planFile is a plan as read: the parsed plan, where it came from and the
+// SHA-256 of its bytes.
+type planFile struct {
+	plan   *plan.Plan
+	source contract.PlanSource
+	hash   string
+}
+
+// readPlanFile reads and parses a plan from file, or stdin for "-". A
+// refused plan's problems are located in the file.
+func readPlanFile(cmd *cobra.Command, file string) (*planFile, error) {
+	src := contract.PlanSource{Kind: "stdin"}
 	var data []byte
 	var err error
 	if file == "-" {
 		data, err = io.ReadAll(cmd.InOrStdin())
 	} else {
+		abs, aerr := filepath.Abs(file)
+		if aerr != nil {
+			return nil, aerr
+		}
+		src = contract.PlanSource{Kind: "file", Path: &abs}
 		data, err = os.ReadFile(file)
 	}
 	if err != nil {
 		return nil, withFix(inputError(file, err), "spindle plan check --help", "the help shows the plan format")
 	}
-	return plan.Parse(data)
+	p, err := plan.Parse(data)
+	if err != nil {
+		return nil, planError(src, err)
+	}
+	return &planFile{plan: p, source: src, hash: planfile.HashDocument(data)}, nil
 }
 
-// planError locates a refused plan's problems in file ("" or "-" when the
-// plan did not come from a file).
-func planError(file string, err error) error {
+// planError locates a refused plan's problems in the plan's source.
+func planError(src contract.PlanSource, err error) error {
 	var ip *plan.InvalidPlanError
-	if errors.As(err, &ip) && file != "" && file != "-" {
-		if abs, aerr := filepath.Abs(file); aerr == nil {
-			ip.Path = abs
-		}
+	if errors.As(err, &ip) && src.Path != nil {
+		ip.Path = *src.Path
 	}
 	return err
 }
@@ -310,9 +328,9 @@ is changed. The check is recorded; plan apply runs exactly what it showed.
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			p, err := readPlanFile(cmd, args[0])
+			pf, err := readPlanFile(cmd, args[0])
 			if err != nil {
-				return planError(args[0], err)
+				return err
 			}
 			db, err := a.existingDB()
 			if err != nil {
@@ -325,101 +343,20 @@ is changed. The check is recorded; plan apply runs exactly what it showed.
 			if err != nil {
 				return err
 			}
-			res, err := plan.Check(ctx, db, api, args[0], p, plan.CheckOptions{Force: force})
+			res, err := plan.Check(ctx, db, api, args[0], pf.plan, plan.CheckOptions{Force: force, Source: pf.source, DocumentHash: pf.hash})
 			if err := noteRateLimit(ctx, db, api, err); err != nil {
-				return planError(args[0], err)
+				return planError(pf.source, err)
 			}
 			if a.jsonOut {
-				return a.writeJSON(res)
+				return a.writeDoc("plan.check", res, nil)
 			}
-			a.printCheck(res, limit)
+			a.printCheck(res, args[0], limit)
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "call Spotify even if it recently asked spindle to back off")
 	cmd.Flags().IntVar(&limit, "limit", defaultLimit, "most added or removed tracks to list per playlist (0 for all)")
 	return cmd
-}
-
-func (a *app) printCheck(res *plan.Checked, limit int) {
-	s := a.color
-	head := s.bold("Plan "+res.File) + s.dim(" ("+res.Hash[:12]+")")
-	if res.Description != "" {
-		head += ": " + res.Description
-	}
-	fmt.Fprintln(a.stdout, head)
-	entries := func(sign string, es []plan.Entry, color func(string) string) {
-		shown := es
-		if limit > 0 && len(es) > limit {
-			shown = es[:limit]
-		}
-		for _, e := range shown {
-			label := e.Name
-			if e.Artists != "" {
-				label = e.Artists + " - " + e.Name
-			}
-			if label == "" {
-				label = e.URI
-			}
-			fmt.Fprintf(a.stdout, "  %s %s  %s\n", color(sign), s.dim(fmt.Sprintf("%3d", e.Position+1)), color(label))
-		}
-		if len(shown) < len(es) {
-			fmt.Fprintln(a.stdout, s.dim(fmt.Sprintf("    and %d more (--limit 0 shows all)", len(es)-len(shown))))
-		}
-	}
-	for _, pc := range res.Playlists {
-		fmt.Fprintln(a.stdout)
-		switch {
-		case pc.New:
-			vis := "private"
-			if pc.Public != nil && *pc.Public {
-				vis = "public"
-			}
-			fmt.Fprintf(a.stdout, "%s  %s\n", s.bold(pc.Name), s.cyan("(new, "+vis+")"))
-		case pc.Deleted:
-			fmt.Fprintf(a.stdout, "%s  %s  %s\n", s.bold(pc.Name), s.dim(pc.ID), s.red("(deleted: removed from your library)"))
-		case pc.Restored:
-			label := "(restored to your library)"
-			if pc.Public != nil {
-				label = "(restored to your library, private)"
-				if *pc.Public {
-					label = "(restored to your library, public)"
-				}
-			}
-			fmt.Fprintf(a.stdout, "%s  %s  %s\n", s.bold(pc.Name), s.dim(pc.ID), s.cyan(label))
-		default:
-			fmt.Fprintf(a.stdout, "%s  %s\n", s.bold(pc.Name), s.dim(pc.ID))
-		}
-		if pc.RenamedFrom != "" {
-			fmt.Fprintf(a.stdout, "  %s %q\n", s.yellow("renamed from"), pc.RenamedFrom)
-		}
-		if pc.Description != nil {
-			fmt.Fprintf(a.stdout, "  %s %q\n", s.yellow("description:"), *pc.Description)
-		}
-		// Deletes and restores go to Spotify together and count only in
-		// the total.
-		if (pc.Deleted || pc.Restored) && len(pc.Added)+len(pc.Removed)+pc.Moves == 0 {
-			line := "  keeps its " + plural(pc.After, "track", "tracks")
-			if pc.Requests > 0 {
-				line += "; " + plural(pc.Requests, "request", "requests")
-			}
-			fmt.Fprintln(a.stdout, s.dim(line))
-			continue
-		}
-		summary := fmt.Sprintf("  %d -> %s: %d added, %d removed", pc.Before, plural(pc.After, "track", "tracks"), len(pc.Added), len(pc.Removed))
-		if pc.Moves > 0 {
-			summary += ", reordered with " + plural(pc.Moves, "move", "moves")
-		}
-		fmt.Fprintln(a.stdout, s.dim(summary+"; "+plural(pc.Requests, "request", "requests")))
-		entries("+", pc.Added, s.green)
-		entries("-", pc.Removed, s.red)
-	}
-	fmt.Fprintln(a.stdout)
-	for _, w := range res.Warnings {
-		a.warn("%s", w)
-	}
-	fmt.Fprintf(a.stdout, "%s. Once the user agrees, apply with: %s\n",
-		plural(res.Requests, "Spotify request", "Spotify requests"), s.command("spindle plan apply "+store.ShellQuote(res.File)))
 }
 
 func (a *app) planApplyCmd() *cobra.Command {
@@ -444,10 +381,11 @@ was not made; otherwise you get a duplicate to delete).`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			file := args[0]
-			p, err := readPlanFile(cmd, file)
+			pf, err := readPlanFile(cmd, file)
 			if err != nil {
-				return planError(file, err)
+				return err
 			}
+			p := pf.plan
 			db, err := a.existingDB()
 			if err != nil {
 				return err
@@ -482,7 +420,7 @@ was not made; otherwise you get a duplicate to delete).`,
 				return withFix(err, resume, note)
 			}
 			if err := noteRateLimit(ctx, db, api, err); err != nil {
-				return planError(file, err)
+				return planError(pf.source, err)
 			}
 			if a.jsonOut {
 				return a.writeJSON(res)
@@ -605,7 +543,7 @@ to your library first.`,
 			retry := "spindle undo --force --plan " + strconv.FormatInt(planID, 10) + " -o " + store.ShellQuote(output)
 			if byPlan {
 				if ids, err = plan.AppliedPlaylists(ctx, db, planID); err != nil {
-					return planError("", err)
+					return planError(contract.PlanSource{}, err)
 				}
 			} else {
 				id, err := store.ResolvePlaylist(ctx, db, stripType("playlist", args[0]))
@@ -634,7 +572,7 @@ to your library first.`,
 				p, infos, err = plan.Undo(ctx, db, ids[0])
 			}
 			if err != nil {
-				return planError("", err)
+				return planError(contract.PlanSource{}, err)
 			}
 			data, err := json.MarshalIndent(p, "", "  ")
 			if err != nil {
@@ -650,7 +588,7 @@ to your library first.`,
 					Playlists []plan.UndoInfo `json:"playlists"`
 				}{output, p, infos})
 			}
-			fmt.Fprintf(a.stdout, "Wrote %s: %s.\n", a.color.bold(output), p.Description)
+			fmt.Fprintf(a.stdout, "Wrote %s: %s.\n", a.color.bold(output), *p.Description)
 			for _, u := range infos {
 				var parts []string
 				if u.Removes > 0 {

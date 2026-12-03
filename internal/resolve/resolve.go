@@ -86,23 +86,7 @@ func score(q match.Query, t spotify.Track) match.Result {
 // entity is a search result as a track candidate: not in the library, so
 // not saved and with no affinity.
 func entity(t spotify.Track) contract.TrackEntity {
-	artists := make([]contract.ArtistRef, len(t.Artists))
-	for i, a := range t.Artists {
-		artists[i] = contract.NewArtistRef(a.ID, a.Name)
-	}
-	year := 0
-	if d := t.Album.ReleaseDate; len(d) >= 4 {
-		for _, c := range d[:4] {
-			year = year*10 + int(c-'0')
-		}
-	}
-	album := contract.NewAlbumBrief(t.Album.ID, t.Album.Name, year)
-	ref := contract.TrackRef{Type: "track", ID: t.ID, URI: spotify.TrackURI(t.ID), Name: t.Name, Artists: artists, Album: &album}
-	if t.DurationMS > 0 {
-		d := t.DurationMS
-		ref.DurationMS = &d
-	}
-	return contract.TrackEntity{TrackRef: ref}
+	return contract.TrackEntity{TrackRef: store.SpotifyTrackRef(t)}
 }
 
 func fieldQuery(artist, title string) string {

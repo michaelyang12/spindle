@@ -35,6 +35,7 @@ type Client struct {
 	Sleep func(ctx context.Context, d time.Duration) error
 
 	requests atomic.Int64
+	sent     bucketCounts
 	answered bucketCounts
 }
 
@@ -83,6 +84,18 @@ func (e *RateLimitError) Error() string {
 }
 
 func (c *Client) Requests() int64 { return c.requests.Load() }
+
+// Sent is every request attempt so far, by quota bucket. Requests to /me,
+// which has no known bucket, count only in the total.
+func (c *Client) Sent() (total int64, byBucket map[string]int64) {
+	byBucket = map[string]int64{}
+	for _, b := range Buckets {
+		if n := c.sent.get(b); n > 0 {
+			byBucket[b] = n
+		}
+	}
+	return c.requests.Load(), byBucket
+}
 
 func (c *Client) base() string {
 	if c.BaseURL != "" {
@@ -176,6 +189,7 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 			req.Header.Set("Content-Type", "application/json")
 		}
 		c.requests.Add(1)
+		c.sent.add(BucketOf(path))
 		resp, err := c.httpClient().Do(req)
 		if err != nil {
 			if ctx.Err() != nil || attempt >= maxAttempts || method != http.MethodGet {

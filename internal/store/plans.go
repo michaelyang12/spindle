@@ -26,12 +26,16 @@ type PlanLog struct {
 }
 
 func InsertPlanLog(ctx context.Context, q execer, l *PlanLog) (int64, error) {
+	created := l.CreatedAt
+	if created == "" {
+		created = Now()
+	}
 	var finished any
 	if l.Status == "ok" {
-		finished = Now()
+		finished = created
 	}
 	res, err := q.ExecContext(ctx, `INSERT INTO plan_log (action, plan_hash, plan, file, status, state, done, total, error, created_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, l.Action, l.Hash, l.Plan, l.File, l.Status, l.State, l.Done, l.Total, nullString(l.Error), Now(), finished)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, l.Action, l.Hash, l.Plan, l.File, l.Status, l.State, l.Done, l.Total, nullString(l.Error), created, finished)
 	if err != nil {
 		return 0, err
 	}
@@ -246,10 +250,11 @@ func TrackBrief(ctx context.Context, q Querier, id string) (name, artists string
 	return name, artists, err == nil, err
 }
 
-// PlaylistsNamed returns the user's playlists (still in the library) with
-// this name, ignoring case and accents.
+// PlaylistsNamed returns the user's playlists (still in the library) whose
+// name has the same match key (docs/contract/matching.md): case, accents
+// and punctuation ignored.
 func PlaylistsNamed(ctx context.Context, q Querier, name string) ([]PlaylistInfo, error) {
-	rows, err := q.QueryContext(ctx, playlistInfoSQL+` WHERE p.removed_at IS NULL AND fold(p.name) = fold(?) ORDER BY p.id`, name)
+	rows, err := q.QueryContext(ctx, playlistInfoSQL+` WHERE p.removed_at IS NULL AND p.match_key = match_key(?) ORDER BY p.id`, name)
 	if err != nil {
 		return nil, err
 	}

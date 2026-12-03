@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"github.com/michaelyang12/spindle/internal/planfile"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -95,5 +96,52 @@ func TestDropLastfmMigration(t *testing.T) {
 	db.QueryRow(`SELECT group_concat(key) FROM sync_state WHERE key LIKE 'step.%'`).Scan(&keys)
 	if keys != "step.plays.last_run" {
 		t.Fatalf("sync_state step keys = %q", keys)
+	}
+}
+
+// 0012 rehashes recorded plans with plan hash v1, so a stopped apply
+// recorded under the old hash still matches its plan file.
+func TestPlanHashMigration(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", dsn(filepath.Join(t.TempDir(), "spindle.db"), "_pragma=foreign_keys(1)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ms, err := migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(ms, func(m migration) bool { return strings.Contains(m.name, "plan_hash_v1") })
+	if i < 0 {
+		t.Fatal("no plan_hash_v1 migration")
+	}
+	if err := migrateWith(ctx, db, ms[:i]); err != nil {
+		t.Fatal(err)
+	}
+	// The contract-1 canonical form: description kept, no version.
+	old := `{"description":"d","ops":[{"op":"add","playlist":"37i9dQZF1DXcBWIGoYBM5M","tracks":["spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"],"position":0}]}`
+	for _, row := range []struct{ status, plan string }{{"partial", old}, {"ok", "not a plan"}} {
+		if _, err := db.Exec(`INSERT INTO plan_log (action, plan_hash, plan, status, created_at) VALUES ('apply', 'oldhash', ?, ?, 'now')`, row.plan, row.status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := migrateWith(ctx, db, ms); err != nil {
+		t.Fatal(err)
+	}
+	var hashes []string
+	rows, err := db.Query(`SELECT plan_hash FROM plan_log ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var h string
+		rows.Scan(&h)
+		hashes = append(hashes, h)
+	}
+	rows.Close()
+	want := planfile.HashJSON([]byte(`{"version": 1, "ops": [{"op": "add", "playlist": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", "position": 0, "tracks": ["spotify:track:2V5VQIpKLaIAuuKfWcl9Sq"]}]}`))
+	if len(hashes) != 2 || hashes[0] != want || hashes[1] != "oldhash" {
+		t.Fatalf("hashes = %q, want [%s oldhash]", hashes, want)
 	}
 }

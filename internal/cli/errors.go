@@ -231,6 +231,11 @@ func (a *app) classifyKnown(err error, out contract.Error) contract.Error {
 			"roll the playlists back instead of resuming")...)
 	case errors.As(err, &ip):
 		out.Message = fmt.Sprintf("the plan has %s; nothing was changed", plural(len(ip.Problems), "problem", "problems"))
+		phases := ip.PhasesRun
+		if phases == nil {
+			phases = []string{}
+		}
+		details["phases_run"] = phases
 		for _, p := range ip.Problems {
 			out.Problems = append(out.Problems, planProblem(ip.Path, p))
 		}
@@ -386,17 +391,14 @@ func backoffRetry(b syncer.Backoff) *contract.Retry {
 	return contract.NewRetry(b.Until, 0, b.Bucket, cause, "recorded")
 }
 
-// planProblem locates a plan problem at its op.
+// planProblem is a plan problem located in the plan read from path ("" for
+// stdin), with its fix as an action.
 func planProblem(path string, p plan.Problem) contract.Problem {
-	pointer := ""
-	if p.Op > 0 {
-		pointer = fmt.Sprintf("/ops/%d", p.Op-1)
+	src := contract.PlanSource{Kind: "stdin"}
+	if path != "" {
+		src = contract.PlanSource{Kind: "file", Path: &path}
 	}
-	code := contract.Code(p.Code)
-	if code == "" {
-		code = contract.InvalidValue
-	}
-	cp := contract.NewProblem(code, p.Message, contract.FileLocation(path, pointer))
+	cp := p.Contract(src)
 	if p.Fix != "" {
 		cp.Actions = fixActionsStatic(p.Fix, "")
 	}
@@ -459,10 +461,18 @@ func locationText(l *contract.Location) string {
 		return "input"
 	case l.Arg != nil:
 		return fmt.Sprintf("argument %d", *l.Arg+1)
-	case l.Line != nil && l.Source == "stdin":
-		return fmt.Sprintf("stdin line %d", *l.Line)
 	case l.Line != nil:
-		return fmt.Sprintf("line %d", *l.Line)
+		where := fmt.Sprintf("line %d", *l.Line)
+		if l.Column != nil {
+			where += fmt.Sprintf(", column %d", *l.Column)
+		}
+		if l.Source == "stdin" {
+			where = "stdin " + where
+		}
+		if l.Pointer != nil && *l.Pointer != "" {
+			where += " (" + *l.Pointer + ")"
+		}
+		return where
 	case l.Pointer != nil && strings.HasPrefix(*l.Pointer, "/ops/"):
 		var n int
 		fmt.Sscanf(*l.Pointer, "/ops/%d", &n)

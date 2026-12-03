@@ -47,18 +47,19 @@ func TestPlanDeleteRestoreUndo(t *testing.T) {
 		{"op": "delete", "playlists": []string{sundayID, "Sunday Slow"}},
 	}})
 	probs := strings.Join(e.planErrors(bad), "\n")
-	for _, want := range []string{"op 2: Sunday Slow", "not in your library at this op", "op 4: a plan cannot delete a playlist it creates",
-		"op 6: Sunday Slow", "is in your library at this op", "op 7: \"Sunday Slow\" is the same playlist as one listed before it"} {
+	for _, want := range []string{"/ops/1/playlist: Sunday Slow", "not in your library at this op", "/ops/3/playlist: a plan cannot delete a playlist it creates",
+		"/ops/5/playlist: Sunday Slow", "is in your library at this op", "/ops/6/playlists/1: \"Sunday Slow\" is the same playlist as one listed before it"} {
 		if !strings.Contains(probs, want) {
 			t.Fatalf("problems lack %q:\n%s", want, probs)
 		}
 	}
 
 	del := e.writePlan("delete.json", map[string]any{"ops": []map[string]any{{"op": "delete", "playlist": "Sunday Slow"}}})
-	var checked plan.Checked
-	e.jsonOK(&checked, "plan", "check", del)
-	// The delete counts in the plan's total, not the playlist's own requests.
-	if pc := checked.Playlists[0]; !pc.Deleted || pc.Requests != 0 || checked.Requests != 1 || pc.After != len(start) {
+	var checked plan.CheckResult
+	e.docOK("plan.check", &checked, "plan", "check", del)
+	// The delete counts in the shared requests, not the playlist's own.
+	if pc := checked.Playlists[0]; !pc.Deleted || pc.Progress.SpotifyRequests.Total != 0 || pc.Progress.Steps.Total != 1 ||
+		checked.Progress.SpotifyRequests.Total != 1 || checked.SharedSpotifyRequests.Total != 1 || pc.AfterTrackCount != len(start) {
 		t.Fatalf("check = %+v", checked)
 	}
 	if text := e.ok("plan", "check", del); !strings.Contains(text, "(deleted: removed from your library)") {
@@ -242,11 +243,9 @@ func TestPlanDeleteShape(t *testing.T) {
 	bad := e.writePlan("bad.json", map[string]any{"ops": []map[string]any{
 		{"op": "delete", "playlist": sundayID, "playlists": []string{sundayID}},
 		{"op": "delete", "playlists": []string{}},
-		{"op": "restore", "playlists": []string{sundayID}},
 	}})
 	probs := strings.Join(e.planErrors(bad), "\n")
-	for _, want := range []string{"op 1: give playlist (one) or playlists (a list), not both", "op 2: playlists is empty",
-		`op 3: restore does not take "playlists"`} {
+	for _, want := range []string{`/ops/0: delete takes "playlist" (one) or "playlists" (a list), not both`, "/ops/1/playlists: playlists is empty"} {
 		if !strings.Contains(probs, want) {
 			t.Fatalf("problems lack %q:\n%s", want, probs)
 		}

@@ -92,6 +92,9 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 	if err != nil {
 		return nil, err
 	}
+	if !resumed {
+		st.CheckID = row.ID
+	}
 	a := &applier{db: db, api: api, st: st, file: file, resumed: resumed, resendCreate: opts.ResendCreate, bg: context.WithoutCancel(ctx)}
 	if resumed {
 		a.done = row.Done
@@ -103,7 +106,7 @@ func Apply(ctx context.Context, db *store.DB, api *spotify.Client, file string, 
 		a.planID = row.ID
 		err = a.save("running", "")
 	} else {
-		a.planID, err = store.InsertPlanLog(ctx, db, &store.PlanLog{Action: "apply", Hash: hash, Plan: p.Canonical(), File: file,
+		a.planID, err = store.InsertPlanLog(ctx, db, &store.PlanLog{Action: "apply", Hash: hash, Plan: document(p), File: file,
 			Status: "running", State: a.state(), Total: len(st.Requests)})
 	}
 	if err != nil {

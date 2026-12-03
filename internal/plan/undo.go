@@ -106,7 +106,7 @@ func Undo(ctx context.Context, db *store.DB, playlistID string) (*Plan, []UndoIn
 		if u.ToSnapshot == "" {
 			desc = fmt.Sprintf("undo: delete %s (%s), which plan %d created", info.Name, info.ID, l.ID)
 		}
-		return &Plan{Description: desc, Ops: ops}, []UndoInfo{u}, nil
+		return &Plan{Description: &desc, Ops: ops}, []UndoInfo{u}, nil
 	}
 	return nil, nil, &StateError{Code: "no_apply_changed_playlist", Msg: fmt.Sprintf("no plan apply changed %s, so there is nothing to undo", info.Name),
 		Fix: "spindle plan log --applies"}
@@ -186,7 +186,8 @@ func UndoApply(ctx context.Context, db *store.DB, planID int64) (*Plan, []UndoIn
 			Fix: "spindle plan log --applies"}
 	}
 	p.Ops = joinDeletes(p.Ops)
-	p.Description = fmt.Sprintf("undo plan %d: restore %s to before it", planID, strings.Join(names, ", "))
+	desc := fmt.Sprintf("undo plan %d: restore %s to before it", planID, strings.Join(names, ", "))
+	p.Description = &desc
 	return p, infos, nil
 }
 
@@ -200,7 +201,7 @@ func joinDeletes(ops []Op) []Op {
 			continue
 		}
 		last := out[len(out)-1]
-		out[len(out)-1] = Op{Op: "delete", Playlists: append(slices.Clone(last.refs()), o.refs()...)}
+		out[len(out)-1] = Op{Op: "delete", Playlists: append(slices.Clone(last.Refs()), o.Refs()...)}
 	}
 	return out
 }

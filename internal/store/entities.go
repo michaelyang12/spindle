@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/michaelyang12/spindle/internal/contract"
+	"github.com/michaelyang12/spindle/internal/spotify"
 )
 
 // Entity loaders build the contract's entity shapes from stored rows.
@@ -147,4 +148,26 @@ func Entity(ctx context.Context, q Querier, kind, id string) (e any, ok bool, er
 		return nil, false, nil
 	}
 	return e, err == nil, err
+}
+
+// SpotifyTrackRef is a track from a Spotify response as a TrackRef.
+func SpotifyTrackRef(t spotify.Track) contract.TrackRef {
+	artists := make([]contract.ArtistRef, len(t.Artists))
+	for i, a := range t.Artists {
+		artists[i] = contract.NewArtistRef(a.ID, a.Name)
+	}
+	year := 0
+	if d := t.Album.ReleaseDate; len(d) >= 4 {
+		year, _ = strconv.Atoi(d[:4])
+	}
+	ref := contract.TrackRef{Type: "track", ID: t.ID, URI: spotify.TrackURI(t.ID), Name: t.Name, Artists: artists}
+	if t.Album.ID != "" {
+		album := contract.NewAlbumBrief(t.Album.ID, t.Album.Name, year)
+		ref.Album = &album
+	}
+	if t.DurationMS > 0 {
+		d := t.DurationMS
+		ref.DurationMS = &d
+	}
+	return ref
 }
