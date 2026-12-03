@@ -38,7 +38,7 @@ return (`usage`, `internal`, `interrupted`, `no_database`,
 
 | Command | Schema | Spotify | DB | Idem. | Codes |
 | --- | --- | --- | --- | --- | --- |
-| `resolve <query>... \| -` | `resolve` | catalog, only for queries the library does not answer | w (records back-offs) | repeatable | `backed_off`, `rate_limited`, `quota_exceeded`, `auth_required`, `config_missing`, `run_cap`, `spotify_unavailable`, `invalid_input` |
+| `resolve <query>... \| -` | `resolve` | catalog, only for queries the library does not answer | w (records back-offs) | repeatable | `backed_off`, `rate_limited`, `quota_exceeded`, `auth_required`, `config_missing`, `run_cap`, `spotify_unavailable`, `invalid_input`, `kind_mismatch` |
 
 ## Judgment writes (local)
 

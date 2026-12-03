@@ -97,6 +97,13 @@ func readLines(r io.Reader) ([]string, []int, error) {
 // with where each came from (argument n, stdin line n). It runs before the
 // write transaction, so the lock is never held while stdin is read.
 func readSubjectRefs(cmd *cobra.Command, args []string) (refs []string, where []*contract.Location, err error) {
+	return readInputs(cmd, args, "subjects")
+}
+
+// readInputs reads arguments, with - standing for stdin's non-blank lines,
+// and where each came from. what names the inputs in the error for empty
+// stdin.
+func readInputs(cmd *cobra.Command, args []string, what string) (refs []string, where []*contract.Location, err error) {
 	if stdins := len(slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s != "-" })); stdins > 1 {
 		return nil, nil, usageError(cmd, errors.New("- (stdin) may be given once"))
 	}
@@ -110,7 +117,7 @@ func readSubjectRefs(cmd *cobra.Command, args []string) (refs []string, where []
 			return nil, nil, err
 		}
 		if len(lines) == 0 {
-			return nil, nil, usageError(cmd, errors.New("no subjects given (stdin was empty)"))
+			return nil, nil, usageError(cmd, fmt.Errorf("no %s given (stdin was empty)", what))
 		}
 		for j, l := range lines {
 			refs, where = append(refs, l), append(where, contract.LineLocation("", nums[j], ""))

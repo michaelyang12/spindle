@@ -1,48 +1,88 @@
 package resolve
 
-import "testing"
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
 
-func TestQuality(t *testing.T) {
-	cases := []struct {
-		artist, title, got string
-		gotArtists         []string
-		want               string
-	}{
-		{"Khruangbin", "Maria También", "María También", []string{"Khruangbin"}, Exact},
-		{"The Beatles", "Let It Be", "Let It Be - Remastered 2009", []string{"Beatles"}, Exact},
-		{"Bonobo", "Kerala", "Kerala (Live at Alexandra Palace)", []string{"Bonobo"}, Close},
-		{"Bonobo", "Kerala (Live)", "Kerala", []string{"Bonobo"}, Close},
-		{"Bonobo", "Kerala (Live)", "Kerala - Live", []string{"Bonobo"}, Exact},
-		{"Simon & Garfunkel", "Mrs. Robinson", "Mrs Robinson", []string{"Simon and Garfunkel"}, Exact},
-		{"", "Texas Sun", "Texas Sun", []string{"Khruangbin"}, Close},
-		{"Bonobo", "Kerala", "Kerala", []string{"Someone Else"}, Weak},
-		{"Bonobo", "Kerala", "Cirrus", []string{"Bonobo"}, Weak},
-		{"Pearl Jam", "Alive", "Alive - Live", []string{"Pearl Jam"}, Close},
-		{"Tycho", "Awake", "Awakening", []string{"Tycho"}, Weak},
-		{"Imagine Dragons", "Demons", "Demons - Demo", []string{"Imagine Dragons"}, Close},
-		{"Bonobo", "Kerala", "Kerala Live", []string{"Bonobo"}, Close},
-		{"Bonobo", "Kerala (Live)", "Kerala (Live) [Remastered]", []string{"Bonobo"}, Exact},
-		{"Daft Punk & Pharrell Williams", "Get Lucky", "Get Lucky", []string{"Daft Punk", "Pharrell Williams", "Nile Rodgers"}, Exact},
-		{"Tycho", "Go", "Going to Space", []string{"Tycho"}, Weak},
-		{"Oasis", "Live Forever", "Live Forever - Live at Knebworth", []string{"Oasis"}, Close},
-		{"Taylor Swift", "Love Story", "Love Story (Taylor's Version)", []string{"Taylor Swift"}, Close},
-		{"Pink Floyd", "Echoes - Part 1", "Echoes - Part 2", []string{"Pink Floyd"}, Close},
-		{"Earth, Wind & Fire", "September", "September", []string{"Fire"}, Weak},
-		{"Earth, Wind & Fire", "September", "September - Single Version", []string{"Earth, Wind & Fire"}, Exact},
-		{"", "Song", "Song", []string{"!!!"}, Close},
+	"github.com/michaelyang12/spindle/internal/contract"
+	"github.com/michaelyang12/spindle/internal/spotify"
+)
+
+// fakeSearch answers each search query from a table and logs the queries.
+type fakeSearch struct {
+	results map[string][]spotify.Track
+	log     []string
+}
+
+func (f *fakeSearch) SearchTracks(_ context.Context, q string, _ int) ([]spotify.Track, error) {
+	f.log = append(f.log, q)
+	return f.results[q], nil
+}
+
+func track(id, name string, artists ...string) spotify.Track {
+	t := spotify.Track{ID: id, Name: name, Type: "track", URI: spotify.TrackURI(id), DurationMS: 200000}
+	t.Album.ID, t.Album.Name, t.Album.ReleaseDate = "alb"+id, "Album "+id, "2019-05-01"
+	for i, a := range artists {
+		t.Artists = append(t.Artists, spotify.SimpleArtist{ID: fmt.Sprintf("art%s%d", id, i), Name: a})
 	}
-	for _, c := range cases {
-		if got := quality(c.artist, c.title, c.got, c.gotArtists); got != c.want {
-			t.Errorf("quality(%q, %q, %q, %v) = %s, want %s", c.artist, c.title, c.got, c.gotArtists, got, c.want)
+	return t
+}
+
+func TestSearchScoresResults(t *testing.T) {
+	f := &fakeSearch{results: map[string][]spotify.Track{
+		`track:"September" artist:"Earth, Wind & Fire"`: {
+			track("t0", "September - Single Version", "Earth, Wind & Fire"),
+			track("t1", "September", "Fire"),
+			track("t2", "September (Live)", "Earth, Wind & Fire"),
+			track("t3", "September", "Earth, Wind & Fire"),
+			track("t4", "Boogie Wonderland", "Earth, Wind & Fire"),
+			{ID: "", Name: "September", IsLocal: true},
+		},
+	}}
+	now := time.Date(2026, 12, 3, 15, 0, 0, 0, time.UTC)
+	got, err := Search(context.Background(), f, "Earth, Wind & Fire - September", map[string]bool{"t3": true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, s := range got {
+		lines = append(lines, fmt.Sprintf("%s %s %.3g %d", s.ID, s.Result.Type, s.Result.Score, *s.SourceRank))
+		if s.Source != "spotify" || *s.RetrievedAt != "2026-12-03T15:00:00.000Z" {
+			t.Errorf("%s: source %s at %s", s.ID, s.Source, *s.RetrievedAt)
 		}
+	}
+	// t3 is a library candidate already; the local file is not in the
+	// catalog. source_rank is the position in Spotify's answer.
+	// Fuzzy: 0.2 x shared / union tokens of title and artists (t1 2/5, t4 4/7).
+	want := []string{"t0 edition 0.9 0", "t1 fuzzy 0.08 1", "t2 version 0.7 2", "t4 fuzzy 0.114 4"}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("scored:\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+	e := got[0].Entity.(contract.TrackEntity)
+	if e.URI != "spotify:track:t0" || e.Artists[0].Name != "Earth, Wind & Fire" || *e.Album.Year != 2019 ||
+		*e.DurationMS != 200000 || e.Saved || e.Affinity != nil {
+		t.Fatalf("entity = %+v", e)
+	}
+	if len(f.log) != 1 {
+		t.Fatalf("searches = %q", f.log)
 	}
 }
 
-func TestSplitQuery(t *testing.T) {
-	if a, ti := SplitQuery("Men I Trust - Show Me How - Live"); a != "Men I Trust" || ti != "Show Me How - Live" {
-		t.Fatalf("%q %q", a, ti)
+func TestSearchFallsBackToPlainWords(t *testing.T) {
+	f := &fakeSearch{results: map[string][]spotify.Track{"Tycho Awake": {track("a", "Awake", "Tycho")}}}
+	got, err := Search(context.Background(), f, "Tycho - Awake", nil, time.Now())
+	if err != nil || len(got) != 1 || got[0].Result.Type != "exact" {
+		t.Fatalf("got %+v %v", got, err)
 	}
-	if a, ti := SplitQuery("  Texas Sun "); a != "" || ti != "Texas Sun" {
-		t.Fatalf("%q %q", a, ti)
+	if !slices.Equal(f.log, []string{`track:"Awake" artist:"Tycho"`, "Tycho Awake"}) {
+		t.Fatalf("searches = %q", f.log)
+	}
+	f.log = nil
+	if _, err := Search(context.Background(), f, `Say "Hi"`, nil, time.Now()); err != nil || !slices.Equal(f.log, []string{`track:"Say Hi"`}) {
+		t.Fatalf("title-only searches = %q %v", f.log, err)
 	}
 }

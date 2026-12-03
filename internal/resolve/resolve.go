@@ -1,46 +1,22 @@
+// Package resolve is the Spotify fallback of the resolve command: a catalog
+// search for one query, its results scored by the match rules
+// (docs/contract/matching.md) as source "spotify" candidates.
 package resolve
 
 import (
 	"context"
-	"regexp"
-	"slices"
 	"strings"
+	"time"
 
+	"github.com/michaelyang12/spindle/internal/contract"
+	"github.com/michaelyang12/spindle/internal/match"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
 )
 
-// Match qualities, best first.
-const (
-	Exact = "exact" // title and an artist match after normalization
-	Close = "close" // title matches, or a version (live, remix) of it
-	Weak  = "weak"  // only what Spotify's search ranked
-)
-
-type Match struct {
-	URI  string `json:"uri"`
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	// Artists are the track's artists in credit order, as in spindle find.
-	Artists    []store.Ref `json:"artists"`
-	Album      store.Ref   `json:"album"`
-	Year       string      `json:"year"`
-	DurationMS int         `json:"duration_ms"`
-	Quality    string      `json:"quality"`
-	Source     string      `json:"source"`
-}
-
-type Resolution struct {
-	Query        string  `json:"query"`
-	Artist       string  `json:"artist"`
-	Title        string  `json:"title"`
-	Best         *Match  `json:"best"`
-	Alternatives []Match `json:"alternatives"`
-}
-
-type Resolver struct {
-	DB  store.Querier
-	API *spotify.Client
+// Searcher is the part of the Spotify client a search needs.
+type Searcher interface {
+	SearchTracks(ctx context.Context, query string, limit int) ([]spotify.Track, error)
 }
 
 // SplitQuery splits "artist - title" at the first " - ". Without one, the
@@ -53,42 +29,24 @@ func SplitQuery(q string) (artist, title string) {
 	return "", q
 }
 
-// ResolveLibrary finds "artist - title" in the library; ok is false when it
-// is not there (or the query has no artist).
-func (r *Resolver) ResolveLibrary(ctx context.Context, query string) (*Resolution, bool, error) {
-	artist, title := SplitQuery(query)
-	res := &Resolution{Query: query, Artist: artist, Title: title, Alternatives: []Match{}}
-	if artist == "" || r.DB == nil {
-		return res, false, nil
+// Queries are the Spotify searches for raw, tried in order until one
+// returns tracks: a field query, then for "artist - title" the plain words.
+func Queries(raw string) []string {
+	artist, title := SplitQuery(raw)
+	out := []string{fieldQuery(artist, title)}
+	if artist != "" {
+		out = append(out, strings.TrimSpace(artist+" "+title))
 	}
-	id, ok, err := store.LocalTrackByName(ctx, r.DB, artist, title)
-	if err != nil || !ok {
-		return res, false, err
-	}
-	t, err := store.GetTrack(ctx, r.DB, id)
-	if err != nil {
-		return nil, false, err
-	}
-	res.Best = &Match{URI: t.URI, ID: t.ID, Name: t.Name, Artists: t.Artists, Album: t.Album,
-		Year: year(t.ReleaseDate), DurationMS: t.DurationMS, Quality: Exact, Source: "library"}
-	return res, true, nil
+	return out
 }
 
-// Resolve finds the catalog track for "artist - title": in the library if it
-// is there, otherwise through Spotify search (at most two requests).
-func (r *Resolver) Resolve(ctx context.Context, query string) (*Resolution, error) {
-	res, ok, err := r.ResolveLibrary(ctx, query)
-	if err != nil || ok {
-		return res, err
-	}
-	artist, title := res.Artist, res.Title
-	queries := []string{fieldQuery(artist, title)}
-	if artist != "" {
-		queries = append(queries, strings.TrimSpace(artist+" "+title))
-	}
+// Search runs the searches for raw (at most two requests) and scores each
+// catalog track it returns. Tracks whose IDs are in skip (already library
+// candidates) are left out. now stamps retrieved_at.
+func Search(ctx context.Context, api Searcher, raw string, skip map[string]bool, now time.Time) ([]store.Scored, error) {
 	var found []spotify.Track
-	for _, q := range queries {
-		tracks, err := r.API.SearchTracks(ctx, q, spotify.SearchPageSize)
+	for _, q := range Queries(raw) {
+		tracks, err := api.SearchTracks(ctx, q, spotify.SearchPageSize)
 		if err != nil {
 			return nil, err
 		}
@@ -96,29 +54,55 @@ func (r *Resolver) Resolve(ctx context.Context, query string) (*Resolution, erro
 			break
 		}
 	}
-	var matches []Match
-	for _, t := range found {
-		if !t.IsCatalogTrack() {
+	parsed := match.ParseName(raw, true)
+	at := contract.Time(now)
+	var out []store.Scored
+	for i, t := range found {
+		if !t.IsCatalogTrack() || skip[t.ID] {
 			continue
 		}
-		names := make([]string, len(t.Artists))
-		refs := make([]store.Ref, len(t.Artists))
-		for i, a := range t.Artists {
-			names[i] = a.Name
-			refs[i] = store.Ref{ID: a.ID, Name: a.Name}
+		rank := i
+		out = append(out, store.Scored{Kind: "track", ID: t.ID, NameKey: match.Key(t.Name), Result: score(parsed, t),
+			Source: "spotify", SourceRank: &rank, RetrievedAt: &at, Entity: entity(t)})
+	}
+	return out, nil
+}
+
+// score classifies a search result against the query; a result the rules
+// do not match is fuzzy, scored by the words of its title and artists it
+// shares with the query.
+func score(q match.Query, t spotify.Track) match.Result {
+	names := make([]string, len(t.Artists))
+	for i, a := range t.Artists {
+		names[i] = a.Name
+	}
+	if r, ok := match.Classify(q, match.Candidate{Kind: "track", Name: t.Name, Artists: names, Album: t.Album.Name}); ok {
+		return r
+	}
+	return match.Result{Type: match.Fuzzy, Score: match.FuzzyScore(q.Tokens, match.Tokens(match.Key(t.Name+" "+strings.Join(names, " ")))),
+		Fields: []string{}}
+}
+
+// entity is a search result as a track candidate: not in the library, so
+// not saved and with no affinity.
+func entity(t spotify.Track) contract.TrackEntity {
+	artists := make([]contract.ArtistRef, len(t.Artists))
+	for i, a := range t.Artists {
+		artists[i] = contract.NewArtistRef(a.ID, a.Name)
+	}
+	year := 0
+	if d := t.Album.ReleaseDate; len(d) >= 4 {
+		for _, c := range d[:4] {
+			year = year*10 + int(c-'0')
 		}
-		matches = append(matches, Match{
-			URI: spotify.TrackURI(t.ID), ID: t.ID, Name: t.Name, Artists: refs, Album: store.Ref{ID: t.Album.ID, Name: t.Album.Name},
-			Year: year(t.Album.ReleaseDate), DurationMS: t.DurationMS, Quality: quality(artist, title, t.Name, names), Source: "spotify",
-		})
 	}
-	rank := map[string]int{Exact: 0, Close: 1, Weak: 2}
-	slices.SortStableFunc(matches, func(a, b Match) int { return rank[a.Quality] - rank[b.Quality] })
-	if len(matches) > 0 {
-		res.Best = &matches[0]
-		res.Alternatives = matches[1:]
+	album := contract.NewAlbumBrief(t.Album.ID, t.Album.Name, year)
+	ref := contract.TrackRef{Type: "track", ID: t.ID, URI: spotify.TrackURI(t.ID), Name: t.Name, Artists: artists, Album: &album}
+	if t.DurationMS > 0 {
+		d := t.DurationMS
+		ref.DurationMS = &d
 	}
-	return res, nil
+	return contract.TrackEntity{TrackRef: ref}
 }
 
 func fieldQuery(artist, title string) string {
@@ -128,67 +112,4 @@ func fieldQuery(artist, title string) string {
 		q += ` artist:"` + clean(artist) + `"`
 	}
 	return q
-}
-
-var (
-	nonWord = regexp.MustCompile(`[^\p{L}\p{N}]+`)
-	// artistSep splits a query's "A & B" or "A, B feat. C" artist list.
-	artistSep = regexp.MustCompile(`(?i)\s*(,|&|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b)\s*`)
-)
-
-func normName(s string) string {
-	s = strings.ReplaceAll(store.Fold(s), "&", " and ")
-	s = strings.TrimPrefix(strings.Join(strings.Fields(nonWord.ReplaceAllString(s, " ")), " "), "the ")
-	return s
-}
-
-// quality grades a search result against the query: exact when the title
-// (apart from edition notes such as "- Remastered") and the artist match;
-// close when it is another version of the title (live, Taylor's Version,
-// part 2) by the artist, or the query gave no artist; weak otherwise.
-func quality(artist, title, gotTitle string, gotArtists []string) string {
-	want, got := store.TitleKey(title), store.TitleKey(gotTitle)
-	if want == "" {
-		return Weak
-	}
-	artistOK := artistMatches(artist, gotArtists)
-	core := store.StripVersions(store.CoreTitle(title))
-	switch {
-	case want == got && artistOK:
-		return Exact
-	case (want == got || core != "" && core == store.StripVersions(store.CoreTitle(gotTitle))) && (artistOK || artist == ""):
-		return Close
-	}
-	return Weak
-}
-
-// artistMatches reports whether the query's artist is one of the result's,
-// or, for "A & B" or "A, B feat. C" queries, every one of them is.
-func artistMatches(artist string, got []string) bool {
-	norms := make([]string, 0, len(got))
-	for _, a := range got {
-		if n := normName(a); n != "" {
-			norms = append(norms, n)
-		}
-	}
-	if n := normName(artist); n != "" && slices.Contains(norms, n) {
-		return true
-	}
-	parts := artistSep.Split(artist, -1)
-	if len(parts) < 2 {
-		return false
-	}
-	for _, p := range parts {
-		if n := normName(p); n == "" || !slices.Contains(norms, n) {
-			return false
-		}
-	}
-	return true
-}
-
-func year(date string) string {
-	if len(date) >= 4 {
-		return date[:4]
-	}
-	return ""
 }

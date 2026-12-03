@@ -246,8 +246,12 @@ func TestBareGroupIsUsage(t *testing.T) {
 // matchDoc decodes a match result in tests.
 type matchDoc struct {
 	Status string `json:"status"`
-	Top    *struct {
+	Query  struct {
+		Raw string `json:"raw"`
+	} `json:"query"`
+	Top *struct {
 		MatchType string    `json:"match_type"`
+		Source    string    `json:"source"`
 		Entity    entityDoc `json:"entity"`
 	} `json:"top"`
 	Candidates struct {
@@ -266,4 +270,26 @@ type entityDoc struct {
 	Type, ID, URI, Name string
 	Artists             []struct{ ID, Name string }
 	Album               *struct{ ID, Name string }
+}
+
+// resolveDoc decodes urn:spindle:resolve:2 data in tests.
+type resolveDoc struct {
+	Outcome string `json:"outcome"`
+	Counts  struct {
+		Query     int `json:"query_count"`
+		Unique    int `json:"unique_count"`
+		Ambiguous int `json:"ambiguous_count"`
+		None      int `json:"none_count"`
+		Deferred  int `json:"deferred_count"`
+	} `json:"counts"`
+	Results []struct {
+		Index          int     `json:"index"`
+		Line           *int    `json:"line"`
+		Status         string  `json:"status"`
+		DeferredReason *string `json:"deferred_reason"`
+		Retry          *struct {
+			Source string `json:"source"`
+		} `json:"retry"`
+		Match matchDoc `json:"match"`
+	} `json:"results"`
 }

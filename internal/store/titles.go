@@ -1,48 +1,14 @@
 package store
 
 import (
-	"context"
 	"regexp"
 	"strings"
 )
-
-// LocalTrackByName finds a library track by artist and title, comparing
-// TitleKey, so "Texas Sun - Remastered 2020" matches "Texas Sun" but
-// "Kerala (Live)", "Love Story (Taylor's Version)" or "Echoes - Part 2" do
-// not match the plain title. An exactly equal title wins, then saved tracks.
-func LocalTrackByName(ctx context.Context, q Querier, artist, title string) (string, bool, error) {
-	want := TitleKey(title)
-	if want == "" {
-		return "", false, nil
-	}
-	rows, err := q.QueryContext(ctx, `SELECT DISTINCT t.id, t.name, t.name_key = ?2 AS same,
-			EXISTS (SELECT 1 FROM saved_tracks s WHERE s.track_id = t.id) AS saved
-		FROM tracks t
-		JOIN track_artists ta ON ta.track_id = t.id JOIN artists a ON a.id = ta.artist_id
-		WHERE a.name_key = ?1
-		ORDER BY same DESC, saved DESC, t.id`, Fold(artist), Fold(title))
-	if err != nil {
-		return "", false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, name string
-		var same, saved bool
-		if err := rows.Scan(&id, &name, &same, &saved); err != nil {
-			return "", false, err
-		}
-		if TitleKey(name) == want {
-			return id, true, rows.Err()
-		}
-	}
-	return "", false, rows.Err()
-}
 
 var (
 	bracketPart = regexp.MustCompile(`\s*[(\[]([^)\]]*)[)\]]`)
 	nonWord     = regexp.MustCompile(`[^\p{L}\p{N}']+`)
 	ordinal     = regexp.MustCompile(`^\d+(st|nd|rd|th|s)?$`)
-	versionRe   = regexp.MustCompile(`\b(live|remix|mix|edit|karaoke|instrumental|acoustic|cover|demo|sped up|slowed)\b`)
 	// noiseWords mark a title segment that names an edition of the same
 	// recording, not a different one.
 	noiseWords = map[string]bool{
@@ -99,22 +65,7 @@ func TitleKey(s string) string {
 	return normWords(CleanTitle(Fold(s)))
 }
 
-// CoreTitle is a title without any bracketed part or " - " suffix, for
-// recognising other versions of a song.
-func CoreTitle(s string) string {
-	s = Fold(s)
-	if i := strings.Index(s, " - "); i > 0 {
-		s = s[:i]
-	}
-	return normWords(bracketPart.ReplaceAllString(s, " "))
-}
-
 func normWords(s string) string {
 	s = strings.ReplaceAll(s, "&", " and ")
 	return strings.Join(strings.Fields(nonWord.ReplaceAllString(strings.ReplaceAll(s, "'", ""), " ")), " ")
-}
-
-// StripVersions removes version words from a CoreTitle result.
-func StripVersions(norm string) string {
-	return strings.Join(strings.Fields(versionRe.ReplaceAllString(norm, " ")), " ")
 }

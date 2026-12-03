@@ -36,7 +36,15 @@ type KindMismatchError struct {
 }
 
 func (e *KindMismatchError) Error() string {
-	return fmt.Sprintf("%s is a %s, not a %s", e.Query, e.Got, e.Expected)
+	return fmt.Sprintf("%s is %s, not %s", e.Query, article(e.Got), article(e.Expected))
+}
+
+// article puts "a" or "an" before a type name.
+func article(kind string) string {
+	if kind != "" && strings.ContainsRune("aeiou", rune(kind[0])) {
+		return "an " + kind
+	}
+	return "a " + kind
 }
 
 // Scored is a candidate before ranking: how it matched, and the signals the
@@ -115,6 +123,13 @@ func parseReference(ref string) (kind, id string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// IsReference reports whether raw is a Spotify URI or URL rather than a
+// name.
+func IsReference(raw string) bool {
+	_, _, ok := parseReference(raw)
+	return ok
 }
 
 var tables = map[string]string{"track": "tracks", "artist": "artists", "album": "albums", "playlist": "playlists"}

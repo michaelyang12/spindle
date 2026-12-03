@@ -1164,44 +1164,48 @@ func TestResolve(t *testing.T) {
 	e.seedLibrary()
 	e.ok("sync")
 	out := e.ok("resolve", "Khruangbin - Maria También", "Bonobo - Kerala (Live)")
-	if !strings.Contains(out, "spotify:track:"+fakespotify.TrackMaria) || !strings.Contains(out, "exact") {
+	if !strings.Contains(out, "spotify:track:"+fakespotify.TrackMaria) || !strings.Contains(out, "unique") || !strings.Contains(out, "library") {
 		t.Fatalf("resolve:\n%s", out)
 	}
-	var rs struct {
-		Items []struct {
-			Query string `json:"query"`
-			Best  *struct {
-				URI     string                      `json:"uri"`
-				Quality string                      `json:"quality"`
-				Source  string                      `json:"source"`
-				Artists []struct{ ID, Name string } `json:"artists"`
-				Album   struct{ ID, Name string }   `json:"album"`
-			} `json:"best"`
-		} `json:"items"`
-		Unresolved int `json:"unresolved"`
+	var rs resolveDoc
+	e.docOK("resolve", &rs, "resolve", "Leon Bridges - Coming Home", "Nobody - Nothing At All")
+	if rs.Outcome != "complete" || rs.Counts.Query != 2 || rs.Counts.Unique != 1 || rs.Counts.None != 1 {
+		t.Fatalf("resolve counts = %+v", rs)
 	}
-	e.jsonOK(&rs, "resolve", "Leon Bridges - Coming Home", "Nobody - Nothing At All")
-	if rs.Unresolved != 1 || rs.Items[0].Best == nil || rs.Items[0].Best.Source != "spotify" || rs.Items[1].Best != nil {
+	top := rs.Results[0].Match.Top
+	if rs.Results[0].Status != "unique" || top == nil || top.Source != "spotify" || top.MatchType != "exact" || rs.Results[1].Status != "none" {
 		t.Fatalf("resolve json = %+v", rs)
 	}
-	if b := rs.Items[0].Best; len(b.Artists) != 1 || b.Artists[0].ID != fakespotify.ArtistLeon || b.Artists[0].Name != "Leon Bridges" || b.Album.Name != "Coming Home" || b.Album.ID == "" {
+	if b := top.Entity; len(b.Artists) != 1 || b.Artists[0].ID != fakespotify.ArtistLeon || b.Artists[0].Name != "Leon Bridges" ||
+		b.Album == nil || b.Album.Name != "Coming Home" || b.Album.ID == "" {
 		t.Fatalf("spotify match credits = %+v", b)
 	}
-	e.jsonOK(&rs, "resolve", "Khruangbin - Texas Sun")
-	if b := rs.Items[0].Best; b == nil || b.Source != "library" || len(b.Artists) != 2 || b.Artists[1].Name != "Leon Bridges" || b.Album.Name != "Texas Sun" {
-		t.Fatalf("library match credits = %+v", rs.Items[0].Best)
+	e.docOK("resolve", &rs, "resolve", "Khruangbin - Texas Sun")
+	if b := rs.Results[0].Match.Top; b == nil || b.Source != "library" || len(b.Entity.Artists) != 2 || b.Entity.Artists[1].Name != "Leon Bridges" || b.Entity.Album.Name != "Texas Sun" {
+		t.Fatalf("library match credits = %+v", rs.Results[0].Match.Top)
 	}
-	if out := e.ok("resolve", "Khruangbin - Texas Sun"); !strings.Contains(out, "Khruangbin; Leon Bridges - Texas Sun") {
+	if out := e.ok("resolve", "Khruangbin - Texas Sun"); !strings.Contains(out, "Khruangbin, Leon Bridges - Texas Sun") {
 		t.Fatalf("resolve table:\n%s", out)
 	}
 	// Kerala (Live) and the unknown track each try both queries; Coming Home
-	// needs one; Maria is in the library and needs none.
+	// needs one; Maria and Texas Sun are in the library and need none.
 	if n := e.fake.CountRequests("GET /v1/search"); n != 5 {
 		t.Fatalf("search requests = %d (library hits must not search)", n)
 	}
-	r := e.fail("resolve", "Nobody - Nothing At All")
-	if r.code != exitNotFound {
-		t.Fatalf("unresolvable: %d %s", r.code, r.stderr)
+	// A track URI the library lacks is none without a search; a URI of
+	// another type is refused before any search.
+	e.docOK("resolve", &rs, "resolve", "spotify:track:0000000000000000000000")
+	if rs.Results[0].Status != "none" || e.fake.CountRequests("GET /v1/search") != 5 {
+		t.Fatalf("unknown URI = %+v", rs)
+	}
+	r, ej := e.failJSON("resolve", "Bonobo - Kerala", "spotify:album:"+fakespotify.AlbumPromises)
+	if r.code != exitUsage || ej.Code != "kind_mismatch" || len(ej.Problems) != 1 || *ej.Problems[0].Location.Arg != 1 {
+		t.Fatalf("album URI: %d %s", r.code, r.stderr)
+	}
+	// --limit and --offset page each result's candidates.
+	e.docOK("resolve", &rs, "resolve", "Khruangbin", "--limit", "1", "--offset", "1")
+	if c := rs.Results[0].Match.Candidates; len(c.Items) != 1 || c.Items[0].Rank != 2 || c.Total < 3 {
+		t.Fatalf("paged candidates = %+v", c)
 	}
 }
 
@@ -1211,22 +1215,66 @@ func TestResolveReadsStdin(t *testing.T) {
 	e.seedLibrary()
 	e.ok("sync")
 	e.stdin = "Khruangbin - Maria También\n\n  Leon Bridges - Coming Home  \n"
-	var rs struct {
-		Items []struct {
-			Query string `json:"query"`
-			Best  *struct {
-				Quality string `json:"quality"`
-			} `json:"best"`
-		} `json:"items"`
-		Total int `json:"total"`
-	}
-	e.jsonOK(&rs, "resolve", "-", "Bonobo - Kerala")
-	if rs.Total != 3 || rs.Items[1].Query != "Leon Bridges - Coming Home" || rs.Items[2].Query != "Bonobo - Kerala" || rs.Items[0].Best == nil {
+	var rs resolveDoc
+	e.docOK("resolve", &rs, "resolve", "-", "Bonobo - Kerala")
+	if rs.Counts.Query != 3 || rs.Counts.Unique != 3 {
 		t.Fatalf("resolve stdin = %+v", rs)
+	}
+	for i, want := range []any{1, 3, nil} {
+		got := rs.Results[i]
+		if got.Index != i || (want == nil) != (got.Line == nil) || (got.Line != nil && *got.Line != want) {
+			t.Errorf("result %d: index %d line %v, want line %v", i, got.Index, got.Line, want)
+		}
+	}
+	if rs.Results[1].Match.Query.Raw != "Leon Bridges - Coming Home" {
+		t.Fatalf("query = %q", rs.Results[1].Match.Query.Raw)
 	}
 	e.stdin = "\n"
 	if r := e.fail("resolve", "-"); r.code != exitUsage || !strings.Contains(r.stderr, "no queries") {
 		t.Fatalf("empty stdin: %d %s", r.code, r.stderr)
+	}
+}
+
+// resolve searches at most 50 queries a run; the rest are deferred with
+// run_cap, retryable at once.
+func TestResolveRunCap(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	var lines []string
+	for i := range 51 {
+		lines = append(lines, "Nobody - Song "+strconv.Itoa(i))
+	}
+	e.stdin = "Bonobo - Kerala\n" + strings.Join(lines, "\n")
+	r, ej := e.failJSON("resolve", "-")
+	var rs resolveDoc
+	if r.code != exitRateLimit || ej.Code != "run_cap" || ej.Retry == nil || !partialOf(ej, "resolve", &rs) {
+		t.Fatalf("run cap: %d %s", r.code, r.stderr)
+	}
+	last := rs.Results[51]
+	if rs.Outcome != "partial" || rs.Counts.Unique != 1 || rs.Counts.None != 50 || rs.Counts.Deferred != 1 ||
+		last.Status != "deferred" || *last.DeferredReason != "run_cap" || last.Retry == nil || last.Retry.Source != "heuristic" {
+		t.Fatalf("run cap results = %+v", rs.Counts)
+	}
+}
+
+// Without a login, the library still answers; queries that need a search
+// are deferred with auth_required, and the run exits 4.
+func TestResolveWithoutLogin(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.ok("sync")
+	e.ok("auth", "logout")
+	var rs resolveDoc
+	e.docOK("resolve", &rs, "resolve", "Bonobo - Kerala")
+	r, ej := e.failJSON("resolve", "Bonobo - Kerala", "Tycho - Awake")
+	if r.code != exitAuth || ej.Code != "auth_required" || !partialOf(ej, "resolve", &rs) {
+		t.Fatalf("logged out: %d %s", r.code, r.stderr)
+	}
+	if d := rs.Results[1]; d.Status != "deferred" || *d.DeferredReason != "auth_required" || d.Retry != nil || rs.Results[0].Status != "unique" {
+		t.Fatalf("logged-out results = %+v", rs.Results)
 	}
 }
 
@@ -1676,20 +1724,18 @@ func TestSyncAndResolveDuringBackoff(t *testing.T) {
 
 	// resolve respects the back-off too, but still answers from the library.
 	r, ej = e.failJSON("resolve", "Khruangbin - Maria También", "Leon Bridges - Coming Home")
-	var rs struct {
-		Items []struct {
-			Query string `json:"query"`
-		} `json:"items"`
-		Remaining []string `json:"remaining"`
-	}
-	if r.code != exitRateLimit || !strings.Contains(r.stderr, `"spindle","resolve","Khruangbin - Maria También","Leon Bridges - Coming Home","--json","--force"`) || len(e.fake.RequestLog()) != before ||
-		!partialOf(ej, "resolve", &rs) || len(rs.Items) != 1 || len(rs.Remaining) != 1 || rs.Remaining[0] != "Leon Bridges - Coming Home" {
+	var rs resolveDoc
+	if r.code != exitRateLimit || ej.Code != "backed_off" || !strings.Contains(r.stderr, `"spindle","resolve","Khruangbin - Maria También","Leon Bridges - Coming Home","--json","--force"`) ||
+		len(e.fake.RequestLog()) != before || !partialOf(ej, "resolve", &rs) {
 		t.Fatalf("resolve during back-off: %d %s %s", r.code, r.stdout, r.stderr)
 	}
+	if d := rs.Results[1]; rs.Results[0].Status != "unique" || d.Status != "deferred" || *d.DeferredReason != "backed_off" ||
+		d.Retry == nil || d.Retry.Source != "recorded" || d.Match.Status != "none" {
+		t.Fatalf("results during back-off = %+v", rs.Results)
+	}
 	// When the library answers every query, nothing waited: exit 0.
-	rs.Remaining = nil
-	e.jsonOK(&rs, "resolve", "Khruangbin - Maria También")
-	if len(rs.Items) != 1 || rs.Remaining == nil || len(rs.Remaining) != 0 || len(e.fake.RequestLog()) != before {
+	e.docOK("resolve", &rs, "resolve", "Khruangbin - Maria También")
+	if rs.Outcome != "complete" || len(e.fake.RequestLog()) != before {
 		t.Fatalf("library-only resolve during back-off = %+v", rs)
 	}
 }
@@ -1720,19 +1766,16 @@ func TestResolveKeepsResultsOnRateLimit(t *testing.T) {
 	e.ok("sync")
 	e.fake.Queue("GET", "/v1/search", fakespotify.Response{Status: 429, Body: string(fakespotify.Fixture("error_429_quota.json")), Header: map[string]string{"Retry-After": "7200"}})
 	r, ej := e.failJSON("resolve", "Khruangbin - Maria También", "Leon Bridges - Coming Home", "Tycho - Awake")
-	var out struct {
-		Items []struct {
-			Query string `json:"query"`
-		} `json:"items"`
-		Total     int      `json:"total"`
-		Shown     int      `json:"shown"`
-		Remaining []string `json:"remaining"`
-	}
+	var out resolveDoc
 	if r.code != exitRateLimit || ej.Code != "quota_exceeded" || ej.Retry == nil || *ej.Retry.Bucket != "catalog" || !partialOf(ej, "resolve", &out) {
 		t.Fatalf("resolve: %d %q %s", r.code, r.stdout, r.stderr)
 	}
-	if len(out.Items) != 1 || out.Total != 3 || out.Shown != 1 || len(out.Remaining) != 2 || out.Remaining[0] != "Leon Bridges - Coming Home" {
+	if out.Counts.Unique != 1 || out.Counts.Deferred != 2 || *out.Results[1].DeferredReason != "quota_exceeded" ||
+		*out.Results[2].DeferredReason != "quota_exceeded" || out.Results[2].Retry == nil {
 		t.Fatalf("partial results = %+v", out)
+	}
+	if n := e.fake.CountRequests("GET /v1/search"); n != 1 {
+		t.Fatalf("searched %d times after the quota", n)
 	}
 	if r := e.fail("resolve", "Leon Bridges - Coming Home"); r.code != exitRateLimit || !strings.Contains(r.stderr, "not calling Spotify") {
 		t.Fatalf("back-off not recorded: %d %s", r.code, r.stderr)

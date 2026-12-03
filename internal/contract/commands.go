@@ -179,7 +179,7 @@ var Commands = []CommandSpec{
 	{Path: "resolve", Args: args(variadic(stdin(arg("queries", "query", true)))), Effects: Effects{Spotify: calls("read",
 		BucketUse{"catalog", "queries the library does not answer"}), DB: DBEffects{Access: "write", MustExist: true},
 		ReadsKinds: libKinds, Idempotency: repeatable}, InputSchemas: []string{"urn:spindle:resolve-line:1"},
-		Outputs: []string{"resolve"}, Codes: codes(lineProblems, spotifyCodes, []Code{RunCap})},
+		Outputs: []string{"resolve"}, Codes: codes(lineProblems, spotifyCodes, []Code{RunCap, KindMismatch})},
 	{Path: "schedule install", Effects: Effects{Spotify: local(), DB: noDB, ReadsKinds: []string{}, Idempotency: repeatable,
 		RequiresConfirmation: true}, Outputs: []string{"schedule"}, Codes: []Code{UnsupportedPlatform, ConfigMissing}},
 	{Path: "schedule status", Effects: Effects{Spotify: local(), DB: noDB, ReadsKinds: []string{}, Idempotency: readOnly},
