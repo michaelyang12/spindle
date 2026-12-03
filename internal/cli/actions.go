@@ -139,6 +139,8 @@ func fixActionsStatic(fix, note string) []contract.Action {
 		kind = "user_only"
 	case len(params) > 0:
 		kind = "rerun_with"
+	case slices.ContainsFunc(argv, func(s string) bool { return slices.Contains(contract.Overrides, s) }):
+		kind = "override"
 	case slices.Contains(spec.Effects.Idempotency, "read_only"):
 		kind = "inspect"
 	}
