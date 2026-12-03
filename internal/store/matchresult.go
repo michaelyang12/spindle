@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"strings"
 
 	"github.com/michaelyang12/spindle/internal/contract"
@@ -35,29 +34,4 @@ func NewQuery(kind, raw string, byID bool) contract.Query {
 func EmptyMatch(kind, raw string, byID bool) *contract.MatchResult {
 	return &contract.MatchResult{Query: NewQuery(kind, raw, byID), Status: "none",
 		Candidates: contract.Complete([]contract.Candidate{}, candidateOrder)}
-}
-
-// matchOf builds the match result of a name lookup from the candidates it
-// found, in their order. exact says they matched the whole name.
-func matchOf(ctx context.Context, q Querier, kind, raw string, cands []Candidate, exact bool) (*contract.MatchResult, error) {
-	m := EmptyMatch(kind, raw, false)
-	mt, score := "prefix", 0.4
-	if exact {
-		mt, score = "exact", 1.0
-		m.Status = "ambiguous"
-	}
-	items := []contract.Candidate{}
-	for _, c := range cands {
-		e, ok, err := Entity(ctx, q, kind, c.ID)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			continue
-		}
-		items = append(items, contract.Candidate{Rank: len(items) + 1, Score: score, MatchType: mt,
-			MatchedFields: []string{"name"}, Source: "library", Entity: e})
-	}
-	m.Candidates = contract.NewList(items, len(items), maxCandidates, 0, candidateOrder)
-	return m, nil
 }

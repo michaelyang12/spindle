@@ -936,37 +936,10 @@ func subjectName(ctx context.Context, q Querier, typ, id string) (string, error)
 	return lookupString(ctx, q, query, id)
 }
 
-// ResolveAlbum accepts an ID, URI, URL, a title, or "artist - title". A
-// title that itself contains " - " is tried whole if the split finds nothing.
+// ResolveAlbum accepts an ID, URI, URL, a title, or "artist - title".
 func ResolveAlbum(ctx context.Context, q Querier, ref string) (string, error) {
-	if a, t, ok := strings.Cut(ref, " - "); ok {
-		id, err := resolveAlbum(ctx, q, ref, strings.TrimSpace(a), strings.TrimSpace(t))
-		var nf *NotFoundError
-		if !errors.As(err, &nf) || nf.ByID {
-			return id, err
-		}
-	}
-	return resolveAlbum(ctx, q, ref, "", strings.TrimSpace(ref))
-}
-
-func resolveAlbum(ctx context.Context, q Querier, ref, artist, title string) (string, error) {
-	return resolve(ctx, q, "album", "albums", ref, func(exact bool) (*sql.Rows, error) {
-		cmp, tv, av := `fold(al.name) = fold(?)`, title, artist
-		acmp := `fold(a.name) = fold(?)`
-		if !exact {
-			cmp, tv, av = `fold(al.name) LIKE fold(?) ESCAPE '\'`, likePattern(title), likePattern(artist)
-			acmp = `fold(a.name) LIKE fold(?) ESCAPE '\'`
-		}
-		where, args := cmp, []any{tv}
-		if artist != "" {
-			where += ` AND EXISTS (SELECT 1 FROM album_artists x JOIN artists a ON a.id = x.artist_id WHERE x.album_id = al.id AND ` + acmp + `)`
-			args = append(args, av)
-		}
-		args = append(args, maxCandidates)
-		return q.QueryContext(ctx, `SELECT al.id, coalesce(`+albumArtistsSQL+` || ' - ', '') || al.name || coalesce(' (' || substr(al.release_date, 1, 4) || ')', '')
-			FROM albums al LEFT JOIN saved_albums s ON s.album_id = al.id
-			WHERE `+where+` ORDER BY s.added_at IS NULL, al.name LIMIT ?`, args...)
-	})
+	id, _, err := Lookup(ctx, q, "album", ref, "")
+	return id, err
 }
 
 // TagOp is a set of tags to remove from and add to one subject, with the

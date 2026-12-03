@@ -386,11 +386,11 @@ func TestSyncShowSQLSchema(t *testing.T) {
 		t.Fatalf("artist = %+v", ar)
 	}
 
-	out = e.ok("show", "playlist", "sunday", "--limit", "2")
+	out = e.ok("show", "playlist", "Sunday Slow", "--limit", "2")
 	if !strings.Contains(out, "Maria") || strings.Contains(out, "Crate") || !strings.Contains(out, "2 of 3 shown") {
 		t.Fatalf("show playlist:\n%s", out)
 	}
-	out = e.ok("show", "playlist", "sunday", "--limit", "0")
+	out = e.ok("show", "playlist", "sunday slow", "--limit", "0")
 	if !strings.Contains(out, "Crate Digging, Episode 12") || !strings.Contains(out, fakespotify.EpisodeURI) {
 		t.Fatalf("episode name or URI missing:\n%s", out)
 	}
@@ -405,7 +405,7 @@ func TestSyncShowSQLSchema(t *testing.T) {
 			Hint  string `json:"hint"`
 		} `json:"tracks"`
 	}
-	e.jsonOK(&pl, "show", "playlist", "sunday", "--limit", "1")
+	e.jsonOK(&pl, "show", "playlist", "SUNDAY SLOW", "--limit", "1")
 	if pl.Tracks.Total != 3 || pl.Tracks.Shown != 1 || pl.Tracks.Hint == "" || pl.Tracks.Items[0].ArtistNames != "Khruangbin" {
 		t.Fatalf("playlist json = %+v", pl)
 	}
@@ -1397,7 +1397,7 @@ func TestTagNoteVocabExport(t *testing.T) {
 	if r := e.fail("tag", "add", "track:https://open.spotify.com/album/"+fakespotify.AlbumConTodo, "warm", "--reason", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "is a album, not a track") {
 		t.Fatalf("type mismatch: %s", r.stderr)
 	}
-	r = e.fail("tag", "add", "track:a", "warm", "--reason", "my reason")
+	r = e.fail("tag", "add", "track:khruangbin", "warm", "--reason", "my reason")
 	if r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle tag add <one of the candidate URIs> warm --reason 'my reason'") ||
 		strings.Count(r.stderr, fakespotify.TrackMaria) != 1 {
 		t.Fatalf("ambiguous subject: %s", r.stderr)
@@ -1815,7 +1815,7 @@ func TestVocabMaintenanceAndBatchErrors(t *testing.T) {
 	if r := e.fail("tag", "add", "-", "-", "warm", "--reason", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "may be given once") {
 		t.Fatalf("stdin twice: %s", r.stderr)
 	}
-	r, ej := e.failJSON("tag", "add", "track:a", "album:Nothing Here", "artist:Bonobo", "warm", "--reason", "x")
+	r, ej := e.failJSON("tag", "add", "track:khruangbin", "album:Nothing Here", "artist:Bonobo", "warm", "--reason", "x")
 	if len(ej.Problems) != 2 || *ej.Problems[0].Location.Arg != 0 || ej.Problems[0].Match == nil ||
 		*ej.Problems[1].Location.Arg != 1 || ej.Code.ExitCode() != exitNotFound || r.code != exitNotFound {
 		t.Fatalf("batch subject errors: %s", r.stderr)
@@ -1936,7 +1936,7 @@ func TestShowTakesASubject(t *testing.T) {
 	if r := e.fail("show", "track:"+fakespotify.TrackMaria, "--limit", "x"); r.code != exitUsage || !strings.Contains(r.stderr, "fix: spindle show track --help") {
 		t.Fatalf("bad flag through a subject: %d %s", r.code, r.stderr)
 	}
-	if r := e.fail("show", "track:Khruangbin - a"); r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle show <one of the candidate URIs>") {
+	if r := e.fail("show", "track:Khruangbin"); r.code != exitNotFound || !strings.Contains(r.stderr, "fix: spindle show <one of the candidate URIs>") {
 		t.Fatalf("ambiguous subject: %d %s", r.code, r.stderr)
 	}
 	if r := e.fail("show", "track:"); r.code != exitUsage || !strings.Contains(r.stderr, `"track:" names no track`) {

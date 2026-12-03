@@ -511,13 +511,8 @@ func ListPlanLog(ctx context.Context, q Querier, applyOnly bool, limit int, hint
 	return NewList(out, total, hint), rows.Err()
 }
 
-// ResolvePlaylistExact resolves a playlist by ID, URI, URL or exact name
-// (case and accents aside), never by part of a name.
+// ResolvePlaylistExact resolves a playlist by ID, URI, URL or name. Under
+// the acceptance rule only an exact (or ID) match resolves, as ResolvePlaylist.
 func ResolvePlaylistExact(ctx context.Context, q Querier, ref string) (string, error) {
-	return resolve(ctx, q, "playlist", "playlists", ref, func(exact bool) (*sql.Rows, error) {
-		if !exact {
-			return q.QueryContext(ctx, `SELECT id, name FROM playlists WHERE 0`)
-		}
-		return q.QueryContext(ctx, `SELECT id, name FROM playlists WHERE removed_at IS NULL AND fold(name) = fold(?) ORDER BY name LIMIT ?`, ref, maxCandidates)
-	})
+	return ResolvePlaylist(ctx, q, ref)
 }

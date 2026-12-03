@@ -198,6 +198,7 @@ func (a *app) classifyKnown(err error, out contract.Error) contract.Error {
 		rl      *spotify.RateLimitError
 		ae      *spotify.APIError
 		bo      *syncer.BackedOffError
+		km      *store.KindMismatchError
 		amb     *store.AmbiguousError
 		nf      *store.NotFoundError
 		ut      *store.UnknownTagError
@@ -315,6 +316,10 @@ func (a *app) classifyKnown(err error, out contract.Error) contract.Error {
 		set(code, fix, "")
 	case errors.As(err, &inv):
 		set(contract.InvalidValue, a.cmdPath()+" --help", "")
+	case errors.As(err, &km):
+		details["expected"], details["got"] = km.Expected, km.Got
+		out.Match = store.EmptyMatch(km.Expected, km.Query, true)
+		set(contract.KindMismatch, a.cmdPath()+" --help", "")
 	case errors.As(err, &amb):
 		out.Code, out.Match = contract.Ambiguous, matchAny(amb.Match)
 		if amb.Match != nil && amb.Match.Status == "none" {
@@ -325,6 +330,8 @@ func (a *app) classifyKnown(err error, out contract.Error) contract.Error {
 		out.Code, out.Match = contract.NotFound, matchAny(nf.Match)
 		if nf.Match == nil {
 			out.Match = store.EmptyMatch(nf.Kind, nf.Query, nf.ByID)
+		} else if nf.Match.Candidates.Total > 0 {
+			out.Actions = append(out.Actions, a.pickCandidate(nf.Kind, nf.Query)...)
 		}
 		switch {
 		case !isSubjectType(nf.Kind):

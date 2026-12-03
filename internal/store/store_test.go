@@ -193,15 +193,18 @@ func TestResolveTrack(t *testing.T) {
 		"spotify:track:" + fakespotify.TrackKerala:                                      fakespotify.TrackKerala,
 		"https://open.spotify.com/track/" + fakespotify.TrackKerala:                     fakespotify.TrackKerala,
 		"https://open.spotify.com/intl-de/track/" + fakespotify.TrackKerala + "?si=abc": fakespotify.TrackKerala,
-		"kerala":                       fakespotify.TrackKerala,
-		"Bonobo - Kerala":              fakespotify.TrackKerala,
-		"leon bridges - texas sun":     fakespotify.TrackTexasSun,
-		"Promises - Movement 1":        fakespotify.TrackPromises,
-		"Khruangbin - Maria":           fakespotify.TrackMaria,
-		"Floating Points - Movement 1": fakespotify.TrackPromises,
-		"MARIA TAMBIÉN":                fakespotify.TrackMaria,
-		"khruangbin - maría":           fakespotify.TrackMaria,
-		"khruangbin - zzz":             "",
+		"kerala":                                  fakespotify.TrackKerala,
+		"Bonobo - Kerala":                         fakespotify.TrackKerala,
+		"leon bridges - texas sun":                fakespotify.TrackTexasSun,
+		"Promises - Movement 1":                   fakespotify.TrackPromises,
+		"Floating Points - Promises - Movement 1": fakespotify.TrackPromises,
+		"MARIA TAMBIÉN":                           fakespotify.TrackMaria,
+		"khruangbin - maría también":              fakespotify.TrackMaria,
+		"khruangbin - zzz":                        "",
+		// Words that only start the title are prefix matches, which never
+		// resolve (docs/contract/matching.md#the-acceptance-rule).
+		"Khruangbin - Maria":           "",
+		"Floating Points - Movement 1": "",
 	}
 	for ref, want := range cases {
 		got, err := store.ResolveTrack(ctx, db, ref)
@@ -215,18 +218,36 @@ func TestResolveTrack(t *testing.T) {
 			t.Errorf("ResolveTrack(%q) = %q, %v; want %q", ref, got, err, want)
 		}
 	}
-	_, err := store.ResolveTrack(ctx, db, "Khruangbin - ")
-	var amb *store.AmbiguousError
-	if !errors.As(err, &amb) || len(amb.Candidates) < 2 {
-		t.Fatalf("ambiguous err = %v", err)
-	}
-	_, err = store.ResolveTrack(ctx, db, "no such song")
+	// A prefix match is listed but does not resolve.
+	_, err := store.ResolveTrack(ctx, db, "Khruangbin - Maria")
 	var nf *store.NotFoundError
-	if !errors.As(err, &nf) {
+	if !errors.As(err, &nf) || nf.Match.Status != "none" || nf.Match.Candidates.Total != 1 || nf.Match.Candidates.Items[0].MatchType != "prefix" {
+		t.Fatalf("prefix-only err = %v %+v", err, nf)
+	}
+	if _, err = store.ResolveTrack(ctx, db, "no such song"); !errors.As(err, &nf) || nf.Match.Candidates.Total != 0 {
 		t.Fatalf("not found err = %v", err)
 	}
-	if _, err := store.ResolveTrack(ctx, db, "spotify:album:"+fakespotify.AlbumConTodo); !errors.As(err, &nf) {
+	var km *store.KindMismatchError
+	if _, err := store.ResolveTrack(ctx, db, "spotify:album:"+fakespotify.AlbumConTodo); !errors.As(err, &km) || km.Got != "album" || km.Expected != "track" {
 		t.Fatalf("album URI resolved as track: %v", err)
+	}
+	// Two playlists with one name are ambiguous; the triggers keep the
+	// match keys of new rows.
+	for _, id := range []string{"0Dup000000000000000001", "0Dup000000000000000002"} {
+		if _, err := db.Exec(`INSERT INTO playlists (id, name, owner_id) VALUES (?, 'Dúp Mix', 'me')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = store.ResolvePlaylist(ctx, db, "dup mix")
+	var amb *store.AmbiguousError
+	if !errors.As(err, &amb) || len(amb.Candidates) != 2 || amb.Match.Status != "ambiguous" {
+		t.Fatalf("ambiguous err = %v", err)
+	}
+	if _, err := db.Exec(`UPDATE playlists SET name = 'Other Mix' WHERE id = '0Dup000000000000000002'`); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := store.ResolvePlaylist(ctx, db, "DUP MIX"); err != nil || id != "0Dup000000000000000001" {
+		t.Fatalf("after rename: %q %v", id, err)
 	}
 	if _, err := store.ResolveTrack(ctx, db, "50%"); !errors.As(err, &nf) {
 		t.Fatalf("LIKE wildcard not escaped: %v", err)
