@@ -97,9 +97,9 @@ func (a *app) syncCmd() *cobra.Command {
 		Short: "Copy your Spotify library into the local database",
 		Long: `Syncs incrementally: saved items stop at the first one already stored,
 playlists are re-read only when their snapshot changed, and top items are
-captured at most every 20 hours. Plays are read every run (Spotify keeps only
-the last 50); saved items and playlists at most every 12 hours, unless named
-with --only or with --full. --full re-reads and rewrites everything and removes what Spotify no
+captured only when their ranking moved. Plays are read every run (Spotify
+keeps only the last 50); saved items and playlists at most every 12 hours and
+top items every 20, unless named with --only or with --full. --full re-reads and rewrites everything and removes what Spotify no
 longer lists.
 
 After Spotify rate-limits, sync refuses to call it again until the requested

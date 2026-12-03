@@ -76,10 +76,10 @@ func (s *Syncer) syncPlays(ctx context.Context, st *step) error {
 const TopEvery = 20 * time.Hour
 
 // syncTop captures the top 50 artists and tracks for each time range, at most
-// once per TopEvery unless Full, storing a capture only when the ranking
-// moved.
+// once per TopEvery unless Full or Explicit (sync --only top), storing a
+// capture only when the ranking moved.
 func (s *Syncer) syncTop(ctx context.Context, st *step) error {
-	if !s.Full {
+	if !s.Full && !s.Explicit {
 		last, err := s.DB.GetState(ctx, "top.captured_at")
 		if err != nil {
 			return err

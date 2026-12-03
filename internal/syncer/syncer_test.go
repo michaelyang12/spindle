@@ -770,11 +770,19 @@ func TestTopCapturesOnlyChanges(t *testing.T) {
 	if c := res[0].Counts; c["top_captures"] != 6 {
 		t.Fatalf("counts = %v", c)
 	}
+	// A plain sync within 20h skips top; naming it (--only top) runs it.
+	e.s.Explicit = false
 	before := len(e.fake.RequestLog())
 	res = e.run(t, "top")
 	if res[0].Counts["top_skipped"] != 1 || len(e.fake.RequestLog()) != before {
 		t.Fatalf("second run within 20h called Spotify: %v", res[0].Counts)
 	}
+	e.s.Explicit = true
+	res = e.run(t, "top")
+	if res[0].Counts["top_skipped"] != 0 || len(e.fake.RequestLog()) != before+6 {
+		t.Fatalf("named top step within 20h did not run: %v, %d requests", res[0].Counts, len(e.fake.RequestLog())-before)
+	}
+	e.s.Explicit = false
 	e.s.Full = true
 	res = e.run(t, "top")
 	if c := res[0].Counts; c["top_captures"] != 0 {
