@@ -223,11 +223,11 @@ func ShowPlaylist(ctx context.Context, q Querier, id string, limit, offset int) 
 	if d.Tags, d.Notes, err = subjectJudgmentEntries(ctx, q, "playlist", id); err != nil {
 		return nil, err
 	}
-	entries, err := PlaylistEntries(ctx, q, id)
+	entries, total, err := PlaylistEntries(ctx, q, id, limit, offset)
 	if err != nil {
 		return nil, err
 	}
-	d.Entries = contract.Page(entries, limit, offset, contract.PlaylistEntryOrder)
+	d.Entries = contract.NewList(entries, total, limit, offset, contract.PlaylistEntryOrder)
 	return &d, nil
 }
 

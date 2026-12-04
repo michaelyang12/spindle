@@ -149,6 +149,11 @@ func loadDuplicates(ctx context.Context, q Querier, groups []dupGroup) ([]Duplic
 		ref     contract.PlaylistRef
 		entries map[int]contract.PlaylistEntry
 	}
+	// Only the duplicate positions on this page are loaded.
+	wanted := map[string][]int{}
+	for _, g := range groups {
+		wanted[g.playlist] = append(wanted[g.playlist], g.positions...)
+	}
 	cache := map[string]loaded{}
 	out := make([]Duplicate, len(groups))
 	for i, g := range groups {
@@ -158,12 +163,12 @@ func loadDuplicates(ctx context.Context, q Querier, groups []dupGroup) ([]Duplic
 			if err != nil {
 				return nil, err
 			}
-			all, err := PlaylistEntries(ctx, q, g.playlist)
+			some, err := PlaylistEntriesAt(ctx, q, g.playlist, wanted[g.playlist])
 			if err != nil {
 				return nil, err
 			}
 			l = loaded{ref: ref, entries: map[int]contract.PlaylistEntry{}}
-			for _, e := range all {
+			for _, e := range some {
 				l.entries[e.Position] = e
 			}
 			cache[g.playlist] = l

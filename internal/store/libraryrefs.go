@@ -84,11 +84,39 @@ func NoteEntries(ctx context.Context, q Querier, typ, id string) ([]contract.Not
 	return out, rows.Err()
 }
 
-// PlaylistEntries are a playlist's stored entries in position order, every
-// kind included (track, episode, local, unavailable).
-func PlaylistEntries(ctx context.Context, q Querier, playlistID string) ([]contract.PlaylistEntry, error) {
-	rows, err := q.QueryContext(ctx, `SELECT position, uri, track_id, name, added_at, is_local
-		FROM playlist_items WHERE playlist_id = ? ORDER BY position`, playlistID)
+// PlaylistEntries are one page of a playlist's stored entries in position
+// order, every kind included (track, episode, local, unavailable), with
+// the number of entries before paging. limit 0 means no cap.
+func PlaylistEntries(ctx context.Context, q Querier, playlistID string, limit, offset int) ([]contract.PlaylistEntry, int, error) {
+	var total int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM playlist_items WHERE playlist_id = ?`, playlistID).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	out, err := playlistEntries(ctx, q, `SELECT position, uri, track_id, name, added_at, is_local
+		FROM playlist_items WHERE playlist_id = ? ORDER BY position LIMIT ? OFFSET ?`, playlistID, Paging{limit, offset}.sqlLimit(), offset)
+	return out, total, err
+}
+
+// PlaylistEntriesAt are a playlist's stored entries at the given
+// positions, in position order.
+func PlaylistEntriesAt(ctx context.Context, q Querier, playlistID string, positions []int) ([]contract.PlaylistEntry, error) {
+	if len(positions) == 0 {
+		return []contract.PlaylistEntry{}, nil
+	}
+	args := make([]any, 0, len(positions)+1)
+	args = append(args, playlistID)
+	for _, p := range positions {
+		args = append(args, p)
+	}
+	marks := strings.Repeat(",?", len(positions))[1:]
+	return playlistEntries(ctx, q, `SELECT position, uri, track_id, name, added_at, is_local
+		FROM playlist_items WHERE playlist_id = ? AND position IN (`+marks+`) ORDER BY position`, args...)
+}
+
+// playlistEntries builds the entries a query of (position, uri, track_id,
+// name, added_at, is_local) selects.
+func playlistEntries(ctx context.Context, q Querier, query string, args ...any) ([]contract.PlaylistEntry, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
