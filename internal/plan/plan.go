@@ -409,9 +409,14 @@ type checker struct {
 }
 
 // CheckOptions adjusts Check. Force looks up tracks not stored locally
-// even while Spotify's catalog quota is backed off.
+// even while Spotify's catalog quota is backed off. Settle leaves out what
+// is already so instead of refusing it: an add skips tracks the playlist
+// has (and repeats), a remove skips tracks it lacks and takes out every
+// copy. Jobs use it: they choose tracks from the stored playlists, which
+// the check's refresh may find out of date.
 type CheckOptions struct {
-	Force bool
+	Force  bool
+	Settle bool
 }
 
 // ErrBackedOff means a check needed Spotify requests that a recorded
@@ -891,6 +896,12 @@ func (c *checker) addable(i int, uris []string) bool {
 
 func (c *checker) addTracks(i int, t *target, refs []string, position *int, allowDup bool) {
 	uris, ok := c.uris(i, refs)
+	if c.opts.Settle && !allowDup {
+		uris = c.missingFrom(t, uris)
+		if len(uris) == 0 {
+			return
+		}
+	}
 	ok = c.addable(i, uris) && ok
 	if !allowDup {
 		first := map[string]int{}
@@ -932,6 +943,22 @@ func (c *checker) addTracks(i int, t *target, refs []string, position *int, allo
 	}
 }
 
+// missingFrom returns uris the playlist does not have yet, each once.
+func (c *checker) missingFrom(t *target, uris []string) []string {
+	have := map[string]bool{}
+	for _, it := range t.items {
+		have[it.uri] = true
+	}
+	var out []string
+	for _, u := range uris {
+		if !have[u] {
+			have[u] = true
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
 // MaxPlaylistItems is Spotify's limit on a playlist's length.
 const MaxPlaylistItems = 10000
 
@@ -953,6 +980,7 @@ func (c *checker) insert(t *target, uris []string, positioned bool, pos int) {
 
 func (c *checker) removeTracks(i int, t *target, refs []string, allCopies bool) {
 	uris, ok := c.uris(i, refs)
+	allCopies = allCopies || c.opts.Settle
 	seen := map[string]bool{}
 	var drop []string
 	for _, u := range uris {
@@ -962,6 +990,8 @@ func (c *checker) removeTracks(i int, t *target, refs []string, allCopies bool) 
 		seen[u] = true
 		pos := positions(t.items, u)
 		switch {
+		case len(pos) == 0 && c.opts.Settle:
+			continue
 		case len(pos) == 0:
 			c.problem(i, fmt.Sprintf("%s is not in %s at this op", c.label(u), t.name), t.showFix())
 			ok = false
