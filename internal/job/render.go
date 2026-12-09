@@ -37,6 +37,17 @@ type Rendered struct {
 	Steps []StepResult `json:"steps"`
 }
 
+// Description names the job, its definition and the run in a job's plan:
+// a stopped apply is resumed only under the definition that made it.
+func Description(j *Job, now time.Time) string {
+	return fmt.Sprintf("job %s (%s), %s", j.Name, j.Hash()[:12], now.UTC().Format(time.RFC3339))
+}
+
+// madeBy reports whether a job's plan was made under definition j.
+func madeBy(p *plan.Plan, j *Job) bool {
+	return strings.HasPrefix(p.Description, fmt.Sprintf("job %s (%s), ", j.Name, j.Hash()[:12]))
+}
+
 // OpsHash identifies a rendered plan's changes, whatever its description.
 func OpsHash(p *plan.Plan) string {
 	b, _ := json.Marshal(p.Ops)
@@ -52,7 +63,7 @@ func Render(ctx context.Context, db *store.DB, j *Job, now time.Time) (*Rendered
 		return nil, err
 	}
 	defer ro.Close()
-	out := &Rendered{Plan: &plan.Plan{Description: fmt.Sprintf("job %s, %s", j.Name, now.UTC().Format(time.RFC3339))}, Steps: []StepResult{}}
+	out := &Rendered{Plan: &plan.Plan{Description: Description(j, now)}, Steps: []StepResult{}}
 	for i, s := range j.Steps {
 		sr := StepResult{Step: i + 1, Op: s.Op, Playlist: s.Playlist}
 		uris, err := queryTracks(ctx, ro, j, s.Tracks.SQL, &sr)

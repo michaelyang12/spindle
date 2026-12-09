@@ -265,9 +265,19 @@ func PruneJobApplies(ctx context.Context, db *DB, keep time.Duration) (int64, er
 	return res.RowsAffected()
 }
 
-// StoppedApply returns the newest apply logged under file that stopped part
-// way and was not replaced by a later check or apply of its plan, or nil.
-func StoppedApply(ctx context.Context, q Querier, file string) (*PlanLog, error) {
+// StoppedApply returns the newest apply of the job that stopped part way,
+// was not replaced by a later check or apply of its plan, and was not
+// abandoned (AbandonApply), or nil.
+func StoppedApply(ctx context.Context, q Querier, job string) (*PlanLog, error) {
 	return scanPlanLog(q.QueryRowContext(ctx, `SELECT `+planLogCols+` FROM plan_log WHERE file = ? AND action = 'apply' AND status <> 'ok'
-		AND id = (SELECT max(l.id) FROM plan_log l WHERE l.plan_hash = plan_log.plan_hash) ORDER BY id DESC LIMIT 1`, file))
+		AND id = (SELECT max(l.id) FROM plan_log l WHERE l.plan_hash = plan_log.plan_hash)
+		AND id > coalesce((SELECT abandoned_plan_id FROM jobs WHERE name = ?), 0)
+		ORDER BY id DESC LIMIT 1`, JobFilePrefix+job, job))
+}
+
+// AbandonApply makes the job stop trying to resume a stopped apply (and
+// any before it).
+func AbandonApply(ctx context.Context, db *DB, job string, planID int64) error {
+	_, err := db.ExecContext(ctx, `UPDATE jobs SET abandoned_plan_id = max(abandoned_plan_id, ?) WHERE name = ?`, planID, job)
+	return err
 }

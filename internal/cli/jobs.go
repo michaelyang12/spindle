@@ -51,8 +51,9 @@ steps: plan ops whose tracks come from one read-only SQL query returning a
           default the end). Tracks a job added once are never added again,
           so a track removed from the playlist by hand stays out.
   remove  takes out every copy of the tracks the playlist has.
-  set     makes the playlist exactly the tracks, in order; skipped when the
-          query returns none.
+  set     makes the playlist exactly the tracks, in order (episodes and
+          local files in it are removed too); skipped when the query
+          returns none.
 
 Each run builds a plan from the queries as the last sync stored them, then
 checks and applies it like spindle plan apply: it is logged (spindle plan
@@ -261,6 +262,9 @@ func (a *app) printRunResult(res *job.Result, limit int, lead string) {
 	}
 	if res.Resumed != 0 {
 		fmt.Fprintf(a.stdout, "Finished the stopped apply %d first.\n", res.Resumed)
+	}
+	for _, w := range res.Warnings {
+		a.warn("%s", w)
 	}
 	for _, st := range res.Steps {
 		if st.Note != "" {

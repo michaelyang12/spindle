@@ -58,6 +58,7 @@ type Result struct {
 	Check      *plan.Checked  `json:"check,omitempty"`
 	Plan       *plan.Plan     `json:"plan,omitempty"`
 	Applied    *plan.Applied  `json:"apply,omitempty"`
+	Warnings   []string       `json:"warnings"`
 	Problems   []plan.Problem `json:"-"`
 	Err        error          `json:"-"`
 }
@@ -74,7 +75,7 @@ func Run(ctx context.Context, db *store.DB, api *spotify.Client, j *Job, opts Op
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
 	}
-	r := &runner{db: db, api: api, j: j, opts: opts, res: &Result{Job: j.Name, Steps: []StepResult{}}}
+	r := &runner{db: db, api: api, j: j, opts: opts, res: &Result{Job: j.Name, Steps: []StepResult{}, Warnings: []string{}}}
 	err := r.run(ctx)
 	if err != nil {
 		r.classify(err)
@@ -151,7 +152,16 @@ func (r *runner) run(ctx context.Context) error {
 		return err
 	}
 	r.res.Outcome, r.res.Applied, r.res.PlanID = Applied, applied, applied.PlanID
-	return r.remember(ctx, p, applied.PlanID)
+	r.rememberApplied(ctx, p, applied.PlanID)
+	return nil
+}
+
+// rememberApplied remembers an applied plan's adds; failing to is a warning,
+// as the apply itself went through.
+func (r *runner) rememberApplied(ctx context.Context, p *plan.Plan, planID int64) {
+	if err := r.remember(context.WithoutCancel(ctx), p, planID); err != nil {
+		r.res.Warnings = append(r.res.Warnings, fmt.Sprintf("plan %d was applied, but its tracks were not remembered (%v); a later run may add again a track removed by hand", planID, err))
+	}
 }
 
 // gate skips the run while Spotify asked spindle to wait.
@@ -168,24 +178,35 @@ type skipError struct{ msg string }
 func (e *skipError) Error() string { return e.msg }
 
 // resume finishes an apply of this job that stopped part way.
+// A stopped apply made under another definition is abandoned rather than
+// resumed: enabling a job approves its definition only. So is one that can
+// no longer resume safely (its playlists changed since); the fresh plan
+// this run builds starts from the playlists as they are.
 func (r *runner) resume(ctx context.Context) error {
-	row, err := store.StoppedApply(ctx, r.db, r.file())
+	row, err := store.StoppedApply(ctx, r.db, r.j.Name)
 	if err != nil || row == nil {
 		return err
 	}
 	p, err := plan.Parse([]byte(row.Plan))
-	if err != nil {
-		return fmt.Errorf("plan %d: %w", row.ID, err)
+	if err != nil || !madeBy(p, r.j) {
+		r.res.Warnings = append(r.res.Warnings, fmt.Sprintf("plan %d stopped part way under an earlier definition of the job; it was left as it stopped", row.ID))
+		return store.AbandonApply(ctx, r.db, r.j.Name, row.ID)
 	}
 	if err := r.gate(ctx); err != nil {
 		return err
 	}
 	applied, err := plan.Apply(ctx, r.db, r.api, r.file(), p, plan.ApplyOptions{})
+	var se *plan.StateError
+	if errors.As(err, &se) && !errors.Is(se.Err, plan.ErrStaleRead) && !errors.Is(se.Err, plan.ErrBackedOff) {
+		r.res.Warnings = append(r.res.Warnings, fmt.Sprintf("plan %d stopped part way and cannot resume (%s); it was left as it stopped", row.ID, se.Msg))
+		return store.AbandonApply(ctx, r.db, r.j.Name, row.ID)
+	}
 	if err != nil {
 		return err
 	}
 	r.res.Resumed, r.res.PlanID, r.res.Applied = applied.PlanID, applied.PlanID, applied
-	return r.remember(ctx, p, applied.PlanID)
+	r.rememberApplied(ctx, p, applied.PlanID)
+	return nil
 }
 
 // remember records the tracks the plan's adds listed, so later runs leave
@@ -247,7 +268,7 @@ func (r *runner) classify(err error) {
 	var ip *plan.InvalidPlanError
 	var ae *plan.ApplyError
 	switch {
-	case errors.As(err, &skip):
+	case errors.As(err, &skip), errors.Is(err, context.Canceled):
 		r.res.Outcome = Skipped
 	case errors.As(err, &rl):
 		r.res.Outcome = Skipped

@@ -96,7 +96,9 @@ func (a *app) runDueJobs(ctx context.Context, db *store.DB, client *spotify.Clie
 		}
 		j, err := job.Load(&row)
 		if err != nil {
-			return results, err
+			failed = append(failed, row.Name)
+			fmt.Fprintf(a.stderr, "%sjob %s: %v\n", a.logStamp, row.Name, err)
+			continue
 		}
 		if !j.Due(row.LastRunAt, now) {
 			continue
@@ -110,7 +112,11 @@ func (a *app) runDueJobs(ctx context.Context, db *store.DB, client *spotify.Clie
 		}
 		res, err := job.Run(ctx, db, client, j, job.Options{ReviewDir: a.plansDir(), Now: now})
 		if err != nil {
-			return results, err
+			// Recording the outcome failed; the other jobs still run.
+			res.Warnings = append(res.Warnings, "the outcome was not recorded: "+err.Error())
+			if res.Outcome != job.Failed {
+				failed = append(failed, j.Name)
+			}
 		}
 		results = append(results, res)
 		if res.Outcome == job.Failed {
@@ -118,6 +124,7 @@ func (a *app) runDueJobs(ctx context.Context, db *store.DB, client *spotify.Clie
 		}
 		if quiet && !a.jsonOut {
 			a.logJob(res)
+			a.logWarnings(res)
 		}
 	}
 	if len(failed) > 0 {
@@ -150,6 +157,13 @@ func (a *app) logJob(res *job.Result) {
 		return
 	}
 	fmt.Fprintf(a.stderr, "%sjob %s: %s\n", a.logStamp, res.Job, oneLine(line))
+}
+
+// logWarnings writes a job run's warnings to the log.
+func (a *app) logWarnings(res *job.Result) {
+	for _, w := range res.Warnings {
+		fmt.Fprintf(a.stderr, "%sjob %s: warning: %s\n", a.logStamp, res.Job, oneLine(w))
+	}
 }
 
 // printTickJobs summarises the jobs a tick ran.

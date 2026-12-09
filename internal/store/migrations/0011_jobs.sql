@@ -15,6 +15,10 @@ CREATE TABLE jobs (
     last_run_at   TEXT,
     last_result   TEXT,
     last_message  TEXT,
+    -- A stopped apply of the job at or before this plan_log id is not
+    -- resumed: it was made under another definition, or can no longer be
+    -- resumed safely.
+    abandoned_plan_id INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL
 );

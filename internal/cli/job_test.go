@@ -119,7 +119,7 @@ func TestJobCopiesAPlaylistOnSchedule(t *testing.T) {
 	}
 	var log store.List[store.PlanLogEntry]
 	e.jsonOK(&log, "plan", "log", "--applies")
-	if log.Items[0].File != "job:mesa-into-sunday" || !strings.HasPrefix(log.Items[0].Description, "job mesa-into-sunday, ") {
+	if log.Items[0].File != "job:mesa-into-sunday" || !strings.HasPrefix(log.Items[0].Description, "job mesa-into-sunday (") {
 		t.Fatalf("plan log = %+v", log.Items[0])
 	}
 
@@ -295,5 +295,42 @@ func TestJobResumesAStoppedApplyAndLogsQuietly(t *testing.T) {
 	// Nothing new: a quiet tick logs nothing for the job.
 	if r := e.run("tick", "--quiet"); r.code != 0 || strings.Contains(r.stderr, "job ") {
 		t.Fatalf("idle tick: %d %s", r.code, r.stderr)
+	}
+}
+
+func TestJobDoesNotResumeAnApplyOfAnEarlierDefinition(t *testing.T) {
+	e := newCLI(t)
+	e.login()
+	e.seedLibrary()
+	e.seedMesa()
+	e.ok("sync")
+	e.ok("playlist", "manage", "Sunday Slow")
+	e.ok("job", "add", e.writePlan("mesa.json", mesaJob(nil)))
+	e.ok("job", "enable", "mesa-into-sunday")
+	e.fake.Queue("POST", "/v1/playlists/"+sundayID+"/items", fakespotify.Response{Status: 429,
+		Body: `{"error": {"status": 429, "message": "QUOTA_EXCEEDED"}}`, Header: map[string]string{"Retry-After": "3600"}})
+	if r := e.run("job", "run", "mesa-into-sunday"); r.code != exitRateLimit {
+		t.Fatalf("quota stop: %d %s", r.code, r.stderr)
+	}
+	e.exec(`DELETE FROM sync_state WHERE key LIKE 'ratelimit.%'`)
+
+	// The definition changes: the stopped apply is left alone and this
+	// run's own plan goes out instead.
+	e.ok("job", "add", e.writePlan("mesa.json", mesaJob(map[string]int{"max_added": 50})))
+	e.ok("job", "enable", "mesa-into-sunday")
+	var res job.Result
+	e.jsonOK(&res, "job", "run", "mesa-into-sunday")
+	if res.Outcome != job.Applied || res.Resumed != 0 || res.Added != 2 || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "earlier definition") {
+		t.Fatalf("run after a change = %+v", res)
+	}
+	var log store.List[store.PlanLogEntry]
+	e.jsonOK(&log, "plan", "log", "--applies")
+	if len(log.Items) != 2 || log.Items[0].Status != "ok" || log.Items[1].Status != "partial" {
+		t.Fatalf("plan log = %+v", log.Items)
+	}
+	// It is not looked at again.
+	e.jsonOK(&res, "job", "run", "mesa-into-sunday")
+	if res.Outcome != job.Nothing || len(res.Warnings) != 0 {
+		t.Fatalf("next run = %+v", res)
 	}
 }
