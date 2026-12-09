@@ -50,7 +50,8 @@ Spotify Premium.
    ```
 
 5. Keep it current (macOS): an hourly launchd job runs
-   `spindle sync --quiet --backup`. Spotify only exposes your last 50 plays,
+   `spindle tick --quiet --backup`, which syncs and then runs any
+   [scheduled jobs](#scheduled-jobs) that are due. Spotify only exposes your last 50 plays,
    so play history depends on syncing regularly. Each run reads plays (one
    request); saved items and playlists are re-read at most every 12 hours,
    top items every 20, to spare the quota. `--only <step>` or `--full` runs
@@ -63,11 +64,12 @@ Spotify Premium.
 
    On Linux, `spindle schedule install` exits with code 69 and prints the
    equivalent crontab line (absolute binary path, your XDG variables, output
-   appended to `sync.log`) along with a command that adds it.
+   appended to `sync.log`) along with a command that adds it (replacing the
+   `sync --quiet --backup` line earlier versions gave).
 
-   The job runs `sync` first thing, writes only timestamped warnings and
-   errors to `sync.log` (rotated at 1 MB), and makes one database backup a
-   day, even when the Spotify login has expired.
+   The job runs `sync` first thing, then due jobs, writes only timestamped
+   warnings, errors and job changes to `sync.log` (rotated at 1 MB), and
+   makes one database backup a day, even when the Spotify login has expired.
 
 ## Using with Claude
 
@@ -101,6 +103,10 @@ change Spotify or spindle's setup, add this to `~/.claude/settings.json`
       "Bash(spindle vocab add:*)",
       "Bash(spindle vocab rename:*)",
       "Bash(spindle vocab rm:*)",
+      "Bash(spindle job enable:*)",
+      "Bash(spindle job run:*)",
+      "Bash(spindle job rm:*)",
+      "Bash(spindle tick:*)",
       "Bash(spindle schedule install:*)",
       "Bash(spindle schedule uninstall:*)",
       "Bash(spindle auth logout:*)",
@@ -304,6 +310,59 @@ A plan is JSON with ops run in order:
   `spindle auth login` again if `spindle auth status` reports it missing.
 - Playlists with unavailable entries (Spotify returns no item for them)
   cannot be reordered or added to at a position; append or remove instead.
+
+## Scheduled jobs
+
+A job changes managed playlists on a schedule, for example copying new
+tracks from one playlist into another. Each step is a plan op (`add`,
+`remove` or `set`) whose tracks come from a read-only SQL query; every run
+turns the queries into a plan and checks and applies it like `plan apply`,
+so job changes are in `plan log` (file `job:<name>`) and undoable.
+
+```json
+{
+  "name": "mesa-into-section",
+  "description": "copy new tracks from mesa into section",
+  "every": "sync",
+  "limits": {"max_added": 100},
+  "params": {"mesa": "playlist:mesa"},
+  "steps": [
+    {"op": "add", "playlist": "section",
+     "tracks": {"sql": "SELECT uri FROM playlist_current WHERE playlist_id = :mesa ORDER BY position"}}
+  ]
+}
+```
+
+```sh
+spindle job add jobs/mesa-into-section.json   # resolve names, show what a run would do now, save it disabled
+spindle job enable mesa-into-section          # the scheduled run runs it when due
+spindle job run mesa-into-section --dry-run   # what it would do now
+spindle job status                            # every job, its last run and the next
+```
+
+- `every` is a duration (at least `15m`) or `sync` (after every scheduled
+  sync). The scheduled run (`spindle tick`) is hourly: it syncs, then runs
+  each enabled job whose interval has passed since its last run, under the
+  same lock, so jobs see what that sync stored. Playlists are re-read at
+  most every 12 hours, so a job reading one sees it as of that read.
+- Approval is per definition: `job add` saves a job disabled, `job enable`
+  turns it on, and adding a changed definition disables it again. Runs then
+  need no approval.
+- The query must return a `uri` column; `:name` parameters come from
+  `params`, where `playlist:<name>` (also `track:`, `artist:`, `album:`) is
+  resolved to the ID once, when the job is added.
+- `add` puts in only tracks the playlist does not have, and never adds a
+  track the job added before, so a track you remove by hand stays out.
+  `remove` takes out every copy; `set` is skipped when its query returns
+  nothing. The check reads each playlist fresh from Spotify and leaves out
+  what is already so.
+- A run over its `limits` (default 100 added, 20 removed) applies nothing
+  and writes its plan to `~/.local/share/spindle/plans/` for review;
+  `job run <name> --ignore-limits` applies it. A run Spotify asks to wait is
+  tried again at the next scheduled run, resuming an apply that stopped.
+  Three failed runs in a row pause a job until `job enable`.
+- Runs that change nothing store nothing but the time. Job applies are
+  kept 30 days in `plan_log` (hand-written plans' applies are kept for good).
 
 ## Output and exit codes
 

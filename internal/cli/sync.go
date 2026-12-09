@@ -29,6 +29,56 @@ type syncOptions struct {
 	// explicit: steps named with --only run even when not due.
 	full, force, quiet, explicit bool
 	lookups                      int
+	// backup also makes today's database backup.
+	backup bool
+}
+
+// syncRun is what syncLocked did: out is sync's JSON, err the run's error.
+// client is nil when there is no usable Spotify login (clientErr says why).
+type syncRun struct {
+	out       map[string]any
+	err       error
+	db        *store.DB
+	client    *spotify.Client
+	clientErr error
+	progress  *syncProgress
+}
+
+// syncLocked runs sync's steps, then the backup when asked, with the sync
+// lock held. Without a Spotify login the run fails, but the daily backup of
+// an existing database still runs. The error it returns means nothing ran.
+func (a *app) syncLocked(cmd *cobra.Command, steps []string, o syncOptions) (*syncRun, error) {
+	ctx := cmd.Context()
+	run := &syncRun{out: map[string]any{"steps": []syncer.StepResult{}}}
+	var err error
+	run.client, run.clientErr = a.spotifyClient()
+	if run.clientErr != nil {
+		run.client = nil
+		if run.db, err = a.existingDB(); err != nil {
+			return nil, run.clientErr
+		}
+	} else if run.db, err = a.openDB(); err != nil {
+		return nil, err
+	}
+	if !o.quiet && !a.jsonOut {
+		run.progress = &syncProgress{w: a.stderr, s: a.errColor, live: isTerminal(a.stderr)}
+	}
+	run.err = run.clientErr
+	if run.client != nil {
+		run.err = a.runSync(cmd, run.db, run.client, steps, run.progress, run.out, o)
+	}
+	if o.backup {
+		res, err := run.db.Backup(ctx, a.paths.BackupDir(), time.Now(), backupsKept)
+		if err != nil {
+			run.err = errors.Join(run.err, fmt.Errorf("backup: %w", err))
+		} else {
+			run.out["backup"] = res
+			if res.Made && run.progress != nil {
+				fmt.Fprintf(run.progress, "%s %s\n", a.errColor.bold(pad("backup", 10, false)), res.Path)
+			}
+		}
+	}
+	return run, nil
 }
 
 // runSync runs the steps, filling out["steps"]. While an app-wide back-off
@@ -138,44 +188,17 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 				return err
 			}
 			defer unlock()
-			// Without a Spotify login the run fails, but the daily backup of
-			// an existing database still runs.
-			client, clientErr := a.spotifyClient()
-			var db *store.DB
-			if clientErr != nil {
-				if db, err = a.existingDB(); err != nil {
-					return clientErr
-				}
-			} else if db, err = a.openDB(); err != nil {
+			opts := syncOptions{full: full, force: force, quiet: quiet, explicit: len(only) > 0, lookups: lookups, backup: backup}
+			run, err := a.syncLocked(cmd, steps, opts)
+			if err != nil {
 				return err
 			}
-			var progress *syncProgress
-			if !quiet && !a.jsonOut {
-				progress = &syncProgress{w: a.stderr, s: a.errColor, live: isTerminal(a.stderr)}
-			}
-			out := map[string]any{"steps": []syncer.StepResult{}}
-			opts := syncOptions{full: full, force: force, quiet: quiet, explicit: len(only) > 0, lookups: lookups}
-			runErr := clientErr
-			if clientErr == nil {
-				runErr = a.runSync(cmd, db, client, steps, progress, out, opts)
-			}
-			if backup {
-				res, err := db.Backup(ctx, a.paths.BackupDir(), time.Now(), backupsKept)
-				if err != nil {
-					runErr = errors.Join(runErr, fmt.Errorf("backup: %w", err))
-				} else {
-					out["backup"] = res
-					if res.Made && progress != nil {
-						fmt.Fprintf(progress, "%s %s\n", a.errColor.bold(pad("backup", 10, false)), res.Path)
-					}
-				}
-			}
 			if a.jsonOut {
-				if err := a.writeJSON(out); err != nil {
+				if err := a.writeJSON(run.out); err != nil {
 					return err
 				}
 			}
-			return runErr
+			return run.err
 		},
 	}
 	cmd.Flags().StringSliceVar(&only, "only", nil, "run only these steps ("+strings.Join(syncer.Steps, "|")+")")

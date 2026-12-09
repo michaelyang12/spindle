@@ -762,7 +762,7 @@ func TestScheduleInstallStatusUninstall(t *testing.T) {
 	os.MkdirAll(filepath.Join(brew, "bin"), 0o755)
 	os.WriteFile(filepath.Join(brew, "bin", "spindle"), nil, 0o755)
 	out := e.ok("schedule", "install", "--program", filepath.Join(brew, "bin", "spindle"), "--every", "2h")
-	if !strings.Contains(out, "sync --quiet --backup") || !strings.Contains(out, "2h0m0s") {
+	if !strings.Contains(out, "tick --quiet --backup") || !strings.Contains(out, "2h0m0s") {
 		t.Fatalf("install:\n%s", out)
 	}
 	plist, err := os.ReadFile(filepath.Join(e.home, "Library", "LaunchAgents", schedule.Label+".plist"))
@@ -792,8 +792,8 @@ func TestScheduleNeedsMacOS(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "") // a developer's own setting would join the cron line
 	t.Setenv("XDG_DATA_HOME", "/data dir")
 	r := e.fail("schedule", "install")
-	want := `0 * * * * XDG_DATA_HOME='/data dir' '` + filepath.Join(e.home, `50\%`, "spindle") + `' sync --quiet --backup >> ` + e.paths.LogFile() + ` 2>&1`
-	fix := `fix: (crontab -l 2>/dev/null | grep -vF ' sync --quiet --backup'; echo '0 * * * * XDG_DATA_HOME='\''/data dir'\'' '\''`
+	want := `0 * * * * XDG_DATA_HOME='/data dir' '` + filepath.Join(e.home, `50\%`, "spindle") + `' tick --quiet --backup >> ` + e.paths.LogFile() + ` 2>&1`
+	fix := `fix: (crontab -l 2>/dev/null | grep -vF -e ' tick --quiet --backup' -e ' sync --quiet --backup'; echo '0 * * * * XDG_DATA_HOME='\''/data dir'\'' '\''`
 	if r.code != exitUnsupported || !strings.Contains(r.stderr, "only works on macOS") || !strings.Contains(r.stderr, want) || !strings.Contains(r.stderr, fix) {
 		t.Fatalf("linux: %s", r.stderr)
 	}
@@ -806,7 +806,7 @@ func TestScheduleNeedsMacOS(t *testing.T) {
 		t.Fatalf("linux status = %+v", st)
 	}
 	r = e.fail("schedule", "uninstall")
-	if r.code != exitUnsupported || !strings.Contains(r.stderr, "fix: crontab -l | grep -vF ' sync --quiet --backup' | crontab -") || strings.Contains(r.stderr, "echo") {
+	if r.code != exitUnsupported || !strings.Contains(r.stderr, "fix: crontab -l | grep -vF -e ' tick --quiet --backup' -e ' sync --quiet --backup' | crontab -") || strings.Contains(r.stderr, "echo") {
 		t.Fatalf("linux uninstall: %s", r.stderr)
 	}
 	e.exe = writeExe(t, filepath.Join(e.home, "go-build1", "exe", "spindle"))
@@ -858,7 +858,7 @@ func TestScheduleProgramResolution(t *testing.T) {
 		Args    []string `json:"args"`
 	}
 	e.jsonOK(&res, "schedule", "install")
-	if res.Program != filepath.Join(brew, "bin", "spindle") || strings.Join(res.Args, " ") != "sync --quiet --backup" {
+	if res.Program != filepath.Join(brew, "bin", "spindle") || strings.Join(res.Args, " ") != "tick --quiet --backup" {
 		t.Fatalf("install = %+v", res)
 	}
 	plist, _ := os.ReadFile(filepath.Join(e.home, "Library", "LaunchAgents", schedule.Label+".plist"))

@@ -15,20 +15,30 @@ import (
 	"github.com/michaelyang12/spindle/internal/spotify"
 )
 
-// scheduledArgs is what the scheduled job runs.
-var scheduledArgs = []string{"sync", "--quiet", "--backup"}
+// scheduledArgs is what the scheduled job runs: sync, then due jobs.
+var scheduledArgs = []string{"tick", "--quiet", "--backup"}
 
 func (a *app) scheduleCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "schedule",
-		Short: "Run sync (and the daily backup) every hour in the background (macOS launchd)",
+		Short: "Run sync, then due jobs (and the daily backup), every hour in the background (macOS launchd)",
 	}
 	cmd.AddCommand(a.scheduleInstallCmd(), a.scheduleUninstallCmd(), a.scheduleStatusCmd())
 	return cmd
 }
 
-// cronMarker identifies spindle's line in a crontab.
-var cronMarker = " " + strings.Join(scheduledArgs, " ")
+// cronMarkers identify spindle's lines in a crontab: the current one, and
+// the sync-only line earlier versions gave.
+var cronMarkers = []string{" " + strings.Join(scheduledArgs, " "), " sync --quiet --backup"}
+
+// cronFilter is the grep that drops spindle's lines from a crontab.
+func cronFilter() string {
+	parts := []string{"grep -vF"}
+	for _, m := range cronMarkers {
+		parts = append(parts, "-e "+shellQuote(m))
+	}
+	return strings.Join(parts, " ")
+}
 
 func (a *app) requireLaunchd() (*schedule.Launchd, error) {
 	if a.goos != "darwin" {
@@ -38,7 +48,7 @@ func (a *app) requireLaunchd() (*schedule.Launchd, error) {
 		}
 		return nil, &cliError{
 			err:  fmt.Errorf("spindle schedule uses launchd and only works on macOS (this is %s)", a.goos),
-			fix:  "(crontab -l 2>/dev/null | grep -vF " + shellQuote(cronMarker) + "; echo " + shellQuote(line) + ") | crontab -",
+			fix:  "(crontab -l 2>/dev/null | " + cronFilter() + "; echo " + shellQuote(line) + ") | crontab -",
 			note: "the fix adds an hourly cron job instead (replacing any earlier spindle line): " + line,
 			code: exitUnsupported,
 		}
@@ -187,7 +197,7 @@ func (a *app) scheduleUninstallCmd() *cobra.Command {
 			if a.goos != "darwin" {
 				return &cliError{
 					err:  fmt.Errorf("spindle schedule uses launchd, which %s does not have, so there is no job to uninstall", a.goos),
-					fix:  "crontab -l | grep -vF " + shellQuote(cronMarker) + " | crontab -",
+					fix:  "crontab -l | " + cronFilter() + " | crontab -",
 					note: "the fix removes a spindle cron line, if you added one",
 					code: exitUnsupported,
 				}

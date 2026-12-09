@@ -141,3 +141,42 @@ func TestPruneChecks(t *testing.T) {
 		t.Fatalf("plan_log ids = %v, want [2 3 5 6]", ids)
 	}
 }
+
+func TestPruneJobApplies(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "spindle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	old := time.Now().Add(-JobApplyRetention - time.Hour).UTC().Format(time.RFC3339)
+	_, err = db.ExecContext(ctx, `INSERT INTO plan_log (id, action, plan_hash, plan, file, status, created_at) VALUES
+		(1, 'apply', 'a', '{}', 'job:x', 'ok', ?1),
+		(2, 'apply', 'b', '{}', 'job:x', 'partial', ?1),
+		(3, 'apply', 'c', '{}', 'plans/mine.json', 'ok', ?1),
+		(4, 'check', 'd', '{}', 'job:x', 'ok', ?1),
+		(5, 'apply', 'e', '{}', 'job:x', 'ok', ?2)`, old, Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := PruneJobApplies(ctx, db, JobApplyRetention)
+	if err != nil || n != 2 {
+		t.Fatalf("pruned %d: %v", n, err)
+	}
+	var ids []int64
+	rows, err := db.Query(`SELECT id FROM plan_log ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		rows.Scan(&id)
+		ids = append(ids, id)
+	}
+	// Kept: a stopped job apply (2), an apply of a hand-written plan (3) and
+	// a recent job apply (5).
+	if !slices.Equal(ids, []int64{2, 3, 5}) {
+		t.Fatalf("left %v", ids)
+	}
+}

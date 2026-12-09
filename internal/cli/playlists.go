@@ -374,6 +374,15 @@ func (a *app) printCheck(res *plan.Checked, limit int) {
 		head += ": " + res.Description
 	}
 	fmt.Fprintln(a.stdout, head)
+	a.printChanges(res, limit)
+	fmt.Fprintf(a.stdout, "%s. Once the user agrees, apply with: %s\n",
+		plural(res.Requests, "Spotify request", "Spotify requests"), a.color.command("spindle plan apply "+store.ShellQuote(res.File)))
+}
+
+// printChanges prints what a checked plan does to each playlist, and its
+// warnings.
+func (a *app) printChanges(res *plan.Checked, limit int) {
+	s := a.color
 	entries := func(sign string, es []plan.Entry, color func(string) string) {
 		shown := es
 		if limit > 0 && len(es) > limit {
@@ -444,8 +453,6 @@ func (a *app) printCheck(res *plan.Checked, limit int) {
 	for _, w := range res.Warnings {
 		a.warn("%s", w)
 	}
-	fmt.Fprintf(a.stdout, "%s. Once the user agrees, apply with: %s\n",
-		plural(res.Requests, "Spotify request", "Spotify requests"), s.command("spindle plan apply "+store.ShellQuote(res.File)))
 }
 
 func (a *app) planApplyCmd() *cobra.Command {

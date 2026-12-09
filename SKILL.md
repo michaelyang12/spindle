@@ -7,15 +7,17 @@ description: Use when the user asks about their own Spotify listening (taste, to
 
 Run `spindle help agents` and follow it: who to ask before what, ground
 rules, and playbooks for setting up, describing their taste, building and
-reorganising playlists, undoing, tagging tracks and discovering music.
+reorganising playlists, scheduled jobs, undoing, tagging tracks and
+discovering music.
 
 Start with `spindle sync status` and `spindle profile`. Write flags after
 the command (`spindle profile --json`).
 
 Never without the user's OK: `spindle plan apply` (only after they have seen
 the `spindle plan check` diff), `spindle playlist manage`, `spindle vocab add`,
-`vocab rename` or `vocab rm`, anything with `--force`, and `spindle auth`,
-`spindle config` or `spindle schedule` changes. On exit 4 or 75, tell the
+`vocab rename` or `vocab rm`, `spindle job enable`, `job run` or `job rm`,
+`spindle tick`, anything with `--force`, and `spindle auth`, `spindle config`
+or `spindle schedule` changes. On exit 4 or 75, tell the
 user what the error says rather than running its fix.
 
 If `spindle` is not installed, tell the user:

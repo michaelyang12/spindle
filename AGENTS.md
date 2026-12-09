@@ -15,6 +15,10 @@ this file.
 - `spindle vocab add`, `vocab rename`, `vocab rm`: they change the tags
   every judgment uses. Aliases (`vocab alias`) are yours to add; mention
   them.
+- `spindle job enable`, `job run` (except with `--dry-run`), `job rm`
+  and `spindle tick`: an enabled job changes playlists on its own from then
+  on. Show the user what `job add` printed (what a run would do now) and
+  ask before enabling. `job add` itself saves the job disabled.
 - Anything that passes `--force`, logs in or out (`auth`), sets keys
   (`config`), or installs the hourly job (`schedule`). Only the user can run
   `spindle auth login` and add keys; tell them the command (in Claude Code
@@ -63,9 +67,9 @@ Never edit spindle's database or config files directly.
   reads and sends them in batches. Avoid `sync --full`, which re-reads
   every playlist. These are local and
   free: `profile`, `show`, `find`, `top`, `tag ls`, `sql`, `schema`,
-  `vocab`, `playlist ls`, `plan log`, `audit`. These call Spotify:
-  `sync`, `auth status`, `resolve` (for tracks not in the library),
-  `plan check`, `plan apply`, `undo`.
+  `vocab`, `playlist ls`, `plan log`, `audit`, `job status`. These call
+  Spotify: `sync`, `tick`, `auth status`, `resolve` (for tracks not in the
+  library), `plan check`, `plan apply`, `undo`, `job add`, `job run`.
 - Judgments (tags and notes) are append-only history. Give every tag change
   a specific reason with its source: the album or era, the playlists the
   track sits in, the user's own words, or what is widely known about the
@@ -119,12 +123,14 @@ Its matches carry `artists` and `album` in the same shape as `find`.
    `spindle profile`.
 3. Offer the hourly job so plays are recorded: Spotify only shows the last
    50 plays, so history kept by spindle starts at the first sync. Each run
-   reads plays; saved items and playlists are re-read at most every 12
+   (`spindle tick`) syncs, then runs due scheduled jobs. It reads plays
+   every time; saved items and playlists are re-read at most every 12
    hours (`sync --only playlists` reads them now).
    - macOS: `spindle schedule install`; `spindle schedule status` shows the
      last run.
    - Linux: `spindle schedule install` exits 69 with a `fix` that adds an
-     hourly crontab line; run it once the user agrees. `spindle schedule
+     hourly crontab line (replacing the `sync --quiet --backup` line earlier
+     versions gave); run it once the user agrees. `spindle schedule
      status` shows that line and the log but not whether cron has it or how
      runs went: check `spindle sync status` and the log. `spindle schedule
      uninstall` exits 69 too, with a `fix` that removes the line.
@@ -223,6 +229,40 @@ Its matches carry `artists` and `album` in the same shape as `find`.
 5. `spindle plan check <file> --limit 0`, show the diff, and
    `spindle plan apply <file>` after the user agrees (resume as in Build a
    playlist).
+
+## Playbook: scheduled jobs
+
+For a change the user wants repeated ("copy new tracks from mesa into
+section", "keep Inbox to the last 30 days"), write a job instead of a plan.
+Each step is a plan op (`add`, `remove` or `set`) whose tracks come from a
+read-only SQL query; `spindle job add --help` shows the format.
+
+1. Pin down the rule with the user: source, target, how often, and what
+   should happen to tracks they remove by hand (an `add` step never adds a
+   track it added before, so removals stick).
+2. Try the query with `spindle sql` until it returns the right tracks in a
+   `uri` column. Put playlists in `params` (`"mesa": "playlist:mesa"`, used
+   as `:mesa`) rather than pasting IDs. The target must be managed (ask, as
+   in Reorganise playlists).
+3. Write the job file in `~/.local/share/spindle/jobs/` (create it). Pick
+   `every`: `"sync"` runs after every scheduled sync and costs nothing when
+   nothing changed; playlists are re-read at most every 12 hours anyway.
+   Set `limits` near the largest change one run should make.
+4. `spindle job add <file>`: it shows what a run would do now and saves
+   the job disabled. Show the user, and once they agree,
+   `spindle job enable <name>`. A large first run can be done once with
+   `spindle job run <name> --ignore-limits` (ask first).
+5. Later: `spindle job status` lists jobs and their last runs;
+   `spindle job status <name>` shows one with its query and recent runs. A
+   run over its limits applied nothing and wrote a plan to review
+   (`review_file`): show it with `spindle plan check <file>`, then ask
+   whether to apply it or run the job with `--ignore-limits`. A paused job
+   failed three runs in a row: fix the cause (its `last_message` and `fix`
+   say what), then `spindle job enable <name>`.
+6. To change a job, edit the file and `job add` it again: a changed
+   definition is disabled until enabled again. Undo a run like any apply:
+   `spindle undo --plan <plan ID> -o <file>` (plan IDs are in
+   `job status <name>`).
 
 ## Undo
 
