@@ -14,10 +14,22 @@ import (
 	"time"
 )
 
-// Label identifies the launchd job.
+// Label identifies the default account's launchd job.
 const Label = "com.github.michaelyang12.spindle.sync"
 
+// LabelFor names the launchd job of an account: Label for the default
+// account (so jobs installed before accounts are still found), else Label
+// with the account name appended.
+func LabelFor(account string) string {
+	if account == "" || account == "default" {
+		return Label
+	}
+	return Label + "." + account
+}
+
 type Job struct {
+	// Label defaults to Label.
+	Label    string
 	Program  string
 	Args     []string
 	Interval time.Duration
@@ -29,6 +41,8 @@ type Job struct {
 type Launchd struct {
 	Home string
 	UID  int
+	// Label is the job's launchd label; empty means Label.
+	Label string
 	// Run executes launchctl; replaceable in tests.
 	Run   func(args ...string) ([]byte, error)
 	Sleep func(time.Duration)
@@ -60,8 +74,15 @@ func ResolveProgram(exe string) string {
 	return exe
 }
 
+func (l *Launchd) label() string {
+	if l.Label == "" {
+		return Label
+	}
+	return l.Label
+}
+
 func (l *Launchd) PlistPath() string {
-	return filepath.Join(l.Home, "Library", "LaunchAgents", Label+".plist")
+	return filepath.Join(l.Home, "Library", "LaunchAgents", l.label()+".plist")
 }
 
 func (l *Launchd) domain() string { return fmt.Sprintf("gui/%d", l.UID) }
@@ -74,13 +95,17 @@ func xmlEscape(s string) string {
 
 // Plist renders the LaunchAgent property list for j.
 func Plist(j Job) []byte {
+	label := j.Label
+	if label == "" {
+		label = Label
+	}
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>` + Label + `</string>
+	<string>` + xmlEscape(label) + `</string>
 	<key>ProgramArguments</key>
 	<array>
 `)
@@ -116,10 +141,11 @@ func (l *Launchd) Install(j Job) error {
 	if err := os.MkdirAll(filepath.Dir(l.PlistPath()), 0o755); err != nil {
 		return err
 	}
+	j.Label = l.label()
 	if err := os.WriteFile(l.PlistPath(), Plist(j), 0o644); err != nil {
 		return err
 	}
-	l.Run("bootout", l.domain()+"/"+Label)
+	l.Run("bootout", l.domain()+"/"+l.label())
 	// bootout returns before the old job is fully gone (a running sync may
 	// take seconds to exit), and bootstrapping meanwhile fails with an I/O
 	// error, so retry for up to about 10 seconds.
@@ -138,7 +164,7 @@ func (l *Launchd) Install(j Job) error {
 // anything was installed.
 func (l *Launchd) Uninstall() (bool, error) {
 	_, statErr := os.Stat(l.PlistPath())
-	l.Run("bootout", l.domain()+"/"+Label)
+	l.Run("bootout", l.domain()+"/"+l.label())
 	err := os.Remove(l.PlistPath())
 	if errors.Is(err, fs.ErrNotExist) {
 		return statErr == nil, nil
@@ -162,7 +188,7 @@ func (l *Launchd) Status() Status {
 	if _, err := os.Stat(l.PlistPath()); err == nil {
 		st.Installed = true
 	}
-	out, err := l.Run("print", l.domain()+"/"+Label)
+	out, err := l.Run("print", l.domain()+"/"+l.label())
 	if err != nil {
 		return st
 	}

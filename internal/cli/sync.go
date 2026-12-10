@@ -217,6 +217,7 @@ Steps: ` + strings.Join(syncer.Steps, ", ") + `.`,
 
 type syncStatusJSON struct {
 	*syncer.Status
+	Account    string           `json:"account"`
 	Database   string           `json:"database"`
 	DBBytes    int64            `json:"db_bytes"`
 	Backups    []string         `json:"backups"`
@@ -246,7 +247,7 @@ func (a *app) syncStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out := syncStatusJSON{Status: st, Database: db.Path, Backups: []string{}}
+			out := syncStatusJSON{Status: st, Account: a.account.Name, Database: db.Path, Backups: []string{}}
 			if fi, err := os.Stat(db.Path); err == nil {
 				out.DBBytes = fi.Size()
 			}
@@ -319,6 +320,7 @@ func (a *app) syncStatusCmd() *cobra.Command {
 				sched = out.Schedule.Summary()
 			}
 			a.printFields(
+				"account", a.account.Name,
 				"user", a.color.bold(st.User),
 				"running", running,
 				"back-off", backoff,

@@ -110,6 +110,36 @@ func TestInstallStatusUninstall(t *testing.T) {
 	}
 }
 
+func TestAccountsHaveTheirOwnJobs(t *testing.T) {
+	if LabelFor("default") != Label || LabelFor("") != Label || LabelFor("sam") != Label+".sam" {
+		t.Fatalf("labels: %q %q", LabelFor("default"), LabelFor("sam"))
+	}
+	def, f := newTestLaunchd(t)
+	sam := &Launchd{Home: def.Home, UID: 501, Run: f.run, Sleep: func(time.Duration) {}, Label: LabelFor("sam")}
+	if def.PlistPath() != filepath.Join(def.Home, "Library", "LaunchAgents", Label+".plist") || sam.PlistPath() == def.PlistPath() {
+		t.Fatalf("plists: %s %s", def.PlistPath(), sam.PlistPath())
+	}
+	if err := def.Install(Job{Program: "/bin/spindle", Interval: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sam.Install(Job{Program: "/bin/spindle", Args: []string{"tick", "--account", "sam"}, Interval: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(sam.PlistPath())
+	if !strings.Contains(string(data), "<string>"+Label+".sam</string>") || !strings.Contains(string(data), "<string>sam</string>") {
+		t.Fatalf("sam's plist:\n%s", data)
+	}
+	if f.calls[len(f.calls)-2] != "bootout gui/501/"+Label+".sam" {
+		t.Fatalf("calls = %v", f.calls)
+	}
+	if removed, err := sam.Uninstall(); err != nil || !removed {
+		t.Fatalf("uninstall sam = %v, %v", removed, err)
+	}
+	if _, err := os.Stat(def.PlistPath()); err != nil {
+		t.Fatalf("uninstalling sam's job removed the default one: %v", err)
+	}
+}
+
 func TestInstallReportsBootstrapFailure(t *testing.T) {
 	l, f := newTestLaunchd(t)
 	f.failBoots = 25

@@ -5,35 +5,60 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/michaelyang12/spindle/internal/config"
 	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
 )
 
-// scheduledArgs is what the scheduled job runs: sync, then due jobs.
-var scheduledArgs = []string{"tick", "--quiet", "--backup"}
+// defaultScheduledArgs is what the default account's scheduled job runs:
+// sync, then due jobs.
+var defaultScheduledArgs = []string{"tick", "--quiet", "--backup"}
+
+// scheduledArgs is what the account's scheduled job runs. Other accounts
+// name themselves right after the command, which also keeps each account's
+// crontab line distinct from the default one's (see cronMarkers).
+func (a *app) scheduledArgs() []string {
+	if a.account.Name == "" || a.account.Name == config.DefaultAccount {
+		return slices.Clone(defaultScheduledArgs)
+	}
+	return []string{"tick", "--account", a.account.Name, "--quiet", "--backup"}
+}
 
 func (a *app) scheduleCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "schedule",
 		Short: "Run sync, then due jobs (and the daily backup), every hour in the background (macOS launchd)",
+		Long: `Each account has its own scheduled job: pass --account to install, check or
+remove another account's. Jobs run the account they were installed for,
+whatever spindle account use later saves.`,
 	}
 	cmd.AddCommand(a.scheduleInstallCmd(), a.scheduleUninstallCmd(), a.scheduleStatusCmd())
 	return cmd
 }
 
-// cronMarkers identify spindle's lines in a crontab: the current one, and
-// the sync-only line earlier versions gave.
-var cronMarkers = []string{" " + strings.Join(scheduledArgs, " "), " sync --quiet --backup"}
+// cronMarkers identify the account's spindle lines in a crontab. For the
+// default account: the current line and the sync-only line earlier versions
+// gave; neither matches another account's line, whose command is followed
+// by --account <name>.
+func (a *app) cronMarkers() []string {
+	args := a.scheduledArgs()
+	if slices.Equal(args, defaultScheduledArgs) {
+		return []string{" " + strings.Join(args, " "), " sync --quiet --backup"}
+	}
+	return []string{" " + strings.Join(args, " ")}
+}
 
-// cronFilter is the grep that drops spindle's lines from a crontab.
-func cronFilter() string {
+// cronFilter is the grep that drops the account's spindle lines from a
+// crontab.
+func (a *app) cronFilter() string {
 	parts := []string{"grep -vF"}
-	for _, m := range cronMarkers {
+	for _, m := range a.cronMarkers() {
 		parts = append(parts, "-e "+shellQuote(m))
 	}
 	return strings.Join(parts, " ")
@@ -47,7 +72,7 @@ func (a *app) requireLaunchd() (*schedule.Launchd, error) {
 		}
 		return nil, &cliError{
 			err:  fmt.Errorf("spindle schedule uses launchd and only works on macOS (this is %s)", a.goos),
-			fix:  "(crontab -l 2>/dev/null | " + cronFilter() + "; echo " + shellQuote(line) + ") | crontab -",
+			fix:  "(crontab -l 2>/dev/null | " + a.cronFilter() + "; echo " + shellQuote(line) + ") | crontab -",
 			note: "the fix adds an hourly cron job instead (replacing any earlier spindle line): " + line,
 			code: exitUnsupported,
 		}
@@ -74,7 +99,7 @@ func (a *app) cronLine() (string, error) {
 		}
 	}
 	parts = append(parts, shellQuote(program))
-	parts = append(parts, scheduledArgs...)
+	parts = append(parts, a.scheduledArgs()...)
 	parts = append(parts, ">>", shellQuote(a.paths.LogFile()), "2>&1")
 	return strings.ReplaceAll(strings.Join(parts, " "), "%", `\%`), nil
 }
@@ -106,11 +131,12 @@ func (a *app) scheduleInstallCmd() *cobra.Command {
 	var program string
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Install (or update) the launchd job that runs: spindle " + strings.Join(scheduledArgs, " "),
-		Long: `Installs a per-user LaunchAgent that runs "spindle ` + strings.Join(scheduledArgs, " ") + `"
+		Short: "Install (or update) the launchd job that runs: spindle " + strings.Join(defaultScheduledArgs, " "),
+		Long: `Installs a per-user LaunchAgent that runs "spindle ` + strings.Join(defaultScheduledArgs, " ") + `"
 every hour and at login (so the first run starts right away). Warnings and
 failures are appended to the sync log; check them with spindle schedule
-status or spindle sync status.`,
+status or spindle sync status. With --account <name> (other than default) it
+installs that account's own job, which runs spindle tick --account <name>.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			l, err := a.requireLaunchd()
@@ -142,22 +168,24 @@ status or spindle sync status.`,
 			if err := os.MkdirAll(a.paths.DataDir, 0o700); err != nil {
 				return err
 			}
-			job := schedule.Job{Program: program, Args: scheduledArgs, Interval: every, LogPath: a.paths.LogFile(), Env: env}
+			args := a.scheduledArgs()
+			job := schedule.Job{Program: program, Args: args, Interval: every, LogPath: a.paths.LogFile(), Env: env}
 			if err := l.Install(job); err != nil {
 				return err
 			}
 			st := l.Status()
 			if a.jsonOut {
-				return a.writeJSON(map[string]any{"installed": true, "program": program, "args": scheduledArgs,
+				return a.writeJSON(map[string]any{"account": a.account.Name, "installed": true, "program": program, "args": args,
 					"every": every.String(), "log": a.paths.LogFile(), "status": st})
 			}
 			a.printFields(
+				"account", a.account.Name,
 				"installed", l.PlistPath(),
-				"runs", program+" "+strings.Join(scheduledArgs, " "),
+				"runs", program+" "+strings.Join(args, " "),
 				"every", every.String()+" and at login",
 				"log", a.paths.LogFile(),
 			)
-			fmt.Fprintf(a.stdout, "\n%s check it with: %s\n", a.color.green("The first run has started;"), a.color.command("spindle sync status"))
+			fmt.Fprintf(a.stdout, "\n%s check it with: %s\n", a.color.green("The first run has started;"), a.color.command(a.withAccount("spindle sync status")))
 			return nil
 		},
 	}
@@ -174,6 +202,7 @@ func (a *app) checkUnattended() error {
 	if err != nil {
 		return err
 	}
+	// The default account's client_id serves accounts without their own.
 	if c.ClientID == "" {
 		note := ""
 		if os.Getenv("SPINDLE_CLIENT_ID") != "" {
@@ -196,7 +225,7 @@ func (a *app) scheduleUninstallCmd() *cobra.Command {
 			if a.goos != "darwin" {
 				return &cliError{
 					err:  fmt.Errorf("spindle schedule uses launchd, which %s does not have, so there is no job to uninstall", a.goos),
-					fix:  "crontab -l | " + cronFilter() + " | crontab -",
+					fix:  "crontab -l | " + a.cronFilter() + " | crontab -",
 					note: "the fix removes a spindle cron line, if you added one",
 					code: exitUnsupported,
 				}
@@ -210,12 +239,12 @@ func (a *app) scheduleUninstallCmd() *cobra.Command {
 				return err
 			}
 			if a.jsonOut {
-				return a.writeJSON(map[string]bool{"removed": removed})
+				return a.writeJSON(map[string]any{"account": a.account.Name, "removed": removed})
 			}
 			if removed {
-				fmt.Fprintln(a.stdout, "Removed the scheduled sync.")
+				fmt.Fprintf(a.stdout, "Removed account %s's scheduled sync.\n", a.account.Name)
 			} else {
-				fmt.Fprintln(a.stdout, "No scheduled sync was installed.")
+				fmt.Fprintf(a.stdout, "Account %s had no scheduled sync installed.\n", a.account.Name)
 			}
 			return nil
 		},
@@ -234,9 +263,10 @@ func (a *app) scheduleStatusCmd() *cobra.Command {
 					return err
 				}
 				if a.jsonOut {
-					return a.writeJSON(map[string]any{"supported": false, "schedule": nil, "cron_line": line, "log": a.paths.LogFile()})
+					return a.writeJSON(map[string]any{"account": a.account.Name, "supported": false, "schedule": nil, "cron_line": line, "log": a.paths.LogFile()})
 				}
 				a.printFields(
+					"account", a.account.Name,
 					"schedule", "not supported on "+a.goos+" (launchd is macOS only)",
 					"cron line", line,
 					"log", a.paths.LogFile(),
@@ -249,13 +279,14 @@ func (a *app) scheduleStatusCmd() *cobra.Command {
 			}
 			st := l.Status()
 			if a.jsonOut {
-				return a.writeJSON(map[string]any{"supported": true, "schedule": st, "log": a.paths.LogFile()})
+				return a.writeJSON(map[string]any{"account": a.account.Name, "supported": true, "schedule": st, "log": a.paths.LogFile()})
 			}
 			plist := ""
 			if st.Installed {
 				plist = st.Plist
 			}
 			a.printFields(
+				"account", a.account.Name,
 				"schedule", st.Summary(),
 				"plist", plist,
 				"program", st.Program,
@@ -263,7 +294,7 @@ func (a *app) scheduleStatusCmd() *cobra.Command {
 				"log", a.paths.LogFile(),
 			)
 			if st.LastExitCode != "" && st.LastExitCode != "0" && st.LastExitCode != "(never exited)" {
-				fmt.Fprintf(a.stdout, "\n%s see the log above or run: %s\n", a.color.red("The last run failed;"), a.color.command("spindle sync status"))
+				fmt.Fprintf(a.stdout, "\n%s see the log above or run: %s\n", a.color.red("The last run failed;"), a.color.command(a.withAccount("spindle sync status")))
 			}
 			return nil
 		},

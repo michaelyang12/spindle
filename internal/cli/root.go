@@ -96,7 +96,12 @@ func (a *app) launchd() (*schedule.Launchd, error) {
 	if a.newLaunchd == nil {
 		return nil, errors.New("launchd is not available")
 	}
-	return a.newLaunchd()
+	l, err := a.newLaunchd()
+	if err != nil {
+		return nil, err
+	}
+	l.Label = schedule.LabelFor(a.account.Name)
+	return l, nil
 }
 
 // Execute runs the CLI and returns the process exit code.
