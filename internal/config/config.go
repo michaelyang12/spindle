@@ -16,9 +16,11 @@ import (
 
 const DefaultRedirectPort = 8765
 
-// Paths locates spindle's files. Config lives under $XDG_CONFIG_HOME/spindle
-// (default ~/.config/spindle) and data under $XDG_DATA_HOME/spindle (default
-// ~/.local/share/spindle) on every OS, macOS included.
+// Paths locates spindle's files. The root paths are $XDG_CONFIG_HOME/spindle
+// (default ~/.config/spindle) and $XDG_DATA_HOME/spindle (default
+// ~/.local/share/spindle) on every OS, macOS included; they hold what all
+// accounts share (config.json, account.json). Paths.Account gives an
+// account's own, where its login, database and the rest live.
 type Paths struct {
 	ConfigDir string
 	DataDir   string
@@ -104,8 +106,8 @@ func Load(p Paths) (Config, error) {
 	return ApplyEnv(c)
 }
 
-// Inherit fills the keys c leaves unset from base (the default account's
-// file), and returns the names of the keys it filled.
+// Inherit fills the keys c leaves unset from base (the shared config.json
+// in the root), and returns the names of the keys it filled.
 func (c Config) Inherit(base Config) (Config, []string) {
 	var filled []string
 	if c.ClientID == "" && base.ClientID != "" {

@@ -111,9 +111,10 @@ func TestInstallStatusUninstall(t *testing.T) {
 }
 
 func TestAccountsHaveTheirOwnJobs(t *testing.T) {
-	if LabelFor("default") != Label || LabelFor("") != Label || LabelFor("sam") != Label+".sam" {
+	if LabelFor("default") != Label+".default" || LabelFor("sam") != Label+".sam" {
 		t.Fatalf("labels: %q %q", LabelFor("default"), LabelFor("sam"))
 	}
+	// def is the job of a version before accounts (label Label).
 	def, f := newTestLaunchd(t)
 	sam := &Launchd{Home: def.Home, UID: 501, Run: f.run, Sleep: func(time.Duration) {}, Label: LabelFor("sam")}
 	if def.PlistPath() != filepath.Join(def.Home, "Library", "LaunchAgents", Label+".plist") || sam.PlistPath() == def.PlistPath() {

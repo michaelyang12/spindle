@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -16,42 +15,47 @@ import (
 	"github.com/michaelyang12/spindle/internal/spotify"
 )
 
-// defaultScheduledArgs is what the default account's scheduled job runs:
-// sync, then due jobs.
-var defaultScheduledArgs = []string{"tick", "--quiet", "--backup"}
+// legacyScheduledArgs is what spindle's scheduled job ran before accounts:
+// it names no account, so it runs the account account.json records for it.
+var legacyScheduledArgs = []string{"tick", "--quiet", "--backup"}
 
-// scheduledArgs is what the account's scheduled job runs. Other accounts
-// name themselves right after the command, which also keeps each account's
-// crontab line distinct from the default one's (see cronMarkers).
-func (a *app) scheduledArgs() []string {
-	if a.account.Name == "" || a.account.Name == config.DefaultAccount {
-		return slices.Clone(defaultScheduledArgs)
-	}
-	return []string{"tick", "--account", a.account.Name, "--quiet", "--backup"}
+// scheduledArgs is what an account's scheduled job runs: sync, then due
+// jobs. Naming the account right after the command keeps each account's
+// crontab line distinct (see cronMarkers).
+func scheduledArgs(account string) []string {
+	return []string{"tick", "--account", account, "--quiet", "--backup"}
 }
 
 func (a *app) scheduleCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "schedule",
 		Short: "Run sync, then due jobs (and the daily backup), every hour in the background (macOS launchd)",
-		Long: `Each account has its own scheduled job: pass --account to install, check or
-remove another account's. Jobs run the account they were installed for,
-whatever spindle account use later saves.`,
+		Long: `Each account has its own scheduled job, which names the account: pass
+--account to install, check or remove another account's. A job installed by
+a spindle before accounts names none and runs the account spindle moved the
+old files into; installing for that account replaces it.`,
 	}
 	cmd.AddCommand(a.scheduleInstallCmd(), a.scheduleUninstallCmd(), a.scheduleStatusCmd())
 	return cmd
 }
 
-// cronMarkers identify the account's spindle lines in a crontab. For the
-// default account: the current line and the sync-only line earlier versions
-// gave; neither matches another account's line, whose command is followed
-// by --account <name>.
+// ownsLegacyJob reports whether the account is the one a scheduled job
+// naming no account (installed before accounts) runs.
+func (a *app) ownsLegacyJob() bool {
+	saved, err := config.LoadAccounts(a.base)
+	return err == nil && saved.Schedule != "" && saved.Schedule == a.account.Name
+}
+
+// cronMarkers identify the account's spindle lines in a crontab: its own,
+// and for the account that owns them, the lines earlier versions gave
+// (tick or sync with --quiet --backup and no account). Account names allow
+// no spaces, so one account's marker never matches another's line.
 func (a *app) cronMarkers() []string {
-	args := a.scheduledArgs()
-	if slices.Equal(args, defaultScheduledArgs) {
-		return []string{" " + strings.Join(args, " "), " sync --quiet --backup"}
+	out := []string{" " + strings.Join(scheduledArgs(a.account.Name), " ")}
+	if a.ownsLegacyJob() {
+		out = append(out, " "+strings.Join(legacyScheduledArgs, " "), " sync --quiet --backup")
 	}
-	return []string{" " + strings.Join(args, " ")}
+	return out
 }
 
 // cronFilter is the grep that drops the account's spindle lines from a
@@ -64,6 +68,12 @@ func (a *app) cronFilter() string {
 	return strings.Join(parts, " ")
 }
 
+// cronInstallFix is the command that installs line, replacing the
+// account's earlier lines.
+func (a *app) cronInstallFix(line string) string {
+	return "(crontab -l 2>/dev/null | " + a.cronFilter() + "; echo " + shellQuote(line) + ") | crontab -"
+}
+
 func (a *app) requireLaunchd() (*schedule.Launchd, error) {
 	if a.goos != "darwin" {
 		line, err := a.cronLine()
@@ -72,8 +82,8 @@ func (a *app) requireLaunchd() (*schedule.Launchd, error) {
 		}
 		return nil, &cliError{
 			err:  fmt.Errorf("spindle schedule uses launchd and only works on macOS (this is %s)", a.goos),
-			fix:  "(crontab -l 2>/dev/null | " + a.cronFilter() + "; echo " + shellQuote(line) + ") | crontab -",
-			note: "the fix adds an hourly cron job instead (replacing any earlier spindle line): " + line,
+			fix:  a.cronInstallFix(line),
+			note: "the fix adds an hourly cron job instead (replacing any earlier spindle line of this account): " + line,
 			code: exitUnsupported,
 		}
 	}
@@ -84,6 +94,11 @@ func (a *app) requireLaunchd() (*schedule.Launchd, error) {
 // with a minimal PATH and environment, so the binary path is absolute and
 // the XDG variables in effect are passed on; cron reads % as a newline.
 func (a *app) cronLine() (string, error) {
+	return a.cronLineFor(a.account.Name, a.paths)
+}
+
+// cronLineFor is the crontab entry of the named account, whose paths are p.
+func (a *app) cronLineFor(account string, p config.Paths) (string, error) {
 	exe, err := a.executable()
 	if err != nil {
 		return "", err
@@ -99,8 +114,8 @@ func (a *app) cronLine() (string, error) {
 		}
 	}
 	parts = append(parts, shellQuote(program))
-	parts = append(parts, a.scheduledArgs()...)
-	parts = append(parts, ">>", shellQuote(a.paths.LogFile()), "2>&1")
+	parts = append(parts, scheduledArgs(account)...)
+	parts = append(parts, ">>", shellQuote(p.LogFile()), "2>&1")
 	return strings.ReplaceAll(strings.Join(parts, " "), "%", `\%`), nil
 }
 
@@ -126,17 +141,28 @@ func checkProgram(program string) (string, error) {
 	return abs, nil
 }
 
+// xdgEnv is the XDG variables in effect, which the job must see too.
+func xdgEnv() map[string]string {
+	env := map[string]string{}
+	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
+		if v := os.Getenv(k); v != "" {
+			env[k] = v
+		}
+	}
+	return env
+}
+
 func (a *app) scheduleInstallCmd() *cobra.Command {
 	var every time.Duration
 	var program string
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Install (or update) the launchd job that runs: spindle " + strings.Join(defaultScheduledArgs, " "),
-		Long: `Installs a per-user LaunchAgent that runs "spindle ` + strings.Join(defaultScheduledArgs, " ") + `"
-every hour and at login (so the first run starts right away). Warnings and
-failures are appended to the sync log; check them with spindle schedule
-status or spindle sync status. With --account <name> (other than default) it
-installs that account's own job, which runs spindle tick --account <name>.`,
+		Short: "Install (or update) the account's launchd job that runs: spindle tick --account <name> --quiet --backup",
+		Long: `Installs a per-user LaunchAgent that runs "spindle tick --account <name> --quiet
+--backup" for the account every hour and at login (so the first run starts
+right away). Warnings and failures are appended to the account's sync log;
+check them with spindle schedule status or spindle sync status. A job of a
+spindle before accounts that ran this account is replaced.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			l, err := a.requireLaunchd()
@@ -159,24 +185,26 @@ installs that account's own job, which runs spindle tick --account <name>.`,
 			if program, err = checkProgram(program); err != nil {
 				return err
 			}
-			env := map[string]string{}
-			for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
-				if v := os.Getenv(k); v != "" {
-					env[k] = v
-				}
-			}
 			if err := os.MkdirAll(a.paths.DataDir, 0o700); err != nil {
 				return err
 			}
-			args := a.scheduledArgs()
-			job := schedule.Job{Program: program, Args: args, Interval: every, LogPath: a.paths.LogFile(), Env: env}
+			args := scheduledArgs(a.account.Name)
+			job := schedule.Job{Program: program, Args: args, Interval: every, LogPath: a.paths.LogFile(), Env: xdgEnv()}
 			if err := l.Install(job); err != nil {
+				return err
+			}
+			replaced, err := a.removeLegacyJob()
+			if err != nil {
 				return err
 			}
 			st := l.Status()
 			if a.jsonOut {
 				return a.writeJSON(map[string]any{"account": a.account.Name, "installed": true, "program": program, "args": args,
-					"every": every.String(), "log": a.paths.LogFile(), "status": st})
+					"every": every.String(), "log": a.paths.LogFile(), "status": st, "replaced_legacy_job": replaced})
+			}
+			legacy := ""
+			if replaced {
+				legacy = "removed the job of an earlier spindle (" + schedule.Label + ")"
 			}
 			a.printFields(
 				"account", a.account.Name,
@@ -184,6 +212,7 @@ installs that account's own job, which runs spindle tick --account <name>.`,
 				"runs", program+" "+strings.Join(args, " "),
 				"every", every.String()+" and at login",
 				"log", a.paths.LogFile(),
+				"replaced", legacy,
 			)
 			fmt.Fprintf(a.stdout, "\n%s check it with: %s\n", a.color.green("The first run has started;"), a.color.command(a.withAccount("spindle sync status")))
 			return nil
@@ -194,15 +223,59 @@ installs that account's own job, which runs spindle tick --account <name>.`,
 	return cmd
 }
 
+// legacyLaunchd is the job of a spindle before accounts, when this account
+// is the one it runs; nil otherwise.
+func (a *app) legacyLaunchd() (*schedule.Launchd, error) {
+	if !a.ownsLegacyJob() || a.newLaunchd == nil {
+		return nil, nil
+	}
+	l, err := a.newLaunchd()
+	if err != nil {
+		return nil, err
+	}
+	l.Label = schedule.Label
+	return l, nil
+}
+
+// removeLegacyJob uninstalls the job of a spindle before accounts if it runs
+// this account, and reports whether there was one.
+func (a *app) removeLegacyJob() (bool, error) {
+	l, err := a.legacyLaunchd()
+	if l == nil || err != nil {
+		return false, err
+	}
+	return l.Uninstall()
+}
+
+// scheduleStatus describes the account's launchd job, or the job of a
+// spindle before accounts that runs it when it has none of its own.
+func (a *app) scheduleStatus() (st schedule.Status, legacy bool, err error) {
+	l, err := a.launchd()
+	if err != nil {
+		return st, false, err
+	}
+	st = l.Status()
+	if st.Installed || st.Loaded {
+		return st, false, nil
+	}
+	old, err := a.legacyLaunchd()
+	if old == nil || err != nil {
+		return st, false, err
+	}
+	if ost := old.Status(); ost.Installed || ost.Loaded {
+		return ost, true, nil
+	}
+	return st, false, nil
+}
+
 // checkUnattended makes sure a background sync can authenticate: the client
-// ID must come from the config file (the job does not see the shell's
+// ID must come from a config file (the job does not see the shell's
 // environment) and a login token must exist.
 func (a *app) checkUnattended() error {
 	c, _, err := a.configFile()
 	if err != nil {
 		return err
 	}
-	// The default account's client_id serves accounts without their own.
 	if c.ClientID == "" {
 		note := ""
 		if os.Getenv("SPINDLE_CLIENT_ID") != "" {
@@ -219,14 +292,14 @@ func (a *app) checkUnattended() error {
 func (a *app) scheduleUninstallCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "uninstall",
-		Short: "Stop and remove the launchd job",
+		Short: "Stop and remove the account's launchd job",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if a.goos != "darwin" {
 				return &cliError{
 					err:  fmt.Errorf("spindle schedule uses launchd, which %s does not have, so there is no job to uninstall", a.goos),
 					fix:  "crontab -l | " + a.cronFilter() + " | crontab -",
-					note: "the fix removes a spindle cron line, if you added one",
+					note: "the fix removes this account's spindle cron line, if you added one",
 					code: exitUnsupported,
 				}
 			}
@@ -238,6 +311,11 @@ func (a *app) scheduleUninstallCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			legacy, err := a.removeLegacyJob()
+			if err != nil {
+				return err
+			}
+			removed = removed || legacy
 			if a.jsonOut {
 				return a.writeJSON(map[string]any{"account": a.account.Name, "removed": removed})
 			}
@@ -254,7 +332,7 @@ func (a *app) scheduleUninstallCmd() *cobra.Command {
 func (a *app) scheduleStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Show whether the launchd job is installed and how its last run went",
+		Short: "Show whether the account's launchd job is installed and how its last run went",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if a.goos != "darwin" {
@@ -273,13 +351,12 @@ func (a *app) scheduleStatusCmd() *cobra.Command {
 				)
 				return nil
 			}
-			l, err := a.launchd()
+			st, legacy, err := a.scheduleStatus()
 			if err != nil {
 				return err
 			}
-			st := l.Status()
 			if a.jsonOut {
-				return a.writeJSON(map[string]any{"account": a.account.Name, "supported": true, "schedule": st, "log": a.paths.LogFile()})
+				return a.writeJSON(map[string]any{"account": a.account.Name, "supported": true, "schedule": st, "legacy": legacy, "log": a.paths.LogFile()})
 			}
 			plist := ""
 			if st.Installed {
@@ -293,6 +370,10 @@ func (a *app) scheduleStatusCmd() *cobra.Command {
 				"state", st.State,
 				"log", a.paths.LogFile(),
 			)
+			if legacy {
+				a.warn("this job was installed by a spindle before accounts and still logs to its old place; %s replaces it",
+					a.color.command("spindle schedule install --account "+a.account.Name))
+			}
 			if st.LastExitCode != "" && st.LastExitCode != "0" && st.LastExitCode != "(never exited)" {
 				fmt.Fprintf(a.stdout, "\n%s see the log above or run: %s\n", a.color.red("The last run failed;"), a.color.command(a.withAccount("spindle sync status")))
 			}

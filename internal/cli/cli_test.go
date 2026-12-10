@@ -29,8 +29,10 @@ import (
 )
 
 type cliEnv struct {
-	t         *testing.T
-	fake      *fakespotify.Server
+	t    *testing.T
+	fake *fakespotify.Server
+	// base is the root (shared) paths; paths the default account's.
+	base      config.Paths
 	paths     config.Paths
 	goos      string
 	home      string
@@ -53,15 +55,16 @@ func newCLI(t *testing.T) *cliEnv {
 	dir := t.TempDir()
 	t.Setenv("SPINDLE_CLIENT_ID", "")
 	t.Setenv("SPINDLE_REDIRECT_PORT", "")
-	return &cliEnv{t: t, fake: fake, paths: config.Paths{ConfigDir: filepath.Join(dir, "config"), DataDir: filepath.Join(dir, "data")},
+	t.Setenv(config.AccountEnv, "")
+	base := config.Paths{ConfigDir: filepath.Join(dir, "config"), DataDir: filepath.Join(dir, "data")}
+	return &cliEnv{t: t, fake: fake, base: base, paths: base.Account(config.DefaultAccount),
 		goos: "darwin", home: filepath.Join(dir, "home"), exe: "/opt/homebrew/Cellar/spindle/1.0.0/bin/spindle",
 		launchctl: func(args ...string) ([]byte, error) { return nil, errors.New("launchctl not faked") }}
 }
 
 func (e *cliEnv) app(out, errb *bytes.Buffer) *app {
 	return &app{
-		base:            e.paths,
-		paths:           e.paths,
+		base:            e.base,
 		stdin:           strings.NewReader(e.stdin),
 		stdout:          out,
 		stderr:          errb,
@@ -189,7 +192,7 @@ func TestConfigSetShowUnset(t *testing.T) {
 	}
 	var view configView
 	e.jsonOK(&view, "config")
-	if view.Keys[0].Key != "client_id" || view.Keys[0].Source != "file" || view.Keys[1].Value != "8765" {
+	if view.Keys[0].Key != "client_id" || view.Keys[0].Source != "shared" || view.Keys[1].Value != "8765" {
 		t.Fatalf("view = %+v", view)
 	}
 	t.Setenv("SPINDLE_CLIENT_ID", "fromenv")
@@ -210,7 +213,7 @@ func TestConfigSetShowUnset(t *testing.T) {
 	}
 	e.ok("config", "set", "redirect_port", "9000")
 	e.ok("config", "unset", "redirect_port")
-	cfg, _ := config.LoadFile(e.paths)
+	cfg, _ := config.LoadFile(e.base)
 	if cfg.RedirectPort != 0 {
 		t.Fatal("unset did not remove key")
 	}
@@ -763,10 +766,10 @@ func TestScheduleInstallStatusUninstall(t *testing.T) {
 	os.MkdirAll(filepath.Join(brew, "bin"), 0o755)
 	os.WriteFile(filepath.Join(brew, "bin", "spindle"), nil, 0o755)
 	out := e.ok("schedule", "install", "--program", filepath.Join(brew, "bin", "spindle"), "--every", "2h")
-	if !strings.Contains(out, "tick --quiet --backup") || !strings.Contains(out, "2h0m0s") {
+	if !strings.Contains(out, "tick --account default --quiet --backup") || !strings.Contains(out, "2h0m0s") {
 		t.Fatalf("install:\n%s", out)
 	}
-	plist, err := os.ReadFile(filepath.Join(e.home, "Library", "LaunchAgents", schedule.Label+".plist"))
+	plist, err := os.ReadFile(filepath.Join(e.home, "Library", "LaunchAgents", schedule.LabelFor("default")+".plist"))
 	if err != nil || !strings.Contains(string(plist), "<integer>7200</integer>") || !strings.Contains(string(plist), e.paths.LogFile()) {
 		t.Fatalf("plist: %v\n%s", err, plist)
 	}
@@ -793,8 +796,8 @@ func TestScheduleNeedsMacOS(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "") // a developer's own setting would join the cron line
 	t.Setenv("XDG_DATA_HOME", "/data dir")
 	r := e.fail("schedule", "install")
-	want := `0 * * * * XDG_DATA_HOME='/data dir' '` + filepath.Join(e.home, `50\%`, "spindle") + `' tick --quiet --backup >> ` + e.paths.LogFile() + ` 2>&1`
-	fix := `fix: (crontab -l 2>/dev/null | grep -vF -e ' tick --quiet --backup' -e ' sync --quiet --backup'; echo '0 * * * * XDG_DATA_HOME='\''/data dir'\'' '\''`
+	want := `0 * * * * XDG_DATA_HOME='/data dir' '` + filepath.Join(e.home, `50\%`, "spindle") + `' tick --account default --quiet --backup >> ` + e.paths.LogFile() + ` 2>&1`
+	fix := `fix: (crontab -l 2>/dev/null | grep -vF -e ' tick --account default --quiet --backup'; echo '0 * * * * XDG_DATA_HOME='\''/data dir'\'' '\''`
 	if r.code != exitUnsupported || !strings.Contains(r.stderr, "only works on macOS") || !strings.Contains(r.stderr, want) || !strings.Contains(r.stderr, fix) {
 		t.Fatalf("linux: %s", r.stderr)
 	}
@@ -807,7 +810,7 @@ func TestScheduleNeedsMacOS(t *testing.T) {
 		t.Fatalf("linux status = %+v", st)
 	}
 	r = e.fail("schedule", "uninstall")
-	if r.code != exitUnsupported || !strings.Contains(r.stderr, "fix: crontab -l | grep -vF -e ' tick --quiet --backup' -e ' sync --quiet --backup' | crontab -") || strings.Contains(r.stderr, "echo") {
+	if r.code != exitUnsupported || !strings.Contains(r.stderr, "fix: crontab -l | grep -vF -e ' tick --account default --quiet --backup' | crontab -") || strings.Contains(r.stderr, "echo") {
 		t.Fatalf("linux uninstall: %s", r.stderr)
 	}
 	e.exe = writeExe(t, filepath.Join(e.home, "go-build1", "exe", "spindle"))
@@ -859,10 +862,10 @@ func TestScheduleProgramResolution(t *testing.T) {
 		Args    []string `json:"args"`
 	}
 	e.jsonOK(&res, "schedule", "install")
-	if res.Program != filepath.Join(brew, "bin", "spindle") || strings.Join(res.Args, " ") != "tick --quiet --backup" {
+	if res.Program != filepath.Join(brew, "bin", "spindle") || strings.Join(res.Args, " ") != "tick --account default --quiet --backup" {
 		t.Fatalf("install = %+v", res)
 	}
-	plist, _ := os.ReadFile(filepath.Join(e.home, "Library", "LaunchAgents", schedule.Label+".plist"))
+	plist, _ := os.ReadFile(filepath.Join(e.home, "Library", "LaunchAgents", schedule.LabelFor("default")+".plist"))
 	for _, want := range []string{"<string>" + filepath.Join(brew, "bin", "spindle") + "</string>", "<key>XDG_CONFIG_HOME</key>", "<string>" + cfg + "</string>"} {
 		if !strings.Contains(string(plist), want) {
 			t.Errorf("plist missing %q:\n%s", want, plist)

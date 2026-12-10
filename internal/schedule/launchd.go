@@ -14,16 +14,13 @@ import (
 	"time"
 )
 
-// Label identifies the default account's launchd job.
+// Label identifies the launchd job spindle installed before accounts, which
+// names no account.
 const Label = "com.github.michaelyang12.spindle.sync"
 
-// LabelFor names the launchd job of an account: Label for the default
-// account (so jobs installed before accounts are still found), else Label
-// with the account name appended.
+// LabelFor names the launchd job of an account: Label with the account
+// name appended.
 func LabelFor(account string) string {
-	if account == "" || account == "default" {
-		return Label
-	}
 	return Label + "." + account
 }
 

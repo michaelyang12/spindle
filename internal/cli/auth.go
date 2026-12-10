@@ -37,8 +37,9 @@ func (a *app) authLoginCmd() *cobra.Command {
 	var port int
 	var noBrowser bool
 	cmd := &cobra.Command{
-		Use:   "login",
-		Short: "Log in through the browser (PKCE) and save the token",
+		Use:         "login",
+		Annotations: map[string]string{accountCreates: "yes"},
+		Short:       "Log in through the browser (PKCE) and save the token; logging in to a new --account creates it",
 		Long: `Opens Spotify's consent page and waits for the redirect to
 http://127.0.0.1:<port>/callback, which must be registered as a redirect URI
 in your Spotify app. The token is saved to token.json (mode 0600) and

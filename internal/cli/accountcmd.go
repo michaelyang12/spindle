@@ -18,19 +18,22 @@ import (
 func (a *app) accountCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "account",
-		Short: "List accounts (one per Spotify user) and choose the one commands use",
-		Long: `Each account has its own Spotify login, settings, database, backups, log and
-scheduled job, so two people can use spindle on one computer. The default
-account keeps its files where they always were; others live under
-accounts/<name> in the config and data directories.
+		Short: "List, choose and rename accounts (one per Spotify user)",
+		Long: `Each account has its own Spotify login, database, backups, log, plans, jobs
+and scheduled job, under accounts/<name> in the config and data directories,
+so two people can use spindle on one computer. The Spotify app's settings
+(client_id, redirect_port) are shared, in config.json at the root; an
+account's own config.json overrides them.
 
 A command uses --account <name> when given, else $` + config.AccountEnv + `, else the
-account spindle account use saved, else default. There is no create step:
-spindle auth login --account <name> creates the account. An account without
-its own client_id uses the default account's (one Spotify app serves all;
-add each person under User Management in the app's dashboard).`,
+account spindle account use saved, else the only account there is (with
+several, it asks you to choose). There is no create step: spindle auth login
+--account <name> creates the account; the first login creates default.
+
+Files from spindle versions before accounts move into accounts/default the
+first time a command runs.`,
 	}
-	cmd.AddCommand(a.accountLsCmd(), a.accountUseCmd())
+	cmd.AddCommand(optional(a.accountLsCmd()), optional(a.accountUseCmd()))
 	return cmd
 }
 
@@ -40,16 +43,18 @@ type accountInfo struct {
 	// Active marks the account this command used; Source says why.
 	Active bool   `json:"active"`
 	Source string `json:"source,omitempty"`
-	// Saved marks the account spindle account use chose.
-	Saved bool `json:"saved"`
+	// Saved marks the account spindle account use chose; Scheduled the one
+	// scheduled runs naming no account use.
+	Saved     bool `json:"saved"`
+	Scheduled bool `json:"scheduled,omitempty"`
 	// User is who the database belongs to (sync records it), else who the
 	// login is for.
 	UserID      string `json:"user_id,omitempty"`
 	DisplayName string `json:"display_name,omitempty"`
 	LoginUserID string `json:"login_user_id,omitempty"`
 	LoggedIn    bool   `json:"logged_in"`
-	// ClientID is where the client ID comes from: own, default account, or
-	// none.
+	// ClientID is where the client ID comes from: own (the account's
+	// config.json), shared (the root one), or none.
 	ClientID string `json:"client_id"`
 	Database string `json:"database,omitempty"`
 	Exists   bool   `json:"exists"`
@@ -84,7 +89,17 @@ func (a *app) accountLsCmd() *cobra.Command {
 				}
 				rows[i] = []string{in.Name, active, user, yesNo(in.LoggedIn), in.ClientID, db}
 			}
-			return printList(a, []string{"ACCOUNT", "IN USE", "USER", "LOGGED IN", "CLIENT ID", "DATABASE"}, rows, infos, len(infos), "")
+			hint := ""
+			if a.account.Name == "" && len(infos) > 1 {
+				hint = "Nothing chooses an account: pass --account <name>, or spindle account use <name>."
+			}
+			if err := printList(a, []string{"ACCOUNT", "IN USE", "USER", "LOGGED IN", "CLIENT ID", "DATABASE"}, rows, infos, len(infos), hint); err != nil {
+				return err
+			}
+			if !a.jsonOut && hint != "" {
+				fmt.Fprintln(a.stdout, a.color.dim(hint))
+			}
+			return nil
 		},
 	}
 }
@@ -96,24 +111,22 @@ func (a *app) accounts(ctx context.Context) ([]accountInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(names, a.account.Name) {
+	if a.account.Name != "" && !slices.Contains(names, a.account.Name) {
 		names = append(names, a.account.Name)
 	}
-	saved, err := config.LoadCurrent(a.base)
+	saved, err := config.LoadAccounts(a.base)
 	if err != nil {
 		return nil, err
 	}
-	if saved == "" {
-		saved = config.DefaultAccount
-	}
-	baseCfg, err := config.LoadFile(a.base)
+	shared, err := config.LoadFile(a.base)
 	if err != nil {
 		return nil, err
 	}
 	infos := make([]accountInfo, 0, len(names))
 	for _, name := range names {
 		p := a.base.Account(name)
-		in := accountInfo{Name: name, Saved: name == saved, Exists: config.AccountExists(a.base, name), ClientID: "none"}
+		in := accountInfo{Name: name, Saved: name == saved.Current, Scheduled: name == saved.Schedule,
+			Exists: config.AccountExists(a.base, name), ClientID: "none"}
 		if name == a.account.Name {
 			in.Active, in.Source = true, a.account.Source
 		}
@@ -124,8 +137,8 @@ func (a *app) accounts(ctx context.Context) ([]accountInfo, error) {
 		switch {
 		case cfg.ClientID != "":
 			in.ClientID = "own"
-		case name != config.DefaultAccount && baseCfg.ClientID != "":
-			in.ClientID = "default account"
+		case shared.ClientID != "":
+			in.ClientID = "shared"
 		}
 		if tok, err := spotify.LoadToken(p.TokenFile()); err == nil {
 			in.LoggedIn = true
@@ -176,17 +189,21 @@ func (a *app) accountUseCmd() *cobra.Command {
 		Use:   "use <name>",
 		Short: "Make commands use this account when neither --account nor " + config.AccountEnv + " names one",
 		Long: `Saves the account commands use from now on, for everyone using this computer
-login: --account and ` + config.AccountEnv + ` still override it. spindle account use
-default goes back to the default account. The account need not exist yet:
-spindle auth login creates it. Scheduled jobs keep the account they were
-installed for.`,
+login: --account and ` + config.AccountEnv + ` still override it. The account need not
+exist yet: spindle auth login creates it. Scheduled jobs keep the account they
+were installed for.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			if err := config.ValidAccountName(name); err != nil {
 				return usageError(cmd, err)
 			}
-			if err := config.SaveCurrent(a.base, name); err != nil {
+			saved, err := config.LoadAccounts(a.base)
+			if err != nil {
+				return err
+			}
+			saved.Current = name
+			if err := config.SaveAccounts(a.base, saved); err != nil {
 				return err
 			}
 			p := a.base.Account(name)
@@ -202,11 +219,7 @@ installed for.`,
 				a.warn("%s=%s overrides it in this shell", config.AccountEnv, env)
 			}
 			if !loggedIn && errors.Is(tokErr, spotify.ErrNotLoggedIn) {
-				login := "spindle auth login"
-				if name != config.DefaultAccount {
-					login += " --account " + name
-				}
-				fmt.Fprintf(a.stdout, "It has no Spotify login yet; log in with: %s\n", a.color.command(login))
+				fmt.Fprintf(a.stdout, "It has no Spotify login yet; log in with: %s\n", a.color.command("spindle auth login --account "+name))
 			}
 			return nil
 		},

@@ -92,7 +92,12 @@ func defaultApp() (*app, error) {
 	}, nil
 }
 
+// launchd is the account's launchd job.
 func (a *app) launchd() (*schedule.Launchd, error) {
+	return a.launchdFor(a.account.Name)
+}
+
+func (a *app) launchdFor(account string) (*schedule.Launchd, error) {
 	if a.newLaunchd == nil {
 		return nil, errors.New("launchd is not available")
 	}
@@ -100,7 +105,7 @@ func (a *app) launchd() (*schedule.Launchd, error) {
 	if err != nil {
 		return nil, err
 	}
-	l.Label = schedule.LabelFor(a.account.Name)
+	l.Label = schedule.LabelFor(account)
 	return l, nil
 }
 
@@ -146,6 +151,9 @@ func (a *app) run(ctx context.Context, args []string) int {
 		cmd = root
 	}
 	path := cmd.CommandPath()
+	if errors.Is(err, errQuietSkip) {
+		return 0
+	}
 	if se, ok := errors.AsType[*subcommandError](err); ok {
 		path, err = se.path, se.err
 	}
@@ -241,12 +249,12 @@ Agents: spindle help agents.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			return a.selectAccount(cmd)
+			return a.prepare(cmd)
 		},
 	}
 	root.PersistentFlags().BoolVar(&a.jsonOut, "json", false, "print JSON instead of a table")
 	root.PersistentFlags().StringVar(&a.accountFlag, "account", "",
-		"the spindle account (one per Spotify user) to use; default: $"+config.AccountEnv+", else the one spindle account use saved, else default")
+		"the spindle account (one per Spotify user) to use; default: $"+config.AccountEnv+", else the one spindle account use saved, else the only one")
 	root.AddCommand(
 		a.accountCmd(),
 		a.authCmd(),
@@ -299,17 +307,17 @@ func (a *app) config() (config.Config, error) {
 	return config.ApplyEnv(c)
 }
 
-// configFile reads the account's config.json; keys it leaves unset come
-// from the default account's (inherited names them).
+// configFile reads the shared config.json and the account's own, which
+// overrides it key by key; inherited names the keys the shared file gave.
 func (a *app) configFile() (c config.Config, inherited []string, err error) {
-	if c, err = config.LoadFile(a.paths); err != nil || a.paths == a.base {
+	shared, err := config.LoadFile(a.base)
+	if err != nil || a.account.Name == "" {
+		return shared, nil, err
+	}
+	if c, err = config.LoadFile(a.paths); err != nil {
 		return c, nil, err
 	}
-	base, err := config.LoadFile(a.base)
-	if err != nil {
-		return c, nil, err
-	}
-	c, inherited = c.Inherit(base)
+	c, inherited = c.Inherit(shared)
 	return c, inherited, nil
 }
 

@@ -2,12 +2,10 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/michaelyang12/spindle/internal/config"
 	"github.com/michaelyang12/spindle/internal/fakespotify"
 	"github.com/michaelyang12/spindle/internal/spotify"
 	"github.com/michaelyang12/spindle/internal/store"
@@ -24,20 +22,8 @@ func (e *cliEnv) meCalls() int {
 	return n
 }
 
-func (e *cliEnv) errJSON(args ...string) errorJSON {
-	e.t.Helper()
-	r := e.fail(append(args, "--json")...)
-	lines := strings.Split(strings.TrimSpace(r.stderr), "\n")
-	var ej errorJSON
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &ej); err != nil {
-		e.t.Fatalf("%v: %s", err, r.stderr)
-	}
-	return ej
-}
-
 func TestLoginRefusesAnotherUsersDatabase(t *testing.T) {
 	e := newCLI(t)
-	t.Setenv(config.AccountEnv, "")
 	e.login()
 	e.ok("sync")
 	before, _ := spotify.LoadToken(e.paths.TokenFile())
@@ -58,12 +44,12 @@ func TestLoginRefusesAnotherUsersDatabase(t *testing.T) {
 	if !strings.Contains(out, "Sam (samuser)") || !strings.Contains(out, "sam") {
 		t.Fatalf("login output:\n%s", out)
 	}
-	tok, err := spotify.LoadToken(e.paths.Account("sam").TokenFile())
+	tok, err := spotify.LoadToken(e.base.Account("sam").TokenFile())
 	if err != nil || tok.UserID != "samuser" || tok.DisplayName != "Sam" {
 		t.Fatalf("sam's token = %+v, %v", tok, err)
 	}
 	// Now the fix names the account that user already has.
-	if ej := e.errJSON("auth", "login", "--port", port); ej.Fix != "spindle auth login --account sam" {
+	if ej := e.errJSON("auth", "login", "--port", port, "--account", "default"); ej.Fix != "spindle auth login --account sam" {
 		t.Fatalf("fix = %q", ej.Fix)
 	}
 	e.ok("sync", "--account", "sam")
@@ -74,7 +60,6 @@ func TestLoginRefusesAnotherUsersDatabase(t *testing.T) {
 
 func TestSyncRefusesAnotherUsersLogin(t *testing.T) {
 	e := newCLI(t)
-	t.Setenv(config.AccountEnv, "")
 	e.login()
 	e.seedLibrary()
 	e.ok("sync")
@@ -92,7 +77,7 @@ func TestSyncRefusesAnotherUsersLogin(t *testing.T) {
 	e.login()
 	calls := e.meCalls()
 	ej := e.errJSON("sync")
-	if ej.Code != exitAuth || ej.Fix != "spindle auth login" || !strings.Contains(ej.Note, "pass --account sam") {
+	if ej.Code != exitAuth || ej.Fix != "spindle auth login --account default" || !strings.Contains(ej.Note, "pass --account sam") {
 		t.Fatalf("sync with another user's login: %+v", ej)
 	}
 	if got := e.meCalls() - calls; got != 1 {
@@ -111,7 +96,7 @@ func TestSyncRefusesAnotherUsersLogin(t *testing.T) {
 		{"op": "create", "name": "New", "tracks": []string{uri(fakespotify.TrackFriday)}},
 	}})
 	for _, args := range [][]string{{"tick"}, {"sync", "--only", "plays"}, {"plan", "check", path}, {"plan", "apply", path}, {"resolve", "Nobody - Nothing"}} {
-		if ej := e.errJSON(args...); ej.Code != exitAuth || ej.Fix != "spindle auth login" {
+		if ej := e.errJSON(args...); ej.Code != exitAuth || ej.Fix != "spindle auth login --account default" {
 			t.Fatalf("%v: %+v", args, ej)
 		}
 	}
@@ -131,7 +116,6 @@ func TestSyncRefusesAnotherUsersLogin(t *testing.T) {
 
 func TestLoginRecordedFirstSyncCostsNoMe(t *testing.T) {
 	e := newCLI(t)
-	t.Setenv(config.AccountEnv, "")
 	e.login()
 	tok, _ := spotify.LoadToken(e.paths.TokenFile())
 	tok.UserID, tok.DisplayName = fakespotify.MeID, "Spindle Tester"

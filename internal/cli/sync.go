@@ -261,8 +261,7 @@ func (a *app) syncStatusCmd() *cobra.Command {
 				unlock()
 			}
 			if a.goos == "darwin" {
-				if l, err := a.launchd(); err == nil {
-					st := l.Status()
+				if st, _, err := a.scheduleStatus(); err == nil {
 					out.Schedule = &st
 				}
 			}

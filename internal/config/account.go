@@ -14,8 +14,8 @@ import (
 	"github.com/michaelyang12/spindle/internal/fsutil"
 )
 
-// DefaultAccount is the account whose files live directly in the config and
-// data directories, where they were before spindle had accounts.
+// DefaultAccount is the name of the first account: a first login creates
+// it, and the files of spindle versions before accounts move into it.
 const DefaultAccount = "default"
 
 // AccountEnv selects the account when --account is not given.
@@ -26,7 +26,9 @@ const (
 	FromFlag     = "flag"     // --account
 	FromEnv      = "env"      // SPINDLE_ACCOUNT
 	FromSaved    = "saved"    // spindle account use
-	FromFallback = "fallback" // nothing chose one: the default account
+	FromSchedule = "schedule" // a scheduled run naming no account
+	FromOnly     = "only"     // the one account there is
+	FromFallback = "fallback" // no account yet: the first login creates default
 )
 
 // Selection is the account a command works on and why.
@@ -36,8 +38,10 @@ type Selection struct {
 }
 
 // Explicit reports whether something chose the account, so commands meant
-// to be repeated (fixes, scheduled runs) must name it to reach the same one.
-func (s Selection) Explicit() bool { return s.Source != FromFallback && s.Source != "" }
+// to be repeated (fixes) must name it to reach the same one.
+func (s Selection) Explicit() bool {
+	return s.Source == FromFlag || s.Source == FromEnv || s.Source == FromSaved || s.Source == FromSchedule
+}
 
 var accountName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
@@ -50,93 +54,120 @@ func ValidAccountName(name string) error {
 	return fmt.Errorf("account name %q must be 1 to 32 lowercase letters, digits, - or _, starting with a letter or digit", name)
 }
 
-// Account returns the paths of the named account, with p the default
-// account's paths. Other accounts live in accounts/<name> under both.
+// Account returns the paths of the named account, with p the root paths:
+// every account lives in accounts/<name> under both directories.
 func (p Paths) Account(name string) Paths {
-	if name == DefaultAccount || name == "" {
-		return p
-	}
 	return Paths{
 		ConfigDir: filepath.Join(p.ConfigDir, "accounts", name),
 		DataDir:   filepath.Join(p.DataDir, "accounts", name),
 	}
 }
 
-// CurrentFile records the account spindle account use chose. It lives in the
-// default account's config directory.
-func (p Paths) CurrentFile() string { return filepath.Join(p.ConfigDir, "account.json") }
+// AccountsFile records the account spindle account use chose, and the one
+// scheduled runs that name no account use. It lives in the root config
+// directory.
+func (p Paths) AccountsFile() string { return filepath.Join(p.ConfigDir, "account.json") }
 
-type current struct {
-	Account string `json:"account"`
+// Accounts is account.json.
+type Accounts struct {
+	// Current is the account spindle account use saved.
+	Current string `json:"account,omitempty"`
+	// Schedule is the account a quiet sync or tick that names no account
+	// uses: jobs installed before accounts existed run that way. Moving the
+	// old layout sets it.
+	Schedule string `json:"schedule_account,omitempty"`
 }
 
-// LoadCurrent reads the saved account, or "" when none is saved.
-func LoadCurrent(base Paths) (string, error) {
-	data, err := os.ReadFile(base.CurrentFile())
+// LoadAccounts reads account.json; a missing file is empty.
+func LoadAccounts(base Paths) (Accounts, error) {
+	var a Accounts
+	data, err := os.ReadFile(base.AccountsFile())
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
+		return a, nil
 	}
 	if err != nil {
-		return "", err
+		return a, err
 	}
-	var c current
-	if err := json.Unmarshal(data, &c); err != nil {
-		return "", fmt.Errorf("reading %s: %w", base.CurrentFile(), err)
+	if err := json.Unmarshal(data, &a); err != nil {
+		return a, fmt.Errorf("reading %s: %w", base.AccountsFile(), err)
 	}
-	if c.Account == "" {
-		return "", nil
+	for _, n := range []string{a.Current, a.Schedule} {
+		if n != "" {
+			if err := ValidAccountName(n); err != nil {
+				return a, fmt.Errorf("%s: %w", base.AccountsFile(), err)
+			}
+		}
 	}
-	if err := ValidAccountName(c.Account); err != nil {
-		return "", fmt.Errorf("%s: %w", base.CurrentFile(), err)
-	}
-	return c.Account, nil
+	return a, nil
 }
 
-// SaveCurrent saves the account commands use when neither --account nor
-// SPINDLE_ACCOUNT names one. Saving the default account removes the file.
-func SaveCurrent(base Paths, name string) error {
-	if name == DefaultAccount {
-		err := os.Remove(base.CurrentFile())
+// SaveAccounts writes account.json, or removes it when a is empty.
+func SaveAccounts(base Paths, a Accounts) error {
+	if a == (Accounts{}) {
+		err := os.Remove(base.AccountsFile())
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	data, err := json.MarshalIndent(current{Account: name}, "", "  ")
+	data, err := json.MarshalIndent(a, "", "  ")
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(base.CurrentFile(), append(data, '\n'), 0o600)
+	return fsutil.WriteFileAtomic(base.AccountsFile(), append(data, '\n'), 0o600)
 }
 
-// SelectAccount picks the account: flag (when set), then env, then the
-// saved account (unless useSaved is false), then the default account.
-func SelectAccount(base Paths, flag string, flagSet bool, env string, useSaved bool) (Selection, error) {
+// AmbiguousAccountError means several accounts exist and nothing chose one.
+type AmbiguousAccountError struct {
+	Names []string
+}
+
+func (e *AmbiguousAccountError) Error() string {
+	return fmt.Sprintf("%d accounts exist (%s) and nothing chose one", len(e.Names), strings.Join(e.Names, ", "))
+}
+
+// SelectAccount picks the account: the flag (when set), then env, then for
+// a scheduled run (quiet) the schedule account, else the saved account;
+// then the only account there is, or default when there is none. With
+// several accounts and nothing choosing it returns *AmbiguousAccountError.
+func SelectAccount(base Paths, flag string, flagSet bool, env string, quiet bool) (Selection, error) {
 	pick := func(name, source string) (Selection, error) {
 		if err := ValidAccountName(name); err != nil {
 			return Selection{}, err
 		}
 		return Selection{Name: name, Source: source}, nil
 	}
-	switch {
-	case flagSet:
+	if flagSet {
 		return pick(flag, FromFlag)
-	case strings.TrimSpace(env) != "":
-		return pick(strings.TrimSpace(env), FromEnv)
-	case useSaved:
-		saved, err := LoadCurrent(base)
-		if err != nil {
-			return Selection{}, err
-		}
-		if saved != "" {
-			return Selection{Name: saved, Source: FromSaved}, nil
-		}
 	}
-	return Selection{Name: DefaultAccount, Source: FromFallback}, nil
+	if env = strings.TrimSpace(env); env != "" {
+		return pick(env, FromEnv)
+	}
+	saved, err := LoadAccounts(base)
+	if err != nil {
+		return Selection{}, err
+	}
+	switch {
+	case quiet && saved.Schedule != "":
+		return Selection{Name: saved.Schedule, Source: FromSchedule}, nil
+	case !quiet && saved.Current != "":
+		return Selection{Name: saved.Current, Source: FromSaved}, nil
+	}
+	names, err := ListAccounts(base)
+	if err != nil {
+		return Selection{}, err
+	}
+	switch len(names) {
+	case 0:
+		return Selection{Name: DefaultAccount, Source: FromFallback}, nil
+	case 1:
+		return Selection{Name: names[0], Source: FromOnly}, nil
+	}
+	return Selection{}, &AmbiguousAccountError{Names: names}
 }
 
-// ListAccounts returns the default account, then every other account that
-// has a config or data folder, by name.
+// ListAccounts returns every account that has a config or data folder, by
+// name.
 func ListAccounts(base Paths) ([]string, error) {
 	var names []string
 	for _, dir := range []string{base.ConfigDir, base.DataDir} {
@@ -148,21 +179,17 @@ func ListAccounts(base Paths) ([]string, error) {
 			return nil, err
 		}
 		for _, e := range entries {
-			if e.IsDir() && ValidAccountName(e.Name()) == nil && e.Name() != DefaultAccount && !slices.Contains(names, e.Name()) {
+			if e.IsDir() && ValidAccountName(e.Name()) == nil && !slices.Contains(names, e.Name()) {
 				names = append(names, e.Name())
 			}
 		}
 	}
 	slices.Sort(names)
-	return append([]string{DefaultAccount}, names...), nil
+	return names, nil
 }
 
 // AccountExists reports whether the account has a config or data folder.
-// The default account always exists.
 func AccountExists(base Paths, name string) bool {
-	if name == DefaultAccount {
-		return true
-	}
 	p := base.Account(name)
 	for _, dir := range []string{p.ConfigDir, p.DataDir} {
 		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {

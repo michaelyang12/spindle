@@ -488,6 +488,8 @@ type cliError struct {
 	fix  string
 	note string
 	code int
+	// candidates are what the fix's <placeholder> may be.
+	candidates []store.Candidate
 }
 
 func (e *cliError) Error() string { return e.err.Error() }
@@ -585,7 +587,7 @@ func explain(err error, cmdPath string) errorJSON {
 	case errors.As(err, &be):
 		out.Error, out.Problems, out.Fix, out.Note, out.Code = be.msg, be.problems, be.fix, be.note, be.code
 	case errors.As(err, &ce):
-		out.Fix, out.Note = ce.fix, ce.note
+		out.Fix, out.Note, out.Candidates = ce.fix, ce.note, ce.candidates
 		if ce.code != 0 {
 			out.Code = ce.code
 		}
