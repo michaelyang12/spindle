@@ -340,6 +340,9 @@ func (a *app) spotifyClient(ctx context.Context) (*spotify.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := a.checkIdentity(ctx, client); err != nil {
+		return nil, err
+	}
 	return client, nil
 }
 

@@ -21,12 +21,16 @@ func (a *app) authCmd() *cobra.Command {
 }
 
 type authStatus struct {
+	Account       string    `json:"account"`
 	UserID        string    `json:"user_id"`
 	DisplayName   string    `json:"display_name"`
 	Scopes        []string  `json:"scopes"`
 	MissingScopes []string  `json:"missing_scopes,omitempty"`
 	ExpiresAt     time.Time `json:"expires_at"`
 	TokenFile     string    `json:"token_file"`
+	// DatabaseUserID is set when the account's database holds another
+	// user's library: commands that call Spotify refuse until fixed.
+	DatabaseUserID string `json:"database_user_id,omitempty"`
 }
 
 func (a *app) authLoginCmd() *cobra.Command {
@@ -67,10 +71,24 @@ refreshed automatically.`,
 				return withFix(err, "spindle auth login",
 					fmt.Sprintf("%s must be a redirect URI of your Spotify app (exactly, with 127.0.0.1)", spotify.RedirectURI(port)))
 			}
+			// Whose login it is decides whether it may join this account's
+			// database. If Spotify does not say, it is saved unchecked: every
+			// command that calls Spotify with the database checks it first.
+			me, meErr := a.loginUser(cmd.Context(), tok)
+			if meErr == nil {
+				if err := a.checkLoginOwner(cmd.Context(), me); err != nil {
+					return err
+				}
+				tok.UserID, tok.DisplayName = me.ID, me.DisplayName
+			}
 			if err := spotify.StoreToken(cmd.Context(), a.paths.TokenFile(), tok); err != nil {
 				return err
 			}
-			if err := a.printAuthStatus(cmd.Context(), "Logged in"); err != nil {
+			err = meErr
+			if err == nil {
+				err = a.printAuthStatus(cmd.Context(), "Logged in", me)
+			}
+			if err != nil {
 				// The token is saved; checking it is advisory.
 				e := explain(err, "spindle auth login")
 				fmt.Fprintf(a.stderr, "%s logged in, but checking the account failed: %s\n", a.errColor.yellow("warning:"), e.Error)
@@ -95,25 +113,34 @@ func (a *app) authStatusCmd() *cobra.Command {
 		Short: "Show who is logged in and which scopes were granted",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.printAuthStatus(cmd.Context(), "")
+			return a.printAuthStatus(cmd.Context(), "", nil)
 		},
 	}
 }
 
-func (a *app) printAuthStatus(ctx context.Context, banner string) error {
-	client, err := a.loginClient()
-	if err != nil {
-		return err
-	}
-	me, err := client.Me(ctx)
-	if err != nil {
-		return err
+// printAuthStatus shows the saved login; me is its user, asked for when nil.
+func (a *app) printAuthStatus(ctx context.Context, banner string, me *spotify.User) error {
+	if me == nil {
+		client, err := a.loginClient()
+		if err != nil {
+			return err
+		}
+		if me, err = client.Me(ctx); err != nil {
+			return err
+		}
 	}
 	tok, err := spotify.LoadToken(a.paths.TokenFile())
 	if err != nil {
 		return err
 	}
+	if tok.UserID == "" && me.ID != "" {
+		if err := spotify.RecordUser(ctx, a.paths.TokenFile(), me); err != nil {
+			return err
+		}
+	}
+	owner, ownerName, _ := dbOwner(ctx, a.paths.DBFile())
 	st := authStatus{
+		Account:     a.account.Name,
 		UserID:      me.ID,
 		DisplayName: me.DisplayName,
 		Scopes:      strings.Fields(tok.Scope),
@@ -125,6 +152,9 @@ func (a *app) printAuthStatus(ctx context.Context, banner string) error {
 			st.MissingScopes = append(st.MissingScopes, s)
 		}
 	}
+	if owner != "" && owner != me.ID {
+		st.DatabaseUserID = owner
+	}
 	if a.jsonOut {
 		return a.writeJSON(st)
 	}
@@ -132,6 +162,7 @@ func (a *app) printAuthStatus(ctx context.Context, banner string) error {
 		fmt.Fprintln(a.stdout, a.color.green(banner))
 	}
 	a.printFields(
+		"account", st.Account,
 		"user", a.color.bold(st.DisplayName)+" "+a.color.dim("("+st.UserID+")"),
 		"scopes", strings.Join(st.Scopes, " "),
 		"missing", a.color.red(strings.Join(st.MissingScopes, " ")),
@@ -139,7 +170,11 @@ func (a *app) printAuthStatus(ctx context.Context, banner string) error {
 		"token", st.TokenFile,
 	)
 	if len(st.MissingScopes) > 0 {
-		a.warn("some scopes are missing; fix: %s", a.color.command("spindle auth login"))
+		a.warn("some scopes are missing; fix: %s", a.color.command(a.withAccount("spindle auth login")))
+	}
+	if st.DatabaseUserID != "" {
+		a.warn("this account's database holds the library of %s, not this login's; commands that call Spotify refuse until you log in as them (%s)",
+			userText(spotify.User{ID: owner, DisplayName: ownerName}), a.color.command(a.withAccount("spindle auth login")))
 	}
 	return nil
 }

@@ -126,9 +126,9 @@ func StoreToken(ctx context.Context, path string, t *Token) error {
 	return SaveToken(path, t)
 }
 
-// RecordUser notes in the saved login whose it is, under the token lock.
-// It does nothing when the login changed to another refresh token meanwhile.
-func RecordUser(ctx context.Context, path string, refreshToken string, u *User) error {
+// RecordUser notes in the saved login whose it is, under the token lock,
+// unless the file already names a user (a newer login records its own).
+func RecordUser(ctx context.Context, path string, u *User) error {
 	unlock, err := lockToken(ctx, path)
 	if err != nil {
 		return err
@@ -138,7 +138,7 @@ func RecordUser(ctx context.Context, path string, refreshToken string, u *User) 
 	if err != nil {
 		return err
 	}
-	if t.RefreshToken != refreshToken {
+	if t.UserID != "" {
 		return nil
 	}
 	t.UserID, t.DisplayName = u.ID, u.DisplayName

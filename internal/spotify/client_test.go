@@ -213,13 +213,10 @@ func TestTokenUserSurvivesRefresh(t *testing.T) {
 	if err := spotify.SaveToken(h.store.Path, tok); err != nil {
 		t.Fatal(err)
 	}
-	if err := spotify.RecordUser(ctx, h.store.Path, "another-login", &spotify.User{ID: "x"}); err != nil {
+	if err := spotify.RecordUser(ctx, h.store.Path, &spotify.User{ID: "u1", DisplayName: "Una"}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := spotify.LoadToken(h.store.Path); got.UserID != "" {
-		t.Fatalf("recorded a user for a replaced login: %+v", got)
-	}
-	if err := spotify.RecordUser(ctx, h.store.Path, "refresh-0", &spotify.User{ID: "u1", DisplayName: "Una"}); err != nil {
+	if err := spotify.RecordUser(ctx, h.store.Path, &spotify.User{ID: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.client.Me(ctx); err != nil {
