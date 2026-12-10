@@ -202,7 +202,11 @@ installed for.`,
 				a.warn("%s=%s overrides it in this shell", config.AccountEnv, env)
 			}
 			if !loggedIn && errors.Is(tokErr, spotify.ErrNotLoggedIn) {
-				fmt.Fprintf(a.stdout, "It has no Spotify login yet; log in with: %s\n", a.color.command("spindle auth login --account "+name))
+				login := "spindle auth login"
+				if name != config.DefaultAccount {
+					login += " --account " + name
+				}
+				fmt.Fprintf(a.stdout, "It has no Spotify login yet; log in with: %s\n", a.color.command(login))
 			}
 			return nil
 		},
