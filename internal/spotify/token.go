@@ -25,6 +25,11 @@ type Token struct {
 	TokenType    string    `json:"token_type"`
 	Scope        string    `json:"scope"`
 	ExpiresAt    time.Time `json:"expires_at"`
+	// UserID and DisplayName record whose login this is (GET /me at login,
+	// or the first time spindle needs it), so checking that a login matches
+	// a database costs no request.
+	UserID      string `json:"user_id,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
 }
 
 // Fresh reports whether the access token is usable for at least another minute.
@@ -121,6 +126,25 @@ func StoreToken(ctx context.Context, path string, t *Token) error {
 	return SaveToken(path, t)
 }
 
+// RecordUser notes in the saved login whose it is, under the token lock.
+// It does nothing when the login changed to another refresh token meanwhile.
+func RecordUser(ctx context.Context, path string, refreshToken string, u *User) error {
+	unlock, err := lockToken(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	t, err := LoadToken(path)
+	if err != nil {
+		return err
+	}
+	if t.RefreshToken != refreshToken {
+		return nil
+	}
+	t.UserID, t.DisplayName = u.ID, u.DisplayName
+	return SaveToken(path, t)
+}
+
 // RemoveToken deletes the saved login under the token lock. It reports
 // whether a token existed.
 func RemoveToken(ctx context.Context, path string) (bool, error) {
@@ -163,6 +187,7 @@ func (s *TokenStore) refresh(ctx context.Context, stale string) (*Token, error) 
 	if nt.Scope == "" {
 		nt.Scope = t.Scope
 	}
+	nt.UserID, nt.DisplayName = t.UserID, t.DisplayName
 	if err := SaveToken(s.Path, nt); err != nil {
 		return nil, fmt.Errorf("saving refreshed token: %w", err)
 	}

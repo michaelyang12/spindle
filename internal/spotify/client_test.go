@@ -206,6 +206,31 @@ func TestExpiredTokenRefreshesBeforeRequest(t *testing.T) {
 	}
 }
 
+func TestTokenUserSurvivesRefresh(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	tok := &spotify.Token{AccessToken: "old", RefreshToken: "refresh-0", ExpiresAt: time.Now().Add(-time.Minute)}
+	if err := spotify.SaveToken(h.store.Path, tok); err != nil {
+		t.Fatal(err)
+	}
+	if err := spotify.RecordUser(ctx, h.store.Path, "another-login", &spotify.User{ID: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := spotify.LoadToken(h.store.Path); got.UserID != "" {
+		t.Fatalf("recorded a user for a replaced login: %+v", got)
+	}
+	if err := spotify.RecordUser(ctx, h.store.Path, "refresh-0", &spotify.User{ID: "u1", DisplayName: "Una"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.client.Me(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := spotify.LoadToken(h.store.Path)
+	if err != nil || h.fake.Refreshes != 1 || got.AccessToken == "old" || got.UserID != "u1" || got.DisplayName != "Una" {
+		t.Fatalf("after refresh: %+v, %v (refreshes %d)", got, err, h.fake.Refreshes)
+	}
+}
+
 func TestConcurrentStoresRefreshOnce(t *testing.T) {
 	h := newHarness(t)
 	tok := &spotify.Token{AccessToken: "old", RefreshToken: "refresh-0", ExpiresAt: time.Now().Add(-time.Minute)}
