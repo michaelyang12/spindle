@@ -16,8 +16,10 @@ spindle is one static binary with no C dependencies; the GitHub release
 also has plain archives for macOS and Linux (amd64 and arm64). The binary
 is not notarized, so the cask removes the macOS quarantine flag on install.
 
-To uninstall, stop the hourly job first (`spindle schedule uninstall`; on
-Linux it prints the crontab command that removes the cron line), then
+To uninstall, stop the hourly job first (`spindle schedule uninstall`, and
+`spindle schedule uninstall --account <name>` for each other
+[account](#several-people-on-one-computer); on Linux it prints the crontab
+command that removes the cron line), then
 `brew uninstall --cask spindle`; `brew uninstall --zap --cask spindle` also
 deletes the config, token and database.
 
@@ -70,6 +72,37 @@ Spotify Premium.
    The job runs `sync` first thing, then due jobs, writes only timestamped
    warnings, errors and job changes to `sync.log` (rotated at 1 MB), and
    makes one database backup a day, even when the Spotify login has expired.
+
+## Several people on one computer
+
+Each Spotify user gets their own spindle account: login, settings,
+database, backups, log and hourly job. The setup above is the `default`
+account, and its files stay where they are. To add someone (a partner, say):
+
+1. In the Spotify app's dashboard, add them under User Management
+   (development-mode apps only serve listed users).
+2. They log in to a new account, named as you like (lowercase letters,
+   digits, `-` and `_`); this creates it:
+
+   ```sh
+   spindle auth login --account sam
+   spindle sync --account sam
+   spindle schedule install --account sam
+   ```
+
+The new account uses the default account's client ID, so there is nothing to
+configure; `spindle config set client_id <id> --account sam` gives it its own.
+
+Every command takes `--account <name>`. Without it, spindle uses
+`SPINDLE_ACCOUNT` when set, else the account saved by
+`spindle account use <name>`, else `default`. `spindle account ls` lists the
+accounts, who each belongs to, and which one commands use and why.
+Scheduled jobs always run the account they were installed for.
+
+A database belongs to one Spotify user. spindle refuses to log an account in
+as someone else once its database holds a library, and every command that
+calls Spotify checks the login against the database first (exit 4, with the
+account that user has, if any).
 
 ## Using with Claude
 
@@ -398,7 +431,7 @@ refused batch or plan (each with `where`, `error` and its own `fix`).
 | 1 | any other error |
 | 2 | usage: bad arguments or flags, an invalid plan or batch |
 | 3 | not found, or a name matched more than one thing, or no database yet (`spindle sync`) |
-| 4 | configuration or login needed, or the account is not allowed |
+| 4 | configuration or login needed, the account is not allowed, or the login is for another Spotify user than the account's database |
 | 69 | not available on this platform (`schedule install` on Linux) |
 | 75 | try again later: Spotify asked spindle to back off (the error says until when), another sync or apply is running, or `plan check` found Spotify still showing a playlist as it was before the last apply |
 
@@ -426,7 +459,11 @@ changed, plan check and apply read many playlists from the playlist list
 | Daily backups (last 7) | `~/.local/share/spindle/backups/` |
 | Scheduled sync log | `~/.local/share/spindle/sync.log` |
 | launchd job | `~/Library/LaunchAgents/com.github.michaelyang12.spindle.sync.plist` |
+| Account chosen by `spindle account use` | `~/.config/spindle/account.json` |
 
+These are the `default` account's. Another account keeps the same files under
+`~/.config/spindle/accounts/<name>/` and `~/.local/share/spindle/accounts/<name>/`,
+and its launchd job is `com.github.michaelyang12.spindle.sync.<name>`.
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` move these when set.
 
 ## Development

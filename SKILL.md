@@ -10,14 +10,16 @@ rules, and playbooks for setting up, describing their taste, building and
 reorganising playlists, scheduled jobs, undoing, tagging tracks and
 discovering music.
 
-Start with `spindle sync status` and `spindle profile`. Write flags after
-the command (`spindle profile --json`).
+Start with `spindle account ls`, `spindle sync status` and
+`spindle profile`. Write flags after the command (`spindle profile --json`).
+When more than one account exists (one per Spotify user), ask whose library
+you are working on and pass `--account <name>` on every command.
 
 Never without the user's OK: `spindle plan apply` (only after they have seen
 the `spindle plan check` diff), `spindle playlist manage`, `spindle vocab add`,
 `vocab rename` or `vocab rm`, `spindle job enable`, `job run` or `job rm`,
-`spindle tick`, anything with `--force`, and `spindle auth`, `spindle config`
-or `spindle schedule` changes. On exit 4 or 75, tell the
+`spindle tick`, anything with `--force`, and `spindle auth`, `spindle config`,
+`spindle schedule` or `spindle account use` changes. On exit 4 or 75, tell the
 user what the error says rather than running its fix.
 
 If `spindle` is not installed, tell the user:

@@ -23,17 +23,27 @@ this file.
   (`config`), or installs the hourly job (`schedule`). Only the user can run
   `spindle auth login` and add keys; tell them the command (in Claude Code
   they can type `! spindle auth login`).
+- `spindle account use`: it changes the account every later command uses,
+  for everyone on this computer login. Pass `--account` instead.
 
 Never edit spindle's database or config files directly.
 
 ## Ground rules
 
-- Start a session with `spindle sync status` (is the data fresh?) and
-  `spindle profile` (the user's taste in markdown, including their recent
-  notes under "Your notes"). Run `spindle sync` if the last sync is more than a day old and the
+- Start a session with `spindle account ls`, `spindle sync status` (is the
+  data fresh?) and `spindle profile` (the user's taste in markdown,
+  including their recent notes under "Your notes"). Run `spindle sync` if the last sync is more than a day old and the
   user wants current data. The first sync of a large library can take
   several minutes: run it in the background or with a long timeout, or ask
   the user to run it.
+- Accounts: each Spotify user has their own spindle account (login,
+  database, judgments, playlists, scheduled job). When `spindle account ls`
+  lists more than one, ask whose library you are working on unless the
+  user said, and pass `--account <name>` on every command, including the
+  `default` one: your shell does not keep `SPINDLE_ACCOUNT` between calls,
+  and the saved account (`account use`) can change under you. Fixes in
+  errors already name the account. Never move tags, notes or plans from one
+  account to another without the user's OK.
 - Write the command first and its flags after it:
   `spindle plan check plans/x.json --json`. spindle refuses flags placed
   before the command name.
@@ -52,7 +62,9 @@ Never edit spindle's database or config files directly.
   user and ask.
 - Exit codes: 1 error; 2 usage (bad arguments, an invalid plan or batch);
   3 not found or ambiguous, or no database yet (`spindle sync`); 4 login or
-  configuration needed, or the account is not allowed (the note says which);
+  configuration needed, the account is not allowed, or the login is for
+  another Spotify user than the account's library (the note says which, and
+  which account that user has);
   69 unsupported on this platform; 75 try again later: Spotify asked spindle
   to back off (the error says until when; a rate limit pauses every Spotify
   command, a used-up quota only what uses that quota bucket: playlists,
@@ -66,8 +78,8 @@ Never edit spindle's database or config files directly.
   anything that calls Spotify, and put many changes in one plan: apply
   reads and sends them in batches. Avoid `sync --full`, which re-reads
   every playlist. These are local and
-  free: `profile`, `show`, `find`, `top`, `tag ls`, `sql`, `schema`,
-  `vocab`, `playlist ls`, `plan log`, `audit`, `job status`. These call
+  free: `account ls`, `profile`, `show`, `find`, `top`, `tag ls`, `sql`,
+  `schema`, `vocab`, `playlist ls`, `plan log`, `audit`, `job status`. These call
   Spotify: `sync`, `tick`, `auth status`, `resolve` (for tracks not in the
   library), `plan check`, `plan apply`, `undo`, `job add`, `job run`.
 - Judgments (tags and notes) are append-only history. Give every tag change
@@ -136,6 +148,25 @@ Its matches carry `artists` and `album` in the same shape as `find`.
      uninstall` exits 69 too, with a `fix` that removes the line.
 
    A stale sync with the job installed usually means an expired login.
+
+## Playbook: add another person
+
+Two people on one computer login each get an account; the existing setup is
+the `default` account and stays as it is.
+
+1. The app owner adds the new person (name and Spotify email) under User
+   Management in the Spotify app's dashboard: development-mode apps serve
+   only listed users. The new account uses the default account's client ID
+   unless it sets its own (`spindle config set client_id <id> --account <name>`).
+2. Pick a short lowercase name and have that person run
+   `spindle auth login --account <name>` while logged in to Spotify as
+   themselves in the browser (it creates the account). spindle refuses a
+   login for a user whose library another account's database already holds.
+3. `spindle sync --account <name>` (see the ground rules on time), then
+   offer their own hourly job: `spindle schedule install --account <name>`
+   (on Linux, its `fix` adds a crontab line for that account only).
+4. `spindle account ls` shows each account, who it belongs to and where its
+   client ID comes from.
 
 ## Playbook: describe their taste
 
