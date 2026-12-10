@@ -33,7 +33,7 @@ several, it asks you to choose). There is no create step: spindle auth login
 Files from spindle versions before accounts move into accounts/default the
 first time a command runs.`,
 	}
-	cmd.AddCommand(optional(a.accountLsCmd()), optional(a.accountUseCmd()))
+	cmd.AddCommand(optional(a.accountLsCmd()), optional(a.accountUseCmd()), optional(a.accountRenameCmd()))
 	return cmd
 }
 
