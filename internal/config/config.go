@@ -101,6 +101,26 @@ func Load(p Paths) (Config, error) {
 	if err != nil {
 		return c, err
 	}
+	return ApplyEnv(c)
+}
+
+// Inherit fills the keys c leaves unset from base (the default account's
+// file), and returns the names of the keys it filled.
+func (c Config) Inherit(base Config) (Config, []string) {
+	var filled []string
+	if c.ClientID == "" && base.ClientID != "" {
+		c.ClientID = base.ClientID
+		filled = append(filled, "client_id")
+	}
+	if c.RedirectPort == 0 && base.RedirectPort != 0 {
+		c.RedirectPort = base.RedirectPort
+		filled = append(filled, "redirect_port")
+	}
+	return c, filled
+}
+
+// ApplyEnv applies SPINDLE_* environment overrides to c.
+func ApplyEnv(c Config) (Config, error) {
 	for _, k := range Keys {
 		if v, ok := os.LookupEnv(k.Env); ok && v != "" {
 			if err := c.Set(k.Name, v); err != nil {
