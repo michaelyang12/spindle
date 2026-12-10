@@ -179,7 +179,7 @@ it is enabled again. - reads stdin.
 			if err != nil {
 				return jobError(err)
 			}
-			api, err := a.spotifyClient()
+			api, err := a.spotifyClient(ctx)
 			if err != nil {
 				return err
 			}
@@ -377,7 +377,7 @@ A run over the job's limits applies nothing and writes the plan to review;
 			if err != nil {
 				return err
 			}
-			api, err := a.spotifyClient()
+			api, err := a.spotifyClient(ctx)
 			if err != nil {
 				return err
 			}

@@ -51,7 +51,7 @@ func (a *app) syncLocked(cmd *cobra.Command, steps []string, o syncOptions) (*sy
 	ctx := cmd.Context()
 	run := &syncRun{out: map[string]any{"steps": []syncer.StepResult{}}}
 	var err error
-	run.client, run.clientErr = a.spotifyClient()
+	run.client, run.clientErr = a.spotifyClient(ctx)
 	if run.clientErr != nil {
 		run.client = nil
 		if run.db, err = a.existingDB(); err != nil {

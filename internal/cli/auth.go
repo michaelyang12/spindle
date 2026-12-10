@@ -101,7 +101,7 @@ func (a *app) authStatusCmd() *cobra.Command {
 }
 
 func (a *app) printAuthStatus(ctx context.Context, banner string) error {
-	client, err := a.spotifyClient()
+	client, err := a.loginClient()
 	if err != nil {
 		return err
 	}

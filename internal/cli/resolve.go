@@ -70,7 +70,7 @@ recorded (override with --force), and records one when it is rate-limited.`,
 			if len(queries) == 0 {
 				return usageError(cmd, errors.New("no queries given (stdin was empty)"))
 			}
-			client, err := a.spotifyClient()
+			client, err := a.spotifyClient(ctx)
 			if err != nil {
 				return err
 			}

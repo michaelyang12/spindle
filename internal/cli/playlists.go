@@ -347,7 +347,7 @@ is changed. The check is recorded; plan apply runs exactly what it showed.
 			if err := spotifyGate(ctx, db, force, "spindle plan check --force "+store.ShellQuote(args[0]), spotify.BucketPlaylists); err != nil {
 				return err
 			}
-			api, err := a.spotifyClient()
+			api, err := a.spotifyClient(ctx)
 			if err != nil {
 				return err
 			}
@@ -488,7 +488,7 @@ was not made; otherwise you get a duplicate to delete).`,
 			if err := spotifyGate(ctx, db, force, "spindle plan apply --force "+store.ShellQuote(file), planBuckets(p)...); err != nil {
 				return err
 			}
-			api, err := a.spotifyClient()
+			api, err := a.spotifyClient(ctx)
 			if err != nil {
 				return err
 			}
@@ -649,7 +649,7 @@ to your library first.`,
 			if err := spotifyGate(ctx, db, force, retry, spotify.BucketPlaylists); err != nil {
 				return err
 			}
-			api, err := a.spotifyClient()
+			api, err := a.spotifyClient(ctx)
 			if err != nil {
 				return err
 			}

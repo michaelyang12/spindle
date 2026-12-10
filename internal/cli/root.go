@@ -29,7 +29,15 @@ var version = "dev"
 
 // app carries what every command needs. Tests build one with fake endpoints.
 type app struct {
-	paths  config.Paths
+	// base holds the default account's paths; paths those of the account
+	// the command works on, set once flags are parsed.
+	base        config.Paths
+	paths       config.Paths
+	account     config.Selection
+	accountFlag string
+	// identity is set once the login was checked against the database.
+	identity bool
+
 	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
@@ -70,6 +78,7 @@ func defaultApp() (*app, error) {
 		return nil, err
 	}
 	return &app{
+		base:        paths,
 		paths:       paths,
 		stdout:      os.Stdout,
 		stderr:      os.Stderr,
@@ -226,9 +235,15 @@ Agents: spindle help agents.`,
 		Version:       versionString(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			return a.selectAccount(cmd)
+		},
 	}
 	root.PersistentFlags().BoolVar(&a.jsonOut, "json", false, "print JSON instead of a table")
+	root.PersistentFlags().StringVar(&a.accountFlag, "account", "",
+		"the spindle account (one per Spotify user) to use; default: $"+config.AccountEnv+", else the one spindle account use saved, else default")
 	root.AddCommand(
+		a.accountCmd(),
 		a.authCmd(),
 		a.configCmd(),
 		a.syncCmd(),
@@ -272,7 +287,25 @@ func (a *app) close() {
 }
 
 func (a *app) config() (config.Config, error) {
-	return config.Load(a.paths)
+	c, _, err := a.configFile()
+	if err != nil {
+		return c, err
+	}
+	return config.ApplyEnv(c)
+}
+
+// configFile reads the account's config.json; keys it leaves unset come
+// from the default account's (inherited names them).
+func (a *app) configFile() (c config.Config, inherited []string, err error) {
+	if c, err = config.LoadFile(a.paths); err != nil || a.paths == a.base {
+		return c, nil, err
+	}
+	base, err := config.LoadFile(a.base)
+	if err != nil {
+		return c, nil, err
+	}
+	c, inherited = c.Inherit(base)
+	return c, inherited, nil
 }
 
 // openDB opens the read-write database, creating it if needed.
@@ -300,8 +333,18 @@ func (a *app) auth(cfg config.Config) *spotify.Auth {
 	return &spotify.Auth{ClientID: cfg.ClientID, AccountsURL: a.spotifyAccounts, HTTP: a.httpClient}
 }
 
-// spotifyClient returns an API client backed by the saved login.
-func (a *app) spotifyClient() (*spotify.Client, error) {
+// spotifyClient returns an API client backed by the saved login, once the
+// login is known to belong to the user whose library the database holds.
+func (a *app) spotifyClient(ctx context.Context) (*spotify.Client, error) {
+	client, err := a.loginClient()
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+// loginClient returns an API client backed by the saved login, unchecked.
+func (a *app) loginClient() (*spotify.Client, error) {
 	cfg, err := a.config()
 	if err != nil {
 		return nil, err

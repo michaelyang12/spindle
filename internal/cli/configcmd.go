@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -18,19 +19,26 @@ type configEntry struct {
 }
 
 type configView struct {
-	Keys  []configEntry     `json:"keys"`
-	Paths map[string]string `json:"paths"`
+	Account config.Selection  `json:"account"`
+	Keys    []configEntry     `json:"keys"`
+	Paths   map[string]string `json:"paths"`
 }
 
 func (a *app) configCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
 		Short: "Show settings and paths; set or unset a key",
-		Long: `Settings live in config.json under the config directory. SPINDLE_CLIENT_ID
-and SPINDLE_REDIRECT_PORT override the file.`,
+		Long: `Settings live in config.json under the account's config directory.
+SPINDLE_CLIENT_ID and SPINDLE_REDIRECT_PORT override the file. An account
+other than default uses the default account's keys for those it leaves
+unset, so one Spotify app (client ID) serves every account.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			file, err := config.LoadFile(a.paths)
+			if err != nil {
+				return err
+			}
+			_, inherited, err := a.configFile()
 			if err != nil {
 				return err
 			}
@@ -38,7 +46,7 @@ and SPINDLE_REDIRECT_PORT override the file.`,
 			if err != nil {
 				return err
 			}
-			view := configView{Paths: map[string]string{
+			view := configView{Account: a.account, Paths: map[string]string{
 				"config": a.paths.ConfigFile(),
 				"token":  a.paths.TokenFile(),
 				"db":     a.paths.DBFile(),
@@ -53,6 +61,8 @@ and SPINDLE_REDIRECT_PORT override the file.`,
 					src = "env " + k.Env
 				case fv != "":
 					src = "file"
+				case slices.Contains(inherited, k.Name):
+					src = "default account"
 				case k.Name == "redirect_port":
 					v, src = strconv.Itoa(config.DefaultRedirectPort), "default"
 				}
@@ -67,7 +77,7 @@ and SPINDLE_REDIRECT_PORT override the file.`,
 			}
 			a.printTable([]string{"KEY", "VALUE", "SOURCE"}, rows)
 			fmt.Fprintln(a.stdout)
-			a.printFields("config", view.Paths["config"], "token", view.Paths["token"], "db", view.Paths["db"], "backups", view.Paths["backup"])
+			a.printFields("account", view.Account.Name+" "+a.color.dim("("+sourceText(view.Account.Source)+")"), "config", view.Paths["config"], "token", view.Paths["token"], "db", view.Paths["db"], "backups", view.Paths["backup"])
 			return nil
 		},
 	}

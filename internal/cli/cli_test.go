@@ -60,6 +60,7 @@ func newCLI(t *testing.T) *cliEnv {
 
 func (e *cliEnv) app(out, errb *bytes.Buffer) *app {
 	return &app{
+		base:            e.paths,
 		paths:           e.paths,
 		stdin:           strings.NewReader(e.stdin),
 		stdout:          out,

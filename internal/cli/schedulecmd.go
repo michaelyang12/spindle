@@ -10,7 +10,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/michaelyang12/spindle/internal/config"
 	"github.com/michaelyang12/spindle/internal/schedule"
 	"github.com/michaelyang12/spindle/internal/spotify"
 )
@@ -171,7 +170,7 @@ status or spindle sync status.`,
 // ID must come from the config file (the job does not see the shell's
 // environment) and a login token must exist.
 func (a *app) checkUnattended() error {
-	c, err := config.LoadFile(a.paths)
+	c, _, err := a.configFile()
 	if err != nil {
 		return err
 	}

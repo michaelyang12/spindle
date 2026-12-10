@@ -681,6 +681,15 @@ func rateLimitNote(rl *spotify.RateLimitError) string {
 
 func (a *app) printError(err error, cmdPath string) int {
 	e := explain(err, cmdPath)
+	e.Fix = a.withAccount(e.Fix)
+	if len(e.Problems) > 0 {
+		problems := make([]problem, len(e.Problems))
+		for i, p := range e.Problems {
+			p.Fix = a.withAccount(p.Fix)
+			problems[i] = p
+		}
+		e.Problems = problems
+	}
 	if a.jsonOut {
 		enc := json.NewEncoder(a.stderr)
 		enc.SetEscapeHTML(false)
