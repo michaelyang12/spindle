@@ -25,6 +25,9 @@ this file.
   they can type `! spindle auth login`).
 - `spindle account use`: it changes the account every later command uses,
   for everyone on this computer login. Pass `--account` instead.
+- `spindle account rename`: it moves an account's folders and, on macOS,
+  reinstalls its hourly job; on Linux its output has a `fix` that updates
+  the crontab line, which also needs the user's OK.
 
 Never edit spindle's database or config files directly.
 
@@ -37,13 +40,18 @@ Never edit spindle's database or config files directly.
   several minutes: run it in the background or with a long timeout, or ask
   the user to run it.
 - Accounts: each Spotify user has their own spindle account (login,
-  database, judgments, playlists, scheduled job). When `spindle account ls`
-  lists more than one, ask whose library you are working on unless the
-  user said, and pass `--account <name>` on every command, including the
-  `default` one: your shell does not keep `SPINDLE_ACCOUNT` between calls,
-  and the saved account (`account use`) can change under you. Fixes in
-  errors already name the account. Never move tags, notes or plans from one
-  account to another without the user's OK.
+  database, judgments, playlists, plans, jobs, scheduled job). When
+  `spindle account ls` lists more than one, ask whose library you are
+  working on unless the user said, and pass `--account <name>` on every
+  command: your shell does not keep `SPINDLE_ACCOUNT` between calls, and the
+  saved account (`account use`) can change under you. With several accounts
+  and nothing choosing one, commands exit 3 with the accounts as
+  `candidates`. Fixes in errors already name the account. Never move tags,
+  notes or plans from one account to another without the user's OK.
+- The first command after upgrading from a spindle without accounts moves
+  the old files into the `default` account and prints one line on stderr
+  saying what moved. If it refuses because a file exists in both places,
+  relay the error and its `fix` (which sets the old file aside) and ask.
 - Write the command first and its flags after it:
   `spindle plan check plans/x.json --json`. spindle refuses flags placed
   before the command name.
@@ -86,9 +94,10 @@ Never edit spindle's database or config files directly.
   a specific reason with its source: the album or era, the playlists the
   track sits in, the user's own words, or what is widely known about the
   recording ("trip-hop from Mezzanine; known for its brushed drums"). Never claim to have listened. With no source, skip the subject.
-- Keep plan files in one folder outside the user's projects, such as
-  `~/.local/share/spindle/plans/` (create it), with a new name for each
-  change; never overwrite a plan the user has not applied.
+- Keep plan files in the account's plans folder,
+  `~/.local/share/spindle/accounts/<name>/plans/` (`spindle config --json`
+  gives it as `paths.plans`; create it), with a new name for each change;
+  never overwrite a plan the user has not applied.
 - `spindle sql` is read-only; `spindle schema` and `spindle schema <table>`
   describe the tables and views. Useful ones: `track_affinity` (how much the
   user likes each track), `current_tags` (genre tags on artists are
@@ -141,8 +150,9 @@ Its matches carry `artists` and `album` in the same shape as `find`.
    - macOS: `spindle schedule install`; `spindle schedule status` shows the
      last run.
    - Linux: `spindle schedule install` exits 69 with a `fix` that adds an
-     hourly crontab line (replacing the `sync --quiet --backup` line earlier
-     versions gave); run it once the user agrees. `spindle schedule
+     hourly crontab line for the account (replacing its earlier line,
+     including the one versions before accounts gave); run it once the
+     user agrees. `spindle schedule
      status` shows that line and the log but not whether cron has it or how
      runs went: check `spindle sync status` and the log. `spindle schedule
      uninstall` exits 69 too, with a `fix` that removes the line.
@@ -151,13 +161,15 @@ Its matches carry `artists` and `album` in the same shape as `find`.
 
 ## Playbook: add another person
 
-Two people on one computer login each get an account; the existing setup is
-the `default` account and stays as it is.
+Two people on one computer login each get an account; the first setup is
+usually the `default` account (`spindle account rename default <name>`
+renames it, with the user's OK).
 
 1. The app owner adds the new person (name and Spotify email) under User
    Management in the Spotify app's dashboard: development-mode apps serve
-   only listed users. The new account uses the default account's client ID
-   unless it sets its own (`spindle config set client_id <id> --account <name>`).
+   only listed users. The client ID set with `spindle config set` is shared
+   by every account; one account can have its own
+   (`spindle config set client_id <id> --account <name>`).
 2. Pick a short lowercase name and have that person run
    `spindle auth login --account <name>` while logged in to Spotify as
    themselves in the browser (it creates the account). spindle refuses a
@@ -275,7 +287,8 @@ read-only SQL query; `spindle job add --help` shows the format.
    `uri` column. Put playlists in `params` (`"mesa": "playlist:mesa"`, used
    as `:mesa`) rather than pasting IDs. The target must be managed (ask, as
    in Reorganise playlists).
-3. Write the job file in `~/.local/share/spindle/jobs/` (create it). Pick
+3. Write the job file in the account's jobs folder,
+   `~/.local/share/spindle/accounts/<name>/jobs/` (create it). Pick
    `every`: `"sync"` runs after every scheduled sync and costs nothing when
    nothing changed; playlists are re-read at most every 12 hours anyway.
    Set `limits` near the largest change one run should make.

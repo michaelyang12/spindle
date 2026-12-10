@@ -158,7 +158,7 @@ turns it on. Adding a job again with a changed definition disables it until
 it is enabled again. - reads stdin.
 
 ` + jobHelp,
-		Example: `  spindle job add ~/.local/share/spindle/jobs/mesa-into-section.json
+		Example: `  spindle job add ~/.local/share/spindle/accounts/default/jobs/mesa-into-section.json
   spindle job enable mesa-into-section`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
